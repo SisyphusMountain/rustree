@@ -82,6 +82,9 @@ fn validate_mappings(
 impl RecTree {
     /// Creates a new RecTree with a shared species tree.
     ///
+    /// Prefer [`RecTree::try_new`] for user-provided mappings so invalid input is
+    /// reported as a [`RustreeError`] instead of panicking.
+    ///
     /// # Panics
     /// Panics if the mappings don't match the gene tree size or if
     /// node_mapping contains indices out of bounds for the species tree.
@@ -114,6 +117,9 @@ impl RecTree {
     }
 
     /// Creates a new RecTree with DTL events.
+    ///
+    /// Prefer [`RecTree::try_with_dtl_events`] for user-provided mappings so invalid
+    /// input is reported as a [`RustreeError`] instead of panicking.
     ///
     /// # Panics
     /// Panics if the mappings don't match the gene tree size or if
@@ -157,6 +163,13 @@ impl RecTree {
     /// Creates a new RecTree, wrapping the species tree in an Arc.
     ///
     /// Convenience constructor for when you have an owned FlatTree.
+    ///
+    /// Prefer [`RecTree::try_new_owned`] for user-provided mappings so invalid input
+    /// is reported as a [`RustreeError`] instead of panicking.
+    ///
+    /// # Panics
+    /// Panics if the mappings don't match the gene tree size or if
+    /// node_mapping contains indices out of bounds for the species tree.
     pub fn new_owned(
         species_tree: FlatTree,
         gene_tree: FlatTree,
@@ -171,7 +184,29 @@ impl RecTree {
         )
     }
 
+    /// Creates a new RecTree with checked mappings, wrapping the species tree in an Arc.
+    pub fn try_new_owned(
+        species_tree: FlatTree,
+        gene_tree: FlatTree,
+        node_mapping: Vec<Option<usize>>,
+        event_mapping: Vec<Event>,
+    ) -> Result<Self, RustreeError> {
+        Self::try_new(
+            Arc::new(species_tree),
+            gene_tree,
+            node_mapping,
+            event_mapping,
+        )
+    }
+
     /// Creates a new RecTree with DTL events, wrapping the species tree in an Arc.
+    ///
+    /// Prefer [`RecTree::try_new_owned_with_events`] for user-provided mappings so
+    /// invalid input is reported as a [`RustreeError`] instead of panicking.
+    ///
+    /// # Panics
+    /// Panics if the mappings don't match the gene tree size or if
+    /// node_mapping contains indices out of bounds for the species tree.
     pub fn new_owned_with_events(
         species_tree: FlatTree,
         gene_tree: FlatTree,
@@ -180,6 +215,24 @@ impl RecTree {
         dtl_events: Vec<DTLEvent>,
     ) -> Self {
         Self::with_dtl_events(
+            Arc::new(species_tree),
+            gene_tree,
+            node_mapping,
+            event_mapping,
+            dtl_events,
+        )
+    }
+
+    /// Creates a new RecTree with checked mappings and DTL events, wrapping the
+    /// species tree in an Arc.
+    pub fn try_new_owned_with_events(
+        species_tree: FlatTree,
+        gene_tree: FlatTree,
+        node_mapping: Vec<Option<usize>>,
+        event_mapping: Vec<Event>,
+        dtl_events: Vec<DTLEvent>,
+    ) -> Result<Self, RustreeError> {
+        Self::try_with_dtl_events(
             Arc::new(species_tree),
             gene_tree,
             node_mapping,
@@ -294,5 +347,15 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(err, RustreeError::Index(_)));
+    }
+
+    #[test]
+    fn try_new_owned_rejects_mapping_length_mismatch() {
+        let species_tree = one_node_tree("sp");
+        let gene_tree = one_node_tree("gene");
+        let err = RecTree::try_new_owned(species_tree, gene_tree, Vec::new(), vec![Event::Leaf])
+            .unwrap_err();
+
+        assert!(matches!(err, RustreeError::Validation(_)));
     }
 }

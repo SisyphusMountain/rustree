@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "rustree"
-version = "0.1.0"
+version = "0.1.1"
 description = "High-performance phylogenetic tree simulation and reconciliation library"
 requires-python = ">=3.8"
 license = { text = "MIT" }
@@ -21,7 +21,7 @@ dataframe = ["pandas"]
 all = ["matplotlib", "pandas"]
 
 [tool.maturin]
-features = ["python"]
+features = ["extension-module"]
 
 [tool.pytest.ini_options]
 timeout = 60

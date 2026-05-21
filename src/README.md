@@ -1,8 +1,35 @@
-- alerax.rs: make sure it works properly and we can easily obtain reconciled scenarios in the right format (including all mappings), rename back to original names (species tree and all gene trees), etc...
-- comparison.rs: I don't use it yet, so maybe don't do anything?
-- induced_transfers.rs: not tested. Need to test and create R bindings. Compare the number of expected induced transfers with the actual number of inferred transfers with ALERax?
-- metric_functions.rs: didn't test the LCA stuff with euler tour. Need to look into it.
-- sampling.rs: need to test it thoroughly. Make sure we can sample a species tree and all associated gene trees, even if there is no reconciliation.
-- surgery.rs: make sure it works properly, and python bindings work pretty much like in ete3. For instance, we need to be able to: 1. Remove a clade from the species tree and all associated gene trees 2. reconcile with ALERax 3. Obtain summary statistics easily.
-- See with Damien for R bindings.
-- Relationship with ale-gpu: maybe integrate the components that allowed us to generate the necessary data structures, corresponding to ALERax.
+# rustree Source Map
+
+This directory contains the Rust library implementation. Public APIs are exposed from `lib.rs`; optional language bindings are feature-gated.
+
+## Core Types
+
+- `node/`: tree data structures (`Node`, `FlatTree`, `RecTree`, `GeneForest`), traversal helpers, and RecPhyloXML parsing.
+- `newick/`: Newick parser and serializer.
+- `error.rs`: shared `RustreeError` type.
+
+## Simulation
+
+- `simulation/bd/`: birth-death species tree simulation and event extraction.
+- `simulation/dtl/`: duplication-transfer-loss gene tree simulation, including per-gene-copy and per-species rate models.
+
+## Analysis and Tree Operations
+
+- `comparison.rs`: tree comparison utilities.
+- `metric_functions.rs`: pairwise distance and LCA-based metrics.
+- `robinson_foulds.rs`: Robinson-Foulds topology distance.
+- `sampling.rs`: species tree and reconciled gene tree sampling.
+- `surgery.rs`: clade removal and related tree editing helpers.
+- `topology.rs`: rooted/unrooted topology keys and shape hashing.
+- `induced_transfers.rs`: induced transfer projection and summary helpers.
+
+## I/O and External Tools
+
+- `io/`: CSV and RecPhyloXML writers.
+- `external/alerax.rs`: ALERax process integration and result parsing.
+
+## Bindings
+
+- `bindings_common/`: shared conversion and validation helpers for language bindings.
+- `python/`: PyO3 bindings, enabled with the `python` feature for Rust-side checks and the `python-extension-module` feature for Python extension builds.
+- `r/`: extendr bindings, enabled with the `r` feature.

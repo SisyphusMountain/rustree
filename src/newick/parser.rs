@@ -152,7 +152,12 @@ pub fn handle_pair(pair: pest::iterators::Pair<Rule>) -> Result<Option<Node>, Ru
                 length,
             }))
         }
-        Rule::NAME | Rule::LABEL | Rule::QUOTED_NAME | Rule::LENGTH | Rule::WHITESPACE => Ok(None),
+        Rule::NAME
+        | Rule::LABEL
+        | Rule::QUOTED_NAME
+        | Rule::LENGTH
+        | Rule::WHITESPACE
+        | Rule::EOI => Ok(None),
     }
 }
 
@@ -170,8 +175,8 @@ fn extract_label(pair: pest::iterators::Pair<Rule>) -> String {
         }
         Rule::QUOTED_NAME => {
             let s = pair.as_str();
-            // Strip surrounding single quotes
-            s[1..s.len() - 1].to_string()
+            // Strip surrounding single quotes and decode Newick doubled quotes.
+            s[1..s.len() - 1].replace("''", "'")
         }
         Rule::NAME => pair.as_str().to_string(),
         _ => pair.as_str().to_string(),
@@ -234,14 +239,19 @@ fn node_to_newick_recursive(node: &Node, index: usize) -> Result<String, Rustree
             // Internal node with both children (binary).
             let left_str = node_to_newick_recursive(left_child, index + 1)?;
             let right_str = node_to_newick_recursive(right_child, index + 2)?;
+            let label = format_newick_label(&node.name);
             Ok(format!(
                 "({},{}){}:{:.6}",
-                left_str, right_str, node.name, node.length
+                left_str, right_str, label, node.length
             ))
         }
         (None, None) => {
             // Leaf node.
-            Ok(format!("{}:{:.6}", node.name, node.length))
+            Ok(format!(
+                "{}:{:.6}",
+                format_newick_label(&node.name),
+                node.length
+            ))
         }
         _ => {
             // Single-child (unary) node: exactly one of left/right is Some.
@@ -274,13 +284,13 @@ fn write_flat_newick_vec_recursive(
             out.push(b',');
             write_flat_newick_vec_recursive(tree, right_child, display_index + 2, out)?;
             out.push(b')');
-            out.extend_from_slice(node.name.as_bytes());
+            push_newick_label(out, &node.name);
             out.push(b':');
             push_length_fixed6(out, node.length)?;
             Ok(())
         }
         (None, None) => {
-            out.extend_from_slice(node.name.as_bytes());
+            push_newick_label(out, &node.name);
             out.push(b':');
             push_length_fixed6(out, node.length)?;
             Ok(())
@@ -291,6 +301,36 @@ fn write_flat_newick_vec_recursive(
             node.name, display_index
         ))),
     }
+}
+
+fn format_newick_label(label: &str) -> String {
+    let mut out = Vec::with_capacity(label.len() + 2);
+    push_newick_label(&mut out, label);
+    String::from_utf8(out).expect("Newick labels are built from valid UTF-8")
+}
+
+fn push_newick_label(out: &mut Vec<u8>, label: &str) {
+    if label.is_empty() || is_unquoted_newick_label(label) {
+        out.extend_from_slice(label.as_bytes());
+        return;
+    }
+
+    out.push(b'\'');
+    for byte in label.bytes() {
+        if byte == b'\'' {
+            out.extend_from_slice(b"''");
+        } else {
+            out.push(byte);
+        }
+    }
+    out.push(b'\'');
+}
+
+fn is_unquoted_newick_label(label: &str) -> bool {
+    !label.is_empty()
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
 fn push_length_fixed6(out: &mut Vec<u8>, length: f64) -> Result<(), RustreeError> {
@@ -482,6 +522,12 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_quoted_label_with_escaped_single_quote() {
+        let nodes = parse_newick("('O''Brien':1.0,'Species 2':2.0):0.0;").unwrap();
+        assert_eq!(nodes[0].left_child.as_ref().unwrap().name, "O'Brien");
+    }
+
+    #[test]
     fn test_parse_mixed_quoted_unquoted() {
         let result = parse_newick("('Homo sapiens':1.0,Mouse:2.0);");
         assert!(result.is_ok());
@@ -555,6 +601,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_newick_rejects_trailing_content_after_semicolon() {
+        let result = parse_newick("(A,B);junk");
+        assert!(result.is_err(), "Trailing content should fail");
+    }
+
+    #[test]
+    fn parse_newick_rejects_multiple_trees() {
+        let result = parse_newick("(A,B);(C,D);");
+        assert!(result.is_err(), "Multiple trees should fail");
+    }
+
+    #[test]
     fn parse_newick_garbage_input_fails() {
         let result = parse_newick("this is not newick");
         assert!(result.is_err(), "Garbage input should fail");
@@ -580,12 +638,99 @@ mod tests {
     }
 
     #[test]
+    fn node_to_newick_preserves_simple_unquoted_labels() {
+        let nodes = parse_newick("(A_name-1.B:1.0,C2:2.0)Root_1:0.0;").unwrap();
+        assert_eq!(
+            nodes[0].to_newick().unwrap(),
+            "(A_name-1.B:1.000000,C2:2.000000)Root_1:0.000000"
+        );
+    }
+
+    #[test]
+    fn node_to_newick_quotes_and_escapes_labels_for_roundtrip() {
+        let root = Node {
+            name: "Root node".to_string(),
+            left_child: Some(Box::new(Node {
+                name: "Species 1".to_string(),
+                left_child: None,
+                right_child: None,
+                depth: None,
+                length: 1.25,
+            })),
+            right_child: Some(Box::new(Node {
+                name: "O'Brien:sample,(x)".to_string(),
+                left_child: None,
+                right_child: None,
+                depth: None,
+                length: 2.5,
+            })),
+            depth: None,
+            length: 0.0,
+        };
+
+        let output = root.to_newick().unwrap();
+        assert_eq!(
+            output,
+            "('Species 1':1.250000,'O''Brien:sample,(x)':2.500000)'Root node':0.000000"
+        );
+
+        let parsed = parse_newick(&format!("{};", output)).unwrap();
+        let parsed_root = &parsed[0];
+        assert_eq!(parsed_root.name, "Root node");
+        assert_eq!(parsed_root.left_child.as_ref().unwrap().name, "Species 1");
+        assert_eq!(
+            parsed_root.right_child.as_ref().unwrap().name,
+            "O'Brien:sample,(x)"
+        );
+    }
+
+    #[test]
+    fn flat_to_newick_quotes_and_escapes_labels() {
+        let nodes = vec![
+            FlatNode {
+                name: "Species 1".to_string(),
+                left_child: None,
+                right_child: None,
+                parent: Some(2),
+                depth: None,
+                length: 1.25,
+                bd_event: None,
+            },
+            FlatNode {
+                name: "O'Brien:sample,(x)".to_string(),
+                left_child: None,
+                right_child: None,
+                parent: Some(2),
+                depth: None,
+                length: 2.5,
+                bd_event: None,
+            },
+            FlatNode {
+                name: "Root node".to_string(),
+                left_child: Some(0),
+                right_child: Some(1),
+                parent: None,
+                depth: None,
+                length: 0.0,
+                bd_event: None,
+            },
+        ];
+        let tree = FlatTree { nodes, root: 2 };
+
+        assert_eq!(
+            tree.to_newick().unwrap(),
+            "('Species 1':1.250000,'O''Brien:sample,(x)':2.500000)'Root node':0.000000"
+        );
+    }
+
+    #[test]
     fn flat_to_newick_matches_legacy_recursive_output_for_parsed_trees() {
         let cases = [
             "(A:1.0,B:2.0):0.0;",
             "((A:1,B:1):1,(C:1,D:1):1):0;",
             "(((A:1,B:1):1,(C:1,D:1):1):1,E:3);",
             "('Species 1':1.0,'Species 2':2.0):0.0;",
+            "('O''Brien:sample,(x)':1.0,'Species 2':2.0)'Root node':0.0;",
             "(A:0.0000005,B:0.0000015):1.2345685;",
             "(A:123456789.1234565,B:987654321.1234564):0;",
         ];

@@ -76,7 +76,7 @@ jobs:
         run: pip install maturin pytest pytest-timeout numpy pandas
 
       - name: Build rustree wheel
-        run: maturin build --features python
+        run: maturin build --features extension-module
 
       - name: Install rustree wheel
         run: pip install --force-reinstall target/wheels/*.whl

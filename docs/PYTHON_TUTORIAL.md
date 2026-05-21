@@ -78,12 +78,14 @@ Comprehensive guide to using the rustree Python bindings for phylogenetic tree s
 cd /path/to/rustree
 
 # Build and install in development mode (editable)
-maturin develop --release
+maturin develop --release --features python-extension-module
 
 # Or build a wheel for distribution
-maturin build --release
+maturin build --release --features python-extension-module
 pip install target/wheels/rustree-*.whl
 ```
+
+The `python-extension-module` feature is intended for maturin builds that produce importable Python extensions. Use `cargo check --features python` when you only need to compile-check the Rust-side Python bindings.
 
 ### Verify Installation
 
@@ -1064,7 +1066,7 @@ For per-species model: rates are per alive species
 Solution: Install with maturin:
 ```bash
 cd /path/to/rustree
-maturin develop --release
+maturin develop --release --features python-extension-module
 ```
 
 **2. SVG generation fails: `thirdkind not found`**

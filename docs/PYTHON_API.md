@@ -14,8 +14,10 @@ Rustree is a high-performance Rust library for phylogenetic tree simulation and 
 ```bash
 # From the rustree directory, with a Python virtualenv active:
 pip install maturin
-maturin develop --features python
+maturin develop --release --features python-extension-module
 ```
+
+For Rust-side binding checks without building an importable extension module, use `cargo check --features python`.
 
 ## Quick Start
 

@@ -77,22 +77,32 @@ impl LcaTable {
     ///
     /// Preprocessing is O(n log n) in time and space where n is the number of nodes.
     ///
+    /// Prefer [`LcaTable::try_new`] for user-provided trees so an empty tree is
+    /// reported as an error instead of panicking.
+    ///
     /// # Panics
     ///
     /// Panics if the tree has no nodes.
     pub fn new(tree: &FlatTree) -> Self {
+        Self::try_new(tree).expect("Cannot build LCA table for empty tree")
+    }
+
+    /// Build an LCA lookup table for the given tree.
+    pub fn try_new(tree: &FlatTree) -> Result<Self, String> {
         let n = tree.nodes.len();
-        assert!(n > 0, "Cannot build LCA table for empty tree");
+        if n == 0 {
+            return Err("Cannot build LCA table for empty tree".to_string());
+        }
 
         let (euler, euler_depth, first) = Self::euler_tour(tree);
         let sparse = Self::build_sparse_table(&euler_depth);
 
-        LcaTable {
+        Ok(LcaTable {
             euler,
             euler_depth,
             first,
             sparse,
-        }
+        })
     }
 
     /// Find the lowest common ancestor of two nodes in O(1).
@@ -281,19 +291,32 @@ impl Node {
     /// * `node` - The root node of the tree.
     /// * `parent_depth` - The depth of the parent node.
     ///
+    /// Prefer [`Node::try_depths_to_lengths`] for user-provided trees so missing
+    /// depths are reported as errors instead of panics.
+    ///
     /// # Panics
     ///
     /// Panics if depths have not been assigned (via [`assign_depths`](Self::assign_depths)).
     pub fn depths_to_lengths(&mut self, parent_depth: f64) {
-        let depth = self.depth.expect("depths must be assigned before calling depths_to_lengths() - call assign_depths() first");
+        self.try_depths_to_lengths(parent_depth)
+            .expect("depths must be assigned before calling depths_to_lengths() - call assign_depths() first");
+    }
+
+    /// Updates branch lengths from assigned depths.
+    pub fn try_depths_to_lengths(&mut self, parent_depth: f64) -> Result<(), String> {
+        let depth = self.depth.ok_or_else(|| {
+            "depths must be assigned before calling depths_to_lengths() - call assign_depths() first"
+                .to_string()
+        })?;
         self.length = depth - parent_depth;
 
         if let Some(left_child) = &mut self.left_child {
-            left_child.depths_to_lengths(depth);
+            left_child.try_depths_to_lengths(depth)?;
         }
         if let Some(right_child) = &mut self.right_child {
-            right_child.depths_to_lengths(depth);
+            right_child.try_depths_to_lengths(depth)?;
         }
+        Ok(())
     }
 }
 
@@ -379,22 +402,31 @@ impl FlatTree {
     /// - `intervals[0]` is always `0.0` (there is no interval before the first depth point).
     /// - `intervals[i]` for `i >= 1` equals `depths[i] - depths[i-1]`.
     ///
-    /// # Panics
-    ///
-    /// Panics (unsigned underflow) if the tree has no assigned depths, because the
-    /// subdivision will be empty. Call [`assign_depths`](Self::assign_depths) first.
+    /// Returns an empty vector if no node depths have been assigned. Use
+    /// [`FlatTree::try_make_intervals`] to get an explicit error for that case.
     ///
     /// # Example
     ///
     /// If the depths are `[0, 1, 2, 3, 5]`, the returned intervals are `[0, 1, 1, 1, 2]`.
     pub fn make_intervals(&self) -> Vec<f64> {
+        self.try_make_intervals().unwrap_or_default()
+    }
+
+    /// Computes time interval durations, returning an error if depths are missing.
+    pub fn try_make_intervals(&self) -> Result<Vec<f64>, String> {
         let depths = self.make_subdivision();
+        if depths.is_empty() {
+            return Err(
+                "no assigned depths found. Call assign_depths() before computing intervals."
+                    .to_string(),
+            );
+        }
         let mut intervals: Vec<f64> = Vec::with_capacity(depths.len());
         intervals.push(0.0);
-        for i in 0..depths.len() - 1 {
+        for i in 0..depths.len().saturating_sub(1) {
             intervals.push(depths[i + 1] - depths[i]);
         }
-        intervals
+        Ok(intervals)
     }
     /// Finds the index in `depths` whose value is closest to `value`.
     ///
@@ -469,9 +501,13 @@ impl FlatTree {
     /// * `depths` - A sorted slice of time points (depths) representing the subdivision,
     ///   as returned by [`make_subdivision`](Self::make_subdivision).
     ///
+    /// Prefer [`FlatTree::try_find_contemporaneity`] for user-provided trees so
+    /// missing depths are reported as errors instead of panics.
+    ///
     /// # Panics
     ///
-    /// Panics if depths have not been assigned (via [`assign_depths`](Self::assign_depths)).
+    /// Panics if depths have not been assigned (via [`assign_depths`](Self::assign_depths))
+    /// or if `depths` is empty.
     ///
     /// # Returns
     ///
@@ -479,9 +515,27 @@ impl FlatTree {
     /// contains the indices of nodes whose branches span the interval ending at
     /// `depths[j]`.
     pub fn find_contemporaneity(&self, depths: &[f64]) -> Vec<Vec<usize>> {
+        self.try_find_contemporaneity(depths)
+            .expect("depths must be assigned before calling find_contemporaneity() - call assign_depths() first")
+    }
+
+    /// Builds contemporaneity intervals, returning an error if depths are missing.
+    pub fn try_find_contemporaneity(&self, depths: &[f64]) -> Result<Vec<Vec<usize>>, String> {
+        if depths.is_empty() {
+            return Err(
+                "depth subdivision is empty. Call assign_depths() before finding contemporaneity."
+                    .to_string(),
+            );
+        }
+
         let mut contemporaneity: Vec<Vec<usize>> = vec![Vec::new(); depths.len()];
         for (i, node) in self.nodes.iter().enumerate() {
-            let node_depth = node.depth.expect("depths must be assigned before calling find_contemporaneity() - call assign_depths() first");
+            let node_depth = node.depth.ok_or_else(|| {
+                format!(
+                    "Node {} has no assigned depth. Call assign_depths() before finding contemporaneity.",
+                    i
+                )
+            })?;
             let start_time = node_depth - node.length;
             let end_time = node_depth;
 
@@ -494,7 +548,7 @@ impl FlatTree {
                 slot.push(i);
             }
         }
-        contemporaneity
+        Ok(contemporaneity)
     }
 
     /// Computes the number of species over each time interval from the contemporaneity vector.
@@ -565,15 +619,11 @@ impl FlatTree {
     /// This is used for efficient distance computation during assortative transfer selection.
     /// The distance between two nodes A and B at time t is: `2 * (t - lca_depth[A][B])`
     ///
-    /// # Panics
-    ///
-    /// Panics if the tree has no nodes (via [`LcaTable::new`]).
-    ///
     /// # Returns
     /// A symmetric matrix where `result[i][j]` = depth of LCA(i, j).
     pub fn precompute_lca_depths(&self) -> Result<Vec<Vec<f64>>, String> {
         let n = self.nodes.len();
-        let lca_table = LcaTable::new(self);
+        let lca_table = LcaTable::try_new(self)?;
         let mut lca_depths = vec![vec![0.0; n]; n];
 
         for (i, row) in lca_depths.iter_mut().enumerate() {
@@ -608,16 +658,19 @@ impl FlatTree {
     ///
     /// # Returns
     /// A vector of node indices representing the path from node to ancestor (inclusive)
-    fn path_to_ancestor(&self, node_idx: usize, ancestor_idx: usize) -> Vec<usize> {
+    fn path_to_ancestor(&self, node_idx: usize, ancestor_idx: usize) -> Result<Vec<usize>, String> {
         let mut path = vec![node_idx];
         let mut current = node_idx;
         while current != ancestor_idx {
-            current = self.nodes[current]
-                .parent
-                .expect("Node should have parent on path to ancestor");
+            current = self.nodes[current].parent.ok_or_else(|| {
+                format!(
+                    "Broken parent chain from node {} to ancestor {}",
+                    node_idx, ancestor_idx
+                )
+            })?;
             path.push(current);
         }
-        path
+        Ok(path)
     }
 
     /// Computes the distance between two nodes.
@@ -626,11 +679,6 @@ impl FlatTree {
     /// * `node_a` - Index of the first node
     /// * `node_b` - Index of the second node
     /// * `distance_type` - Type of distance to compute (Topological or Metric)
-    ///
-    /// # Panics
-    ///
-    /// Panics if the parent chain from either node to their LCA is broken (i.e., a node
-    /// on the path has no parent). This should not happen on a well-formed tree.
     ///
     /// # Returns
     /// The distance between the two nodes.
@@ -649,8 +697,8 @@ impl FlatTree {
         match distance_type {
             DistanceType::Topological => {
                 // Count edges from node_a to LCA and from node_b to LCA
-                let path_a = self.path_to_ancestor(node_a, lca);
-                let path_b = self.path_to_ancestor(node_b, lca);
+                let path_a = self.path_to_ancestor(node_a, lca)?;
+                let path_b = self.path_to_ancestor(node_b, lca)?;
                 // Subtract 1 from each because path includes the endpoint
                 // Total edges = (nodes_a - 1) + (nodes_b - 1)
                 Ok(((path_a.len() - 1) + (path_b.len() - 1)) as f64)
@@ -663,14 +711,18 @@ impl FlatTree {
                 let mut current = node_a;
                 while current != lca {
                     distance += self.nodes[current].length;
-                    current = self.nodes[current].parent.expect("Node should have parent");
+                    current = self.nodes[current].parent.ok_or_else(|| {
+                        format!("Broken parent chain from node {} to LCA {}", node_a, lca)
+                    })?;
                 }
 
                 // Path from node_b to LCA (don't include LCA's branch)
                 current = node_b;
                 while current != lca {
                     distance += self.nodes[current].length;
-                    current = self.nodes[current].parent.expect("Node should have parent");
+                    current = self.nodes[current].parent.ok_or_else(|| {
+                        format!("Broken parent chain from node {} to LCA {}", node_b, lca)
+                    })?;
                 }
 
                 Ok(distance)
@@ -683,10 +735,6 @@ impl FlatTree {
     /// # Arguments
     /// * `distance_type` - Type of distance to compute (Topological or Metric)
     /// * `leaves_only` - If true, only compute distances between leaf nodes
-    ///
-    /// # Panics
-    ///
-    /// Panics if the tree has a broken parent chain (see [`distance_between`](Self::distance_between)).
     ///
     /// # Returns
     /// A vector of PairwiseDistance entries containing all pairs (including symmetric
@@ -738,10 +786,6 @@ impl FlatTree {
     /// # Arguments
     /// * `distance_type` - Type of distance to compute (Topological or Metric)
     ///
-    /// # Panics
-    ///
-    /// Panics if the tree has a broken parent chain (see [`distance_between`](Self::distance_between)).
-    ///
     /// # Returns
     /// A symmetric matrix where `result[i][j]` = distance between nodes i and j.
     pub fn pairwise_distance_matrix(
@@ -772,7 +816,7 @@ impl FlatTree {
 #[cfg(test)]
 mod tests {
     use crate::newick::parse_newick;
-    use crate::node::FlatTree;
+    use crate::node::{FlatNode, FlatTree};
 
     /// Helper: parse a Newick string and return a FlatTree with depths assigned.
     fn make_tree(newick: &str) -> FlatTree {
@@ -909,6 +953,62 @@ mod tests {
         let tree = make_tree("((A:1,B:2):1,C:5):0;");
         let intervals = tree.make_intervals();
         assert_eq!(intervals, vec![0.0, 1.0, 1.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn test_try_make_intervals_requires_depths() {
+        let mut nodes = parse_newick("(A:1,B:1):0;").unwrap();
+        let tree = nodes.pop().unwrap().to_flat_tree();
+
+        assert!(tree.try_make_intervals().is_err());
+        assert!(tree.make_intervals().is_empty());
+    }
+
+    #[test]
+    fn test_try_find_contemporaneity_requires_depths() {
+        let mut nodes = parse_newick("(A:1,B:1):0;").unwrap();
+        let tree = nodes.pop().unwrap().to_flat_tree();
+
+        let err = tree.try_find_contemporaneity(&[0.0, 1.0]).unwrap_err();
+        assert!(err.contains("no assigned depth"));
+    }
+
+    #[test]
+    fn test_find_contemporaneity_rejects_empty_depths() {
+        let tree = make_tree("(A:1,B:1):0;");
+
+        let err = tree.try_find_contemporaneity(&[]).unwrap_err();
+        assert!(err.contains("depth subdivision is empty"));
+    }
+
+    #[test]
+    fn test_precompute_lca_depths_rejects_empty_tree() {
+        let tree = FlatTree {
+            nodes: Vec::new(),
+            root: 0,
+        };
+
+        let err = tree.precompute_lca_depths().unwrap_err();
+        assert!(err.contains("empty tree"));
+    }
+
+    #[test]
+    fn test_path_to_ancestor_reports_broken_parent_chain() {
+        let tree = FlatTree {
+            nodes: vec![FlatNode {
+                name: "A".to_string(),
+                left_child: None,
+                right_child: None,
+                parent: None,
+                depth: Some(1.0),
+                length: 1.0,
+                bd_event: None,
+            }],
+            root: 0,
+        };
+
+        let err = tree.path_to_ancestor(0, 1).unwrap_err();
+        assert!(err.contains("Broken parent chain"));
     }
 
     // ================================================================

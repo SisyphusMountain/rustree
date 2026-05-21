@@ -94,6 +94,9 @@ pub struct SkippedAleRaxFamily {
     pub reason: String,
 }
 
+/// Gene trees partitioned into ALERax-eligible inputs and skipped families.
+pub type AleRaxGeneTreePartition = (Vec<(String, String)>, Vec<SkippedAleRaxFamily>);
+
 /// A row from ALERax's meanSpeciesEventCounts.txt or totalSpeciesEventCounts.txt.
 ///
 /// Represents the mean event counts for one species node across all
@@ -275,7 +278,7 @@ fn inspect_gene_tree_for_alerax(
 pub fn partition_gene_trees_for_alerax(
     species_tree: &FlatTree,
     gene_trees: &[(String, String)],
-) -> Result<(Vec<(String, String)>, Vec<SkippedAleRaxFamily>), String> {
+) -> Result<AleRaxGeneTreePartition, String> {
     if species_tree.nodes.is_empty() {
         return Err("Species tree is empty".to_string());
     }
@@ -1464,12 +1467,13 @@ mod tests {
             .map(|gene_tree| {
                 let len = gene_tree.nodes.len();
                 let event_mapping = event_mapping_for_tree(&gene_tree);
-                RecTree::new(
+                RecTree::try_new(
                     Arc::clone(&species_arc),
                     gene_tree,
                     vec![None; len],
                     event_mapping,
                 )
+                .expect("test RecTree mappings should be valid")
             })
             .collect();
         let forest = GeneForest::from_rec_trees(Arc::clone(&species_arc), rec_trees);

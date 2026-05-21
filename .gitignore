@@ -1,10 +1,40 @@
 target/
+Cargo.toml.orig
+*.crate
 Zombi/
 AleRax/
 
+# Python / build artifacts
+dist/
+build/
+*.egg-info/
+*.pyc
+__pycache__/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
 # Output / generated files
 out/
+reports/
 *.svg
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+rustree_ape_example.pdf
+test_dtl_events.csv
+test_dtl_output.xml
+request
+snippet.R
+ex.R
+
+# Local npm scratch files
+package.json
+package-lock.json
 
 # Test data (generated outputs live under testdata/)
 testdata/*
@@ -16,5 +46,4 @@ tests/RF_trees/*
 tests/python/__pycache__
 
 # Misc
-__pycache__/
 .pytest_cache/
