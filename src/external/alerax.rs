@@ -176,7 +176,7 @@ pub(crate) fn split_species_gene_id(
             && gene_name.is_char_boundary(sp.len())
             && gene_name.as_bytes()[sp.len()] == b'_'
             && gene_name.starts_with(sp.as_str())
-            && best_len.map_or(true, |b| sp.len() > b)
+            && best_len.is_none_or(|b| sp.len() > b)
         {
             best_len = Some(sp.len());
         }
@@ -338,10 +338,13 @@ fn inspect_gene_tree_for_alerax(
     Ok(None)
 }
 
+/// Gene families large enough to hand to AleRax, paired with the ones held back.
+pub type PartitionedGeneTrees = (Vec<(String, String)>, Vec<SkippedAleRaxFamily>);
+
 pub fn partition_gene_trees_for_alerax(
     species_tree: &FlatTree,
     gene_trees: &[(String, String)],
-) -> Result<(Vec<(String, String)>, Vec<SkippedAleRaxFamily>), String> {
+) -> Result<PartitionedGeneTrees, String> {
     if species_tree.nodes.is_empty() {
         return Err("Species tree is empty".to_string());
     }
