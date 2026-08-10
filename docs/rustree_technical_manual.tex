@@ -1,0 +1,659 @@
+\documentclass[11pt]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{listings}
+
+\setlength{\emergencystretch}{3em}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!50!black,
+  urlcolor=blue!50!black,
+  citecolor=blue!50!black
+}
+
+\DeclareRobustCommand{\code}[1]{\texorpdfstring{\nolinkurl{#1}}{#1}}
+\DeclareRobustCommand{\source}[1]{\texorpdfstring{\nolinkurl{#1}}{#1}}
+\Urlmuskip=0mu plus 1mu
+\newcommand{\rustree}{\textsc{rustree}}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  framerule=0.2pt,
+  xleftmargin=1em,
+  xrightmargin=1em
+}
+
+\title{\rustree{} Algorithmic Feature Manual}
+\author{Generated from the repository source tree}
+\date{Current worktree inspected on 2026-07-01}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\rustree{} is a Rust toolkit for phylogenetic tree simulation, reconciliation,
+sampling, comparison, transfer analysis, visualization, and cross-language use.
+This manual is organized by algorithms and features rather than by the Rust,
+Python, or R objects that expose them.  Each section describes the scientific or
+computational task, the implementation approach, the important inputs and
+outputs, and the access surfaces available from Rust, Python, and R.  Low-level
+types are discussed only where they explain an algorithmic constraint or data
+flow.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Feature Scope}
+
+\rustree{} is declared as a Rust package named \code{rustree} and builds both a
+Rust library and a shared library.  The core crate implements the algorithms;
+feature flags expose the same capabilities to Python and R:
+
+\begin{longtable}{p{0.20\linewidth}p{0.34\linewidth}p{0.36\linewidth}}
+\toprule
+Build feature & Enabled surface & Role in the feature set \\
+\midrule
+\code{default} & Rust \code{rlib} and \code{cdylib} & Native parsing, simulation, analysis, and I/O. \\
+\code{python} & PyO3 and NumPy extension module & Python workflows, pandas tables, plotting, notebooks, and ML tensor builders. \\
+\code{r} & extendr shared-library entrypoints & R simulation, parsing, sampling, ape conversion, and file export workflows. \\
+\bottomrule
+\end{longtable}
+
+The main feature families are:
+\begin{itemize}[leftmargin=*]
+  \item birth-death species-tree simulation;
+  \item duplication-transfer-loss gene-tree simulation and reconciliation;
+  \item branch-specific DTL rate models;
+  \item streaming and batch simulation;
+  \item Newick, RecPhyloXML, CSV, and SVG workflows;
+  \item induced subtree extraction and coordinated pruning;
+  \item LCA, pairwise distances, RF distances, and topology hashes;
+  \item reconciliation accuracy evaluation and event confusion matrices;
+  \item ghost branch lengths and induced-transfer inference;
+  \item rooted subtree-prune-regraft moves;
+  \item external ALERax reconciliation integration;
+  \item graph-learning tensor extraction for Python training pipelines.
+\end{itemize}
+
+Runtime dependencies outside the crate are optional and task-specific.
+\code{thirdkind} is used only by SVG visualization helpers; ALERax is used only
+when external reconciliation inference is requested; Python plotting and
+DataFrame methods import \code{matplotlib}, \code{pandas}, and
+\code{IPython.display} at call time; R wrappers can produce \code{ape}-compatible
+lists without vendoring \code{ape}.
+
+\section{Shared Algorithmic Assumptions}
+
+\subsection{Tree Shape}
+
+Most algorithms operate on rooted binary trees.  Newick and RecPhyloXML parsing
+reject internal clades with more than two children, and several serializers and
+topology algorithms also reject unary internal nodes.  The binary assumption is
+important because:
+\begin{itemize}[leftmargin=*]
+  \item birth-death simulation creates bifurcating species trees;
+  \item DTL simulation records copy histories with binary branching at
+  speciation, duplication, and transfer events;
+  \item RF distances and topology keys are computed from binary clade or split
+  structures;
+  \item induced subtree extraction collapses unsampled paths but expects the
+  retained topology to remain a valid tree.
+\end{itemize}
+
+\subsection{Index-Based Execution}
+
+The implementation converts recursive parsed trees into a flat vector of nodes
+with parent and child indices.  The flat form supports fast traversal, LCA
+preprocessing, event mapping, branch-rate vectors, old-to-new maps after
+sampling, and compact Python/R conversion.  Public APIs expose tree objects, but
+the algorithmic contract is index based: species-tree node indices identify
+branches, gene-tree node indices identify event locations, and mapping vectors
+connect the two.
+
+\subsection{Depths and Branch Lengths}
+
+Several features require internally consistent node depths and branch lengths.
+The library can assign depths from branch lengths, derive branch lengths from
+depths, zero root lengths, and compute total branch length.  DTL simulation,
+contemporaneity detection, ghost-length computation, and pairwise metric
+distances depend on this temporal information.  Parsed trees without meaningful
+lengths can still be used for topological operations, but time-aware algorithms
+need valid finite lengths.
+
+\section{Input and Output Workflows}
+
+\subsection{Newick Parsing and Serialization}
+
+Newick support is the entry point for most tree workflows.  The parser accepts
+labels, quoted names, branch lengths, and rooted binary structures.  It rejects
+non-binary internal nodes.  Serialization writes branch lengths with six digits
+after the decimal point; Rust's low-level flat-tree serializer returns the tree
+fragment, while Python and file-writing helpers append the trailing semicolon.
+
+Feature use:
+\begin{itemize}[leftmargin=*]
+  \item parse species trees for simulation, ALERax, sampling, and distances;
+  \item write simulated species and gene trees;
+  \item prepare temporary files for SVG rendering;
+  \item provide interoperable inputs to external tools and benchmarks.
+\end{itemize}
+
+Primary implementation: \source{src/newick/}.  Primary access points:
+\code{parse_newick}, species-tree and gene-tree \code{to_newick} helpers,
+\code{save_newick}, R \code{parse_newick}, and Python
+\code{parse_species_tree}.
+
+\subsection{RecPhyloXML Parsing and Export}
+
+RecPhyloXML stores a species tree, reconciled gene trees, species mappings, and
+event annotations.  \rustree{} supports complete files containing both
+\code{spTree} and \code{recGeneTree}, and gene-tree-only files when the species
+tree is supplied separately.  Event tags include \code{speciation},
+\code{duplication}, \code{branchingOut}, \code{transferBack}, \code{loss},
+\code{leaf}, and Zombi-style \code{P} and \code{T}.
+
+The parser converts XML clades into flat trees plus reconciliation vectors.  It
+validates binary structure and species mappings.  For transfer events parsed
+from XML, it reconstructs detailed DTL transfer records when the donor child and
+recipient child can be inferred.  This reconstruction lets induced-transfer
+algorithms run on inferred or imported reconciliations, not only on simulations
+that already carry a DTL event log.
+
+Export writes one reconciled gene tree or multiple \code{recGeneTree} sections
+sharing the same species tree.  Multi-tree XML is useful for overlaid rendering
+and batch reconciliation outputs.
+
+Primary implementation: \source{src/io/recphyloxml.rs} and
+\source{src/io/rectree_xml.rs}.
+
+\subsection{CSV and Tabular Outputs}
+
+CSV and table features are designed for downstream analysis rather than for
+round-tripping complete trees.  The crate can write:
+\begin{itemize}[leftmargin=*]
+  \item birth-death event tables with event time, event node, event type, and
+  child names;
+  \item DTL event tables with event-specific donor, recipient, child, and
+  species fields;
+  \item reconciled gene-tree node tables with node identifiers, child names,
+  branch lengths, depths, mapped species, child mappings, and event types;
+  \item pairwise distance tables with one row per node pair.
+\end{itemize}
+
+Python returns many of these as \code{pandas.DataFrame} objects when pandas is
+available.  R wrappers convert list results into \code{data.frame} structures
+where appropriate.
+
+\subsection{SVG Rendering}
+
+Visualization is implemented as a workflow wrapper around \code{thirdkind}.
+The library writes temporary Newick or RecPhyloXML, calls \code{thirdkind}, reads
+the generated SVG, and optionally post-processes node colors.  Species-tree SVG
+features include internal-name visibility, branch styling, species fills,
+sampled-species colors, and landscape layout.  Reconciled gene-tree rendering
+can use full RecPhyloXML or gene-only Newick, depending on whether the caller
+wants reconciliation event visualization.
+
+\section{Birth-Death Species-Tree Simulation}
+
+The species-tree simulator implements a constant-rate backward birth-death
+process conditioned on a fixed number of extant species.  The inputs are:
+\begin{itemize}[leftmargin=*]
+  \item \code{n}: requested number of extant species, strictly positive;
+  \item \code{lambda}: finite positive speciation rate;
+  \item \code{mu}: finite non-negative extinction rate with
+  \code{mu < lambda};
+  \item an RNG, exposed through explicit seeds in Python and R wrappers.
+\end{itemize}
+
+The algorithm tracks event times backward from the present and produces a
+rooted binary species tree.  Simulated nodes receive birth-death annotations:
+\code{Leaf}, \code{Speciation}, or \code{Extinction}.  These annotations enable
+later extant-only sampling, event CSV export, lineages-through-time extraction,
+and plotting.
+
+Important outputs:
+\begin{itemize}[leftmargin=*]
+  \item a species tree with branch lengths and depths;
+  \item a chronological event list;
+  \item optional CSV birth-death event tables;
+  \item lineages-through-time data in Python.
+\end{itemize}
+
+Operational note: parsed Newick trees do not contain birth-death event
+annotations.  Structural event extraction can infer simple event classes from
+topology and depth, but extant-vs-extinct filtering depends on simulation
+metadata.
+
+Primary implementation: \source{src/simulation/bd/}.  Examples and tests cover
+event extraction, extant behavior, LTT data, and large-tree performance.
+
+\section{DTL Gene-Tree Simulation}
+
+\subsection{Core Event Process}
+
+The DTL simulator evolves gene copies over a dated species tree.  It records
+speciation, duplication, transfer, loss, and leaf events, and returns a
+reconciled gene tree mapped back to the species tree.  Event mappings are stored
+per gene-tree node; detailed DTL events preserve chronological information used
+for transfer analysis and CSV export.
+
+The simulator supports two event-intensity interpretations:
+\begin{itemize}[leftmargin=*]
+  \item per-gene-copy simulation, where rates scale with the number of active
+  gene copies;
+  \item per-species simulation, where rates scale with occupied species
+  branches.
+\end{itemize}
+
+Common options include duplication rate, transfer rate, loss rate, origination
+rate, uniform or assortative transfer selection, optional replacement transfers,
+and \code{require_extant}, which retries until at least one extant gene copy is
+produced.
+
+\subsection{Transfer Recipient Selection}
+
+Transfer events are constrained by species-tree time.  The simulator computes
+species branches alive in each time interval, then chooses compatible recipient
+branches.  With uniform transfer, compatible recipients are sampled without a
+distance preference.  With assortative transfer, an optional
+\code{transfer_alpha} parameter biases choices by evolutionary distance.
+
+\subsection{Batch Simulation}
+
+Batch simulation reuses species-tree preprocessing across many gene-tree
+replicates.  It is intended for simulation studies, benchmarks, and training
+data generation.  Python and R expose batch functions; Rust provides
+\code{simulate_dtl_batch} and per-species variants.
+
+\subsection{Streaming Simulation}
+
+Streaming simulation avoids materializing every replicate at once.  The lazy
+iterator can yield one reconciled tree at a time, collect remaining trees, or
+save remaining simulations directly as RecPhyloXML or Newick using stable
+zero-padded filenames.  This is useful for large simulation sweeps and for R
+or Python workflows that write datasets to disk.
+
+\section{Branch-Specific DTL Rate Models}
+
+Uniform DTL rates are not always sufficient.  \rustree{} therefore supports
+branch-specific duplication, transfer, loss, and origination probabilities.
+The branch-rate model stores vectors indexed by species-tree node, including
+total rates and an origination CDF.  Each vector must match the species-tree
+node count.  Rates must be finite and non-negative, and origination
+probabilities must be finite, non-negative, and sum to one within tolerance.
+
+The root index represents the root stem branch.  Branch-rate simulation is
+available for single runs, batch runs, per-species runs, ape-oriented R results,
+and streaming file output.  Some branch-rate entrypoints are registered in the
+compiled extendr module even though the current R convenience wrapper does not
+wrap every variant.
+
+Primary implementation: \source{src/simulation/dtl/}.  Tests cover rate
+validation, precomputation, batch behavior, and concurrency.
+
+\section{Sampling and Coordinated Pruning}
+
+\subsection{Induced Species Subtrees}
+
+The induced-subtree algorithm receives selected leaf indices or names and marks
+each original species-tree node as:
+\begin{itemize}[leftmargin=*]
+  \item \code{Keep}: selected leaves and MRCAs needed to connect them;
+  \item \code{HasDescendant}: collapsed nodes on paths to retained nodes;
+  \item \code{Discard}: nodes outside the induced subtree.
+\end{itemize}
+
+Collapsed branch lengths are accumulated onto descendant branches, depths are
+recomputed, and the algorithm returns both the sampled tree and an old-to-new
+index map.  That map is the key data product for keeping reconciliations
+consistent after pruning.
+
+\subsection{Extant Sampling}
+
+Extant sampling selects only leaves annotated as extant by birth-death
+simulation.  It is available for species trees and for reconciled gene trees
+whose species tree carries extant annotations.  Parsed Newick species trees lack
+the metadata required for this distinction.
+
+\subsection{Forest-Level Pruning}
+
+When a species tree is sampled, every associated reconciled gene tree must be
+remapped.  The forest pruning workflow applies the species old-to-new map,
+remaps gene-tree species indices, drops families with no surviving extant gene
+leaves, and preserves the family names for survivors.  This enables controlled
+subsampling experiments where all gene families remain consistent with the same
+sampled species tree.
+
+Primary implementation: \source{src/sampling.rs} and
+\source{src/node/gene_forest.rs}.
+
+\section{Tree Metrics and Topology Analysis}
+
+\subsection{Depths, Intervals, and Contemporaneity}
+
+The metric subsystem computes node depths, branch lengths, total branch length,
+sorted depth subdivisions, interval durations, and contemporaneous species
+branches.  Contemporaneity is a core dependency of DTL transfer simulation and
+transfer projection because transfer donors and recipients must coexist in
+time.
+
+\subsection{LCA and Pairwise Distances}
+
+\rustree{} provides both simple and preprocessed LCA algorithms:
+\begin{itemize}[leftmargin=*]
+  \item a parent-chain LCA for direct local queries;
+  \item an Euler-tour plus sparse-table LCA structure for O(1) queries after
+  O(n log n) preprocessing.
+\end{itemize}
+
+Using LCA results, the library computes topological distances measured in edge
+counts, metric distances measured in branch lengths, full LCA-depth matrices,
+pairwise distance vectors, and distance matrices.  These outputs are exposed to
+Rust, Python, and R, and can be written as CSV.
+
+\subsection{Robinson-Foulds Distances}
+
+Rooted RF distance compares rooted clades after validating identical leaf
+labels.  Unrooted RF distance compares normalized bipartitions and is invariant
+to root placement.  A backward-compatible alias named
+\code{true_unrooted_robinson_foulds} points to the validated unrooted
+implementation.
+
+\subsection{Topology Keys and Stable Hashes}
+
+Topology hashing builds exact canonical keys before hashing:
+\begin{itemize}[leftmargin=*]
+  \item labeled unrooted keys use sorted leaf labels and normalized split
+  bitsets;
+  \item unlabeled unrooted shape keys use a canonical recursive shape rooted at
+  the tree center or center edge.
+\end{itemize}
+
+Both keys expose stable 64-bit FNV-1a hashes.  This feature is useful for
+deduplicating topologies, benchmarking tree-generation pipelines, and comparing
+tree shapes independently of root placement.
+
+Primary implementations: \source{src/metric_functions.rs},
+\source{src/robinson_foulds.rs}, and \source{src/topology.rs}.
+
+\section{Reconciliation Comparison}
+
+Reconciliation comparison evaluates an inferred reconciliation against a truth
+reconciliation.  Instead of trusting node indices, it matches gene-tree nodes by
+their extant descendant leaf clades.  Species mappings are compared through
+species clades, which makes the metric robust to species-tree relabeling when
+the topology is equivalent.
+
+Reported metrics include:
+\begin{itemize}[leftmargin=*]
+  \item mapping accuracy;
+  \item event accuracy;
+  \item joint mapping-and-event accuracy;
+  \item leaf mapping sanity checks;
+  \item unmatched truth and inferred clade counts;
+  \item per-node comparison details;
+  \item event confusion matrices.
+\end{itemize}
+
+The multi-sample comparison workflow aggregates many inferred samples against
+one truth tree.  It computes mean accuracies, stores per-sample results, and
+constructs a majority-vote consensus comparison.
+
+Primary implementation: \source{src/comparison.rs}.  Python exposes direct
+comparison functions and result objects with DataFrame and SVG helpers.
+
+\section{Ghost Lengths and Induced Transfers}
+
+\subsection{Ghost Branch Lengths}
+
+When a species tree is sampled, branches from the original tree may collapse
+onto branches in the sampled tree.  Ghost length is the total non-sampled branch
+length that projects onto each sampled branch.  It quantifies hidden
+evolutionary history introduced by sampling.
+
+\subsection{Induced-Transfer Modes}
+
+Induced-transfer analysis projects transfer histories from a complete species
+tree onto a sampled species tree.  The library implements three modes:
+\begin{itemize}[leftmargin=*]
+  \item \code{projection}: independently project every transfer donor and
+  recipient onto the sampled tree.
+  \item \code{damien}: build an extended transfer graph and infer
+  Damien-style induced transfers, with optional filtering of transfers that
+  are not detectable after sampling.
+  \item \code{induced_tr}: use the copy-resolved reconciled gene history and
+  transfer child nodes.  This mode requires a complete reconciled tree with
+  DTL events.
+\end{itemize}
+
+The algorithms validate transfer consistency.  A valid transfer must have one
+child copy that remains on the donor species and one child copy that moves to a
+different species.  Malformed transfer records are rejected.  Parsed
+RecPhyloXML reconciliations can participate when transfer events can be
+reconstructed from XML.
+
+Primary implementation: \source{src/induced_transfers.rs}.  Examples and tests
+cover simulated transfers, parsed XML transfers, and validation failures.
+
+\section{Topology Surgery}
+
+The rooted subtree-prune-regraft feature implements topology moves for rooted
+trees.  It validates node indices, rejects moves that would introduce cycles,
+treats trivial moves as no-ops, detaches the moved subtree by promoting the
+donor sibling, and reuses the detached parent node as the new attachment
+parent.
+
+This feature is currently a low-level Rust algorithm rather than a broad
+workflow surface.  It is useful for topology-search experiments or future
+integration with inference procedures.
+
+Primary implementation: \source{src/surgery.rs}.
+
+\section{ALERax Integration}
+
+\rustree{} can run ALERax as an external reconciliation engine.  The feature is
+a complete workflow:
+\begin{enumerate}[leftmargin=*]
+  \item validate species and gene-tree inputs;
+  \item partition families into eligible and skipped sets;
+  \item skip families with fewer than four gene leaves or fewer than four
+  covered species;
+  \item write species Newick, gene Newick, \code{families.txt}, and explicit
+  \code{.link} gene-to-species maps when mappings are known;
+  \item run ALERax with model parametrization \code{PER-FAMILY} or
+  \code{GLOBAL}, optional gene-tree rooting, optional seed, and configurable
+  executable path;
+  \item parse reconciliation samples, rates, likelihoods, event-count files,
+  transfer files, mean species event counts, total species event counts, and
+  total transfers;
+  \item rename ALERax species labels back to original species-tree labels using
+  topology mapping;
+  \item optionally keep the ALERax output directory.
+\end{enumerate}
+
+The result workflow reports per-family reconciliations, event rates,
+likelihoods, reconciliation statistics, species-event summaries, transfer
+summaries, skipped-family reasons, and forest-level aggregate outputs.  ALERax
+itself is not bundled; the executable must be installed and reachable through
+the configured path.
+
+Primary implementation: \source{src/external/alerax.rs}.  Python exposes both a
+top-level reconciliation function and a forest-oriented method that returns the
+richer aggregate result.
+
+\section{Training Tensor Pipeline}
+
+The Python training pipeline converts simulated or parsed reconciliation data
+into graph-learning tensors.  It supports two data sources:
+\begin{itemize}[leftmargin=*]
+  \item files: species Newick, pruned gene Newick, and XML annotations;
+  \item in-memory simulated reconciliations.
+\end{itemize}
+
+The feature builds base sample dictionaries containing species names, gene
+names, undirected gene adjacency, species children and parents, true mappings,
+event labels, root labels, and leaf counts.  Tensor construction then produces
+NumPy arrays for species features, gene features, true mappings, event labels,
+event inputs, frontier masks, leaf masks, masked label nodes, last-added nodes,
+species edges, gene edges, directed gene edges, and optional root targets.
+
+Batch collation can simulate data on the fly with per-sample seeds, optional
+event and root tasks, minimum gene-leaf filters, maximum gene-node filters,
+retry limits, and Rayon parallelism.  The pipeline also builds inference
+batches and PyG-compatible GCN normalization.
+
+Primary implementation: \source{src/python/training/}.  This feature is
+available only through the Python build.
+
+\section{Feature Access by Language}
+
+\subsection{Rust}
+
+Rust exposes the complete feature set.  The public facade in
+\source{src/lib.rs} exports modules for parsing, node storage, simulation,
+I/O, comparison, metric functions, RF distances, sampling, surgery, topology,
+induced transfers, ALERax, and feature-gated bindings.  Rust is the only
+surface that exposes every low-level helper directly.
+
+\subsection{Python}
+
+Python groups features into species-tree workflows, reconciled-gene-tree
+workflows, forest workflows, ALERax workflows, comparison workflows, and
+training-data workflows.  Important Python capabilities include:
+\begin{itemize}[leftmargin=*]
+  \item species-tree simulation, parsing, sampling, SVG rendering, BD event
+  export, LTT plotting, distances, RF, and topology hashing;
+  \item DTL simulation, branch-rate simulation, batch simulation, and lazy
+  iterators;
+  \item gene-tree Newick/XML output, event tables, transfer tables, sampling,
+  induced-transfer analysis, distances, RF, topology hashing, and comparison;
+  \item forest sampling, coordinated pruning, and ALERax reconciliation;
+  \item pandas, matplotlib, notebook display, and NumPy tensor helpers.
+\end{itemize}
+
+The file \source{rustree.pyi} documents the intended Python type surface.  The
+source currently exposes a few methods that are not all reflected in the stub,
+including some RF and lookup helpers.
+
+\subsection{R}
+
+R workflows load the shared library built with \code{--features r}, then source
+\source{R/rustree.R}.  The wrapper exposes:
+\begin{itemize}[leftmargin=*]
+  \item species-tree simulation, Newick parsing, internal-node naming, Newick
+  export, leaf counts, and leaf names;
+  \item ape-compatible conversions for species and gene trees;
+  \item DTL single, batch, per-species, stream-to-XML, and stream-to-Newick
+  workflows;
+  \item gene-tree Newick/XML output and extant-gene counts;
+  \item species and gene-tree sampling;
+  \item induced-transfer analysis;
+  \item RecPhyloXML parsing, CSV export, SVG generation, and pairwise
+  distances.
+\end{itemize}
+
+The compiled extendr module additionally registers branch-rate variants for
+single, batch, ape, and streaming DTL calls.  The convenience wrapper does not
+currently wrap every registered branch-rate entrypoint.
+
+\section{Examples, Benchmarks, and Tests}
+
+\subsection{Examples}
+
+The \source{examples/} directory demonstrates the main feature workflows:
+\begin{itemize}[leftmargin=*]
+  \item birth-death event extraction, million-tip benchmarking, and
+  Stadler-style experiments;
+  \item DTL simulation, DTL-to-XML conversion, per-species DTL examples, and
+  throughput profiling;
+  \item RecPhyloXML parsing and separate-file parsing;
+  \item pairwise distance examples;
+  \item induced-transfer workflows from simulated events, validation scripts,
+  and notebooks;
+  \item R full-pipeline usage;
+  \item topology hash benchmarking;
+  \item traversal and profiling utilities.
+\end{itemize}
+
+\subsection{Benchmarks}
+
+Criterion benches cover birth-death simulation, DTL simulation, parallel
+throughput, plot-oriented benchmarks, and comparison/sampling benchmarks.
+Additional Python and R benchmark scripts under \source{paper/benchmarks/}
+compare \rustree{} against external libraries and simulators.
+
+\subsection{Tests}
+
+The repository includes Rust integration tests, Python tests, and R tests.
+Coverage areas include:
+\begin{itemize}[leftmargin=*]
+  \item Newick, RecPhyloXML, gene-tree-only XML, and separate-file parsing;
+  \item birth-death simulation, event extraction, extant-vs-extinct behavior,
+  and LTT data;
+  \item DTL simulation, branch-rate precomputation, HGT examples, streaming,
+  and concurrency;
+  \item species sampling, extant sampling, forest pruning, and induced
+  transfers;
+  \item pairwise distances, RF distances against reference data, topology
+  hashing, and API parity;
+  \item Python species/gene tree workflows, event types, ALERax statistics,
+  and pairwise distances;
+  \item R species/gene tree wrappers, DTL batch entrypoints, and ape
+  conversion.
+\end{itemize}
+
+\section{Limits and Operational Notes}
+
+\begin{itemize}[leftmargin=*]
+  \item Most algorithms require binary trees.  Non-binary Newick and XML clades
+  are rejected; unary structures are usually invalid for serialization and
+  topology algorithms.
+  \item Parsed Newick trees lack birth-death annotations, so extant-only
+  species filtering works best on simulated species trees.
+  \item Python \code{sample_by_species_names} uses a gene-name convention to
+  match species names; ALERax input preparation prefers explicit mappings when
+  available.
+  \item Newick output rounds branch lengths to six decimal places.
+  \item RecPhyloXML transfer reconstruction requires one transfer child to stay
+  on the donor species and one child to move to a different species.
+  \item ALERax and \code{thirdkind} are external executables and are not
+  bundled.
+  \item Python DataFrame, plotting, and notebook display methods require
+  optional Python packages at call time.
+  \item R bindings are loaded manually and are not packaged as an installable R
+  package in this repository.
+  \item Error handling is in transition from \code{Result<_, String>} toward a
+  unified \code{RustreeError}; both styles are present in lower-level Rust
+  code.
+\end{itemize}
+
+\section{Source Evidence}
+
+This manual was derived from the current source tree, especially:
+\source{Cargo.toml}, \source{src/lib.rs}, \source{src/node/},
+\source{src/newick/}, \source{src/simulation/}, \source{src/io/},
+\source{src/sampling.rs}, \source{src/metric_functions.rs},
+\source{src/robinson_foulds.rs}, \source{src/topology.rs},
+\source{src/comparison.rs}, \source{src/induced_transfers.rs},
+\source{src/surgery.rs}, \source{src/external/alerax.rs},
+\source{src/python/}, \source{rustree.pyi}, \source{src/r/},
+\source{R/rustree.R}, \source{docs/}, \source{examples/},
+\source{benches/}, and \source{tests/}.
+
+\end{document}
