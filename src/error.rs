@@ -173,8 +173,30 @@ impl RustreeError {
 
 #[cfg(feature = "python")]
 impl From<RustreeError> for pyo3::PyErr {
+    /// Map each error onto the Python exception a Python programmer would expect,
+    /// so `except ValueError` catches a bad argument and `except IndexError`
+    /// catches an out-of-range node. Everything used to arrive as `RuntimeError`,
+    /// which meant callers could only catch errors by matching on message text.
     fn from(err: RustreeError) -> pyo3::PyErr {
-        pyo3::exceptions::PyRuntimeError::new_err(err.to_string())
+        use pyo3::exceptions::{PyIndexError, PyOSError, PyRuntimeError, PyValueError};
+        let message = err.to_string();
+        match err {
+            // Bad input supplied by the caller.
+            RustreeError::Validation(_)
+            | RustreeError::Parse(_)
+            | RustreeError::Xml(_)
+            | RustreeError::MissingDepth { .. }
+            | RustreeError::InvalidDepth { .. }
+            | RustreeError::InvalidLength { .. } => PyValueError::new_err(message),
+            // Out-of-range node index or a missing mapping entry.
+            RustreeError::Index(_) => PyIndexError::new_err(message),
+            // Failure reading or writing a file.
+            RustreeError::Io(_) => PyOSError::new_err(message),
+            // Something went wrong while running, not something the caller passed in.
+            RustreeError::Tree(_) | RustreeError::Simulation(_) | RustreeError::ExternalTool(_) => {
+                PyRuntimeError::new_err(message)
+            }
+        }
     }
 }
 

@@ -135,6 +135,17 @@ fn handle_initial_nodes(
 ///
 /// Node names are integers: 0 to n-1 are extant species, n onwards are other nodes
 ///
+/// # The returned tree needs `assign_depths()`
+///
+/// This simulation runs backwards from the present, so the returned tree carries
+/// *ages before present* in its `depth` field: every present-day leaf is 0.0 and
+/// the root holds the largest value. That is the opposite of what the rest of the
+/// library means by depth, which is distance from the root.
+///
+/// Call `assign_depths()` on the returned tree before reading depths or branch
+/// lengths, or before handing it to anything that does. Both bindings do this
+/// immediately; a caller using this function directly must do it too.
+///
 /// # Errors
 /// Returns an error if:
 /// - `n` is 0

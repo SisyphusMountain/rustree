@@ -4,7 +4,7 @@ Reads the testdata/induced_tr/ files and verifies the projected induced
 transfers against expected_induced.tsv.
 
 The projection itself runs entirely inside rustree via
-``PySpeciesTree.compute_induced_transfers``; this script only handles the
+``SpeciesTree.compute_induced_transfers``; this script only handles the
 TSV parsing and the comparison with the expected output.
 """
 

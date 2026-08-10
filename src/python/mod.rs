@@ -30,7 +30,7 @@ pub mod types;
 pub use alerax::PyAleRaxResult;
 pub use compact_forest::CompactGeneForest;
 pub use forest::{PyAleRaxForestResult, PyGeneForest, PySkippedAleRaxFamily};
-pub use gene_tree::{PyGeneTree, PyInducedTransfer};
+pub use gene_tree::PyGeneTree;
 pub use reconciliation::{PyMultiSampleComparison, PyReconciliationComparison};
 pub use sim_iter::PyDtlSimIter;
 pub use species_tree::{PySpeciesNode, PySpeciesTree, PySpeciesTreeIter};
@@ -208,5 +208,30 @@ fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySkippedAleRaxFamily>()?;
     m.add_class::<PyReconciliationComparison>()?;
     m.add_class::<PyMultiSampleComparison>()?;
+
+    // The classes above are exposed to Python without the internal "Py" prefix
+    // that their Rust structs carry, matching GeneForest and CompactGeneForest,
+    // which never had it. The old prefixed names stay registered as aliases so
+    // existing scripts keep working; they point at the same class object, so
+    // isinstance checks against either name succeed. Prefer the unprefixed
+    // names; the aliases are deprecated and will be removed.
+    for (old, new) in [
+        ("PySpeciesTree", "SpeciesTree"),
+        ("PySpeciesNode", "SpeciesNode"),
+        ("PySpeciesTreeIter", "SpeciesTreeIter"),
+        ("PyGeneTree", "GeneTree"),
+        ("PyDtlSimIter", "DtlSimIter"),
+        ("PyEventCounts", "EventCounts"),
+        ("PyReconciliationStatistics", "ReconciliationStatistics"),
+        ("PyAleRaxResult", "AleRaxResult"),
+        ("PyAleRaxForestResult", "AleRaxForestResult"),
+        ("PySkippedAleRaxFamily", "SkippedAleRaxFamily"),
+        ("PyReconciliationComparison", "ReconciliationComparison"),
+        ("PyMultiSampleComparison", "MultiSampleComparison"),
+    ] {
+        let class = m.getattr(new)?;
+        m.add(old, class)?;
+    }
+
     Ok(())
 }

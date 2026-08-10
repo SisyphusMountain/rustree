@@ -980,11 +980,11 @@ plt.savefig('/tmp/model_comparison.png')
 
 | Function | Description | Returns |
 |----------|-------------|---------|
-| `simulate_species_tree(n, lambda_, mu, seed=None)` | Simulate birth-death tree | `PySpeciesTree` |
-| `parse_species_tree(newick_str)` | Parse Newick string | `PySpeciesTree` |
-| `parse_recphyloxml(filepath)` | Parse RecPhyloXML file | `PyGeneTree` |
+| `simulate_species_tree(n, lambda_, mu, seed=None)` | Simulate birth-death tree | `SpeciesTree` |
+| `parse_species_tree(newick_str)` | Parse Newick string | `SpeciesTree` |
+| `parse_recphyloxml(filepath)` | Parse RecPhyloXML file | `GeneTree` |
 
-### PySpeciesTree Methods
+### SpeciesTree Methods
 
 | Method | Description | Returns |
 |--------|-------------|---------|
@@ -995,11 +995,11 @@ plt.savefig('/tmp/model_comparison.png')
 | `tree_height()` | Get total height | `float` |
 | `leaf_names()` | Get list of leaf names | `list[str]` |
 | `root_index()` | Get root node index | `int` |
-| `extract_induced_subtree_by_names(names)` | Extract subtree | `PySpeciesTree` |
-| `simulate_dtl(lambda_d, lambda_t, lambda_l, transfer_alpha=None, require_extant=False, seed=None)` | Simulate gene tree (per-copy) | `PyGeneTree` |
-| `simulate_dtl_batch(n, lambda_d, lambda_t, lambda_l, transfer_alpha=None, require_extant=False, seed=None)` | Simulate batch (per-copy) | `list[PyGeneTree]` |
-| `simulate_dtl_per_species(...)` | Simulate gene tree (per-species) | `PyGeneTree` |
-| `simulate_dtl_per_species_batch(...)` | Simulate batch (per-species) | `list[PyGeneTree]` |
+| `extract_induced_subtree_by_names(names)` | Extract subtree | `SpeciesTree` |
+| `simulate_dtl(lambda_d, lambda_t, lambda_l, transfer_alpha=None, require_extant=False, seed=None)` | Simulate gene tree (per-copy) | `GeneTree` |
+| `simulate_dtl_batch(n, lambda_d, lambda_t, lambda_l, transfer_alpha=None, require_extant=False, seed=None)` | Simulate batch (per-copy) | `list[GeneTree]` |
+| `simulate_dtl_per_species(...)` | Simulate gene tree (per-species) | `GeneTree` |
+| `simulate_dtl_per_species_batch(...)` | Simulate batch (per-species) | `list[GeneTree]` |
 | `get_bd_events()` | Get birth-death events | `dict` |
 | `save_bd_events_csv(filepath)` | Save BD events to CSV | `None` |
 | `get_ltt_data()` | Get LTT data | `dict` |
@@ -1007,7 +1007,7 @@ plt.savefig('/tmp/model_comparison.png')
 | `pairwise_distances(distance_type, leaves_only=True)` | Compute distances | `list[PairwiseDistance]` |
 | `save_pairwise_distances_csv(filepath, distance_type, leaves_only=True)` | Save distances | `None` |
 
-### PyGeneTree Methods
+### GeneTree Methods
 
 | Method | Description | Returns |
 |--------|-------------|---------|
@@ -1017,9 +1017,9 @@ plt.savefig('/tmp/model_comparison.png')
 | `num_extant()` | Count extant genes | `int` |
 | `count_events()` | Counts keyed by `speciations`, `duplications`, `transfers`, `losses`, `leaves` | `dict[str, int]` |
 | `extant_gene_names()` | Get extant gene names | `list[str]` |
-| `sample_extant()` | Extract extant-only subtree | `PyGeneTree` |
-| `sample_by_names(names)` | Extract subtree by names | `PyGeneTree` |
-| `sample_by_species_names(species_names)` | Filter by species | `PyGeneTree` |
+| `sample_extant()` | Extract extant-only subtree | `GeneTree` |
+| `sample_by_names(names)` | Extract subtree by names | `GeneTree` |
+| `sample_by_species_names(species_names)` | Filter by species | `GeneTree` |
 | `to_xml()` | Convert to RecPhyloXML | `str` |
 | `save_xml(filepath)` | Save to RecPhyloXML | `None` |
 | `to_csv(filepath=None)` | Export to DataFrame | `pandas.DataFrame` |

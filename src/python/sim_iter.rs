@@ -50,7 +50,7 @@ use super::gene_tree::PyGeneTree;
 /// it = species_tree.simulate_dtl_iter(lambda_d=0.5, lambda_t=0.2, lambda_l=0.3, n=1, seed=42)
 /// gene_tree = it.single()
 /// ```
-#[pyclass]
+#[pyclass(name = "DtlSimIter")]
 pub struct PyDtlSimIter {
     // Pre-computed state (owned)
     pub(crate) species_arc: Arc<FlatTree>,

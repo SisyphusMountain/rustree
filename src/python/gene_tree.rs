@@ -40,7 +40,7 @@ pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns) -> PyResul
 }
 
 /// A gene tree simulated under the DTL model.
-#[pyclass]
+#[pyclass(name = "GeneTree")]
 #[derive(Clone)]
 pub struct PyGeneTree {
     pub(crate) rec_tree: RecTree,
@@ -1045,53 +1045,5 @@ impl PyGeneTree {
             .iter()
             .position(|n| n.name == name)
             .ok_or_else(|| PyValueError::new_err(format!("Gene node '{}' not found", name)))
-    }
-}
-
-/// An induced transfer: a transfer event projected onto a sampled species tree.
-#[pyclass]
-#[derive(Clone)]
-pub struct PyInducedTransfer {
-    /// Time of the transfer event
-    #[pyo3(get)]
-    pub time: f64,
-
-    /// Gene tree node index
-    #[pyo3(get)]
-    pub gene_id: usize,
-
-    /// Donor species index in the complete tree
-    #[pyo3(get)]
-    pub from_species_complete: usize,
-
-    /// Recipient species index in the complete tree
-    #[pyo3(get)]
-    pub to_species_complete: usize,
-
-    /// Induced donor: index in the sampled tree (None if projection fails)
-    #[pyo3(get)]
-    pub from_species_sampled: Option<usize>,
-
-    /// Induced recipient: index in the sampled tree (None if projection fails)
-    #[pyo3(get)]
-    pub to_species_sampled: Option<usize>,
-}
-
-#[pymethods]
-impl PyInducedTransfer {
-    fn __repr__(&self) -> String {
-        let from_sampled = self
-            .from_species_sampled
-            .map(|i| i.to_string())
-            .unwrap_or_else(|| "None".to_string());
-        let to_sampled = self
-            .to_species_sampled
-            .map(|i| i.to_string())
-            .unwrap_or_else(|| "None".to_string());
-        format!(
-            "InducedTransfer(time={:.3}, gene_id={}, from_complete={}, to_complete={}, from_sampled={}, to_sampled={})",
-            self.time, self.gene_id, self.from_species_complete, self.to_species_complete,
-            from_sampled, to_sampled
-        )
     }
 }

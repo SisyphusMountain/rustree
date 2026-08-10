@@ -3,7 +3,7 @@
 Reads ``testdata/induced_tr/complete_tree.nwk`` and ``complete_events.tsv``,
 builds the reconciled gene tree from the event trace, and writes the
 RecPhyloXML to disk via :py:func:`rustree.from_reconciliation` /
-:py:meth:`PyGeneTree.save_xml`.
+:py:meth:`GeneTree.save_xml`.
 
 Event TSV format (Zombi):
     TIME    EVENT    NODES

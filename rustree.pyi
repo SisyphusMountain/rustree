@@ -22,7 +22,7 @@ def simulate_species_tree(
     lambda_: float,
     mu: float,
     seed: Optional[int] = None,
-) -> PySpeciesTree:
+) -> SpeciesTree:
     """Simulate a birth-death species tree.
 
     Args:
@@ -32,7 +32,7 @@ def simulate_species_tree(
         seed: Random seed for reproducibility.
 
     Returns:
-        A PySpeciesTree with *n* extant species simulated under the birth-death
+        A SpeciesTree with *n* extant species simulated under the birth-death
         process.
 
     Raises:
@@ -40,28 +40,28 @@ def simulate_species_tree(
     """
     ...
 
-def parse_species_tree(newick_str: str) -> PySpeciesTree:
+def parse_species_tree(newick_str: str) -> SpeciesTree:
     """Parse a Newick string or file into a species tree.
 
     Args:
         newick_str: A Newick formatted string **or** path to a Newick file.
 
     Returns:
-        A PySpeciesTree parsed from the Newick input.
+        A SpeciesTree parsed from the Newick input.
 
     Raises:
         ValueError: If parsing fails.
     """
     ...
 
-def parse_recphyloxml(filepath: str) -> PyGeneTree:
+def parse_recphyloxml(filepath: str) -> GeneTree:
     """Parse a RecPhyloXML file into a reconciled gene tree.
 
     Args:
         filepath: Path to the RecPhyloXML file (e.g. from ALERax).
 
     Returns:
-        A PyGeneTree containing both the species tree and reconciled gene tree
+        A GeneTree containing both the species tree and reconciled gene tree
         with event mappings.
 
     Raises:
@@ -70,11 +70,11 @@ def parse_recphyloxml(filepath: str) -> PyGeneTree:
     ...
 
 def reconcile_with_alerax(
-    species_tree: Union[PySpeciesTree, str],
+    species_tree: Union[SpeciesTree, str],
     gene_trees: Union[
-        PyGeneTree,
+        GeneTree,
         GeneForest,
-        List[PyGeneTree],
+        List[GeneTree],
         str,
         List[str],
         Dict[str, str],
@@ -86,17 +86,17 @@ def reconcile_with_alerax(
     seed: Optional[int] = None,
     keep_output: bool = False,
     alerax_path: str = "alerax",
-) -> Dict[str, PyAleRaxResult]:
+) -> Dict[str, AleRaxResult]:
     """Reconcile gene trees with a species tree using ALERax.
 
     Calls the external ALERax tool to perform phylogenetic reconciliation,
     inferring duplication, transfer, and loss events.
 
     Args:
-        species_tree: Species tree as a PySpeciesTree object, Newick string,
+        species_tree: Species tree as a SpeciesTree object, Newick string,
             or file path.
-        gene_trees: Gene trees as a single PyGeneTree, GeneForest,
-            list of PyGeneTree objects, Newick string, file path,
+        gene_trees: Gene trees as a single GeneTree, GeneForest,
+            list of GeneTree objects, Newick string, file path,
             list of Newick strings/paths, or dict mapping family names to
             Newick strings/paths.
         output_dir: Output directory (default: temporary directory).
@@ -109,7 +109,7 @@ def reconcile_with_alerax(
 
     Returns:
         Dictionary mapping successfully reconciled family names to
-        PyAleRaxResult objects. Families below ALERax's minimum size are
+        AleRaxResult objects. Families below ALERax's minimum size are
         skipped with a warning.
 
     Raises:
@@ -118,9 +118,9 @@ def reconcile_with_alerax(
     ...
 
 def compare_reconciliations(
-    truth: PyGeneTree,
-    inferred: PyGeneTree,
-) -> PyReconciliationComparison:
+    truth: GeneTree,
+    inferred: GeneTree,
+) -> ReconciliationComparison:
     """Compare two reconciliations (truth vs inferred).
 
     Matches nodes by their clade (set of descendant extant leaf names).
@@ -131,7 +131,7 @@ def compare_reconciliations(
         inferred: Inferred reconciliation (e.g. from ALERax).
 
     Returns:
-        A PyReconciliationComparison with accuracy metrics and per-node details.
+        A ReconciliationComparison with accuracy metrics and per-node details.
 
     Raises:
         ValueError: If trees cannot be compared.
@@ -139,9 +139,9 @@ def compare_reconciliations(
     ...
 
 def compare_reconciliations_multi(
-    truth: PyGeneTree,
-    samples: List[PyGeneTree],
-) -> PyMultiSampleComparison:
+    truth: GeneTree,
+    samples: List[GeneTree],
+) -> MultiSampleComparison:
     """Compare truth reconciliation against multiple inferred samples.
 
     Computes per-sample metrics and a consensus comparison (majority vote
@@ -152,7 +152,7 @@ def compare_reconciliations_multi(
         samples: List of inferred reconciliations.
 
     Returns:
-        A PyMultiSampleComparison with per-sample and consensus accuracy.
+        A MultiSampleComparison with per-sample and consensus accuracy.
 
     Raises:
         ValueError: If trees cannot be compared.
@@ -189,15 +189,15 @@ def create_training_sample(
     ...
 
 def create_training_sample_from_sim(
-    gene_tree: PyGeneTree,
+    gene_tree: GeneTree,
 ) -> dict:
     """Create a training sample dict directly from simulated tree objects.
 
-    Equivalent to ``create_training_sample`` but takes a PyGeneTree (after
+    Equivalent to ``create_training_sample`` but takes a GeneTree (after
     ``sample_extant()``) instead of file paths.
 
     Args:
-        gene_tree: A PyGeneTree returned by ``sample_extant()``.
+        gene_tree: A GeneTree returned by ``sample_extant()``.
 
     Returns:
         A dict with the same keys as ``create_training_sample`` (minus the
@@ -353,8 +353,8 @@ def from_reconciliation(
     g_newick: str,
     node_species: Dict[str, str],
     node_events: Dict[str, int],
-) -> PyGeneTree:
-    """Build a PyGeneTree from Newick strings and per-node reconciliation annotations.
+) -> GeneTree:
+    """Build a GeneTree from Newick strings and per-node reconciliation annotations.
 
     Allows constructing a fully annotated reconciled gene tree without going
     through RecPhyloXML, e.g. from model predictions.
@@ -367,7 +367,7 @@ def from_reconciliation(
             (0=Speciation, 1=Duplication, 2=Transfer, 3=Leaf, 4=Loss).
 
     Returns:
-        A PyGeneTree with the given reconciliation annotations.
+        A GeneTree with the given reconciliation annotations.
 
     Raises:
         ValueError: If parsing fails or species names do not match.
@@ -378,7 +378,7 @@ def from_reconciliation(
 # Classes
 # =============================================================================
 
-class PySpeciesTree:
+class SpeciesTree:
     """A species tree simulated under the birth-death process."""
 
     def to_newick(self) -> str:
@@ -431,7 +431,7 @@ class PySpeciesTree:
         """
         ...
 
-    def get_node(self, index: int) -> PySpeciesNode:
+    def get_node(self, index: int) -> SpeciesNode:
         """Get a node by its index.
 
         Raises:
@@ -439,7 +439,7 @@ class PySpeciesTree:
         """
         ...
 
-    def iter(self, order: str = "preorder") -> PySpeciesTreeIter:
+    def iter(self, order: str = "preorder") -> SpeciesTreeIter:
         """Iterate over nodes in a given traversal order.
 
         Args:
@@ -451,7 +451,7 @@ class PySpeciesTree:
         """
         ...
 
-    def __iter__(self) -> PySpeciesTreeIter:
+    def __iter__(self) -> SpeciesTreeIter:
         """Default iteration (preorder traversal)."""
         ...
 
@@ -475,7 +475,7 @@ class PySpeciesTree:
         """
         ...
 
-    def extract_induced_subtree_by_names(self, names: List[str]) -> PySpeciesTree:
+    def extract_induced_subtree_by_names(self, names: List[str]) -> SpeciesTree:
         """Extract an induced subtree keeping only the specified leaf names.
 
         Creates a new species tree containing only the specified leaves and
@@ -489,7 +489,7 @@ class PySpeciesTree:
         """
         ...
 
-    def sample_extant(self) -> PySpeciesTree:
+    def sample_extant(self) -> SpeciesTree:
         """Extract only extant species from the tree (remove extinct lineages).
 
         Only works on trees from ``simulate_species_tree()``.
@@ -649,7 +649,7 @@ class PySpeciesTree:
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
-    ) -> PyGeneTree:
+    ) -> GeneTree:
         """Simulate a gene tree along this species tree using the DTL model.
 
         Args:
@@ -665,7 +665,7 @@ class PySpeciesTree:
             seed: Random seed for reproducibility.
 
         Returns:
-            A PyGeneTree containing the simulated gene tree.
+            A GeneTree containing the simulated gene tree.
 
         Raises:
             ValueError: If rates are invalid or simulation fails.
@@ -714,7 +714,7 @@ class PySpeciesTree:
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
-    ) -> PyGeneTree:
+    ) -> GeneTree:
         """Simulate a gene tree using the Zombi-style per-species DTL model.
 
         In this model, the event rate is proportional to the number of
@@ -731,7 +731,7 @@ class PySpeciesTree:
             seed: Random seed for reproducibility.
 
         Returns:
-            A PyGeneTree containing the simulated gene tree.
+            A GeneTree containing the simulated gene tree.
 
         Raises:
             ValueError: If rates are invalid or simulation fails.
@@ -781,11 +781,11 @@ class PySpeciesTree:
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
-    ) -> PyDtlSimIter:
+    ) -> DtlSimIter:
         """Create a lazy iterator that generates gene trees one at a time (per-gene-copy model).
 
         Each call to ``next()`` runs one Gillespie simulation and yields a
-        PyGeneTree.  Only one gene tree lives in memory at a time.
+        GeneTree.  Only one gene tree lives in memory at a time.
 
         Args:
             lambda_d: Duplication rate per unit time.
@@ -799,7 +799,7 @@ class PySpeciesTree:
             seed: Random seed for reproducibility.
 
         Returns:
-            A PyDtlSimIter that implements the Python iterator protocol.
+            A DtlSimIter that implements the Python iterator protocol.
 
         Raises:
             ValueError: If rates are invalid.
@@ -816,7 +816,7 @@ class PySpeciesTree:
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
-    ) -> PyDtlSimIter:
+    ) -> DtlSimIter:
         """Create a lazy iterator that generates gene trees one at a time (per-species model).
 
         In the per-species (Zombi-style) model, the DTL event rate scales
@@ -834,7 +834,7 @@ class PySpeciesTree:
             seed: Random seed for reproducibility.
 
         Returns:
-            A PyDtlSimIter that implements the Python iterator protocol.
+            A DtlSimIter that implements the Python iterator protocol.
 
         Raises:
             ValueError: If rates are invalid.
@@ -851,7 +851,7 @@ class PySpeciesTree:
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
-    ) -> PyGeneTree:
+    ) -> GeneTree:
         """Simulate a DTL gene tree with full branch-specific rates."""
         ...
 
@@ -881,7 +881,7 @@ class PySpeciesTree:
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
-    ) -> PyDtlSimIter:
+    ) -> DtlSimIter:
         """Create a lazy per-gene DTL iterator with full branch-specific rates."""
         ...
 
@@ -895,7 +895,7 @@ class PySpeciesTree:
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
-    ) -> PyGeneTree:
+    ) -> GeneTree:
         """Simulate a per-species DTL gene tree with full branch-specific rates."""
         ...
 
@@ -925,7 +925,7 @@ class PySpeciesTree:
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
-    ) -> PyDtlSimIter:
+    ) -> DtlSimIter:
         """Create a lazy per-species DTL iterator with full branch-specific rates."""
         ...
 
@@ -996,7 +996,7 @@ class PySpeciesTree:
     ) -> pd.DataFrame:
         """Compute induced transfers from an externally-supplied list of events.
 
-        Mirrors :py:meth:`PyGeneTree.compute_induced_transfers`, but takes the
+        Mirrors :py:meth:`GeneTree.compute_induced_transfers`, but takes the
         transfer events as input instead of pulling them from a simulated
         gene tree. Use this when the events come from a file or another
         simulator.
@@ -1007,7 +1007,7 @@ class PySpeciesTree:
                 recipient_species_name)`` tuples.
             mode: ``"projection"`` or ``"damien"``. ``"induced_tr"``
                 requires a complete gene history and is only supported by
-                :py:meth:`PyGeneTree.compute_induced_transfers`.
+                :py:meth:`GeneTree.compute_induced_transfers`.
             remove_undetectable: Whether to filter undetectable transfers.
 
         Returns:
@@ -1020,7 +1020,7 @@ class PySpeciesTree:
         """
         ...
 
-class PySpeciesNode:
+class SpeciesNode:
     """A single node from a species tree."""
 
     @property
@@ -1063,13 +1063,13 @@ class PySpeciesNode:
         """Birth-death event type, or None for parsed trees."""
         ...
 
-class PySpeciesTreeIter:
+class SpeciesTreeIter:
     """Iterator over species tree nodes in a given traversal order."""
 
-    def __iter__(self) -> PySpeciesTreeIter: ...
-    def __next__(self) -> PySpeciesNode: ...
+    def __iter__(self) -> SpeciesTreeIter: ...
+    def __next__(self) -> SpeciesNode: ...
 
-class PyGeneTree:
+class GeneTree:
     """A gene tree simulated under the DTL model (or parsed from file).
 
     Contains the reconciled gene tree with species mapping, event annotations,
@@ -1113,7 +1113,7 @@ class PyGeneTree:
         """Get names of extant genes (genes that survived to present)."""
         ...
 
-    def sample_extant(self) -> PyGeneTree:
+    def sample_extant(self) -> GeneTree:
         """Sample the gene tree by keeping only genes from extant species.
 
         Returns a new gene tree containing only the induced subtree of
@@ -1124,7 +1124,7 @@ class PyGeneTree:
         """
         ...
 
-    def sample_by_names(self, names: List[str]) -> PyGeneTree:
+    def sample_by_names(self, names: List[str]) -> GeneTree:
         """Sample the gene tree by keeping only genes with the specified names.
 
         Args:
@@ -1135,7 +1135,7 @@ class PyGeneTree:
         """
         ...
 
-    def sample_by_species_names(self, species_names: List[str]) -> PyGeneTree:
+    def sample_by_species_names(self, species_names: List[str]) -> GeneTree:
         """Sample the gene tree by keeping only genes from the specified species.
 
         Gene leaves are matched to species by the naming convention
@@ -1375,15 +1375,15 @@ class PyGeneTree:
 
     def compare_reconciliation(
         self,
-        other: PyGeneTree,
-    ) -> PyReconciliationComparison:
+        other: GeneTree,
+    ) -> ReconciliationComparison:
         """Compare this reconciliation (truth) against another (inferred).
 
         Args:
             other: The inferred reconciliation to compare against.
 
         Returns:
-            A PyReconciliationComparison with accuracy metrics.
+            A ReconciliationComparison with accuracy metrics.
 
         Raises:
             ValueError: If trees cannot be compared.
@@ -1392,15 +1392,15 @@ class PyGeneTree:
 
     def compare_reconciliation_multi(
         self,
-        samples: List[PyGeneTree],
-    ) -> PyMultiSampleComparison:
+        samples: List[GeneTree],
+    ) -> MultiSampleComparison:
         """Compare this reconciliation (truth) against multiple inferred samples.
 
         Args:
             samples: List of inferred reconciliations.
 
         Returns:
-            A PyMultiSampleComparison with per-sample and consensus accuracy.
+            A MultiSampleComparison with per-sample and consensus accuracy.
 
         Raises:
             ValueError: If trees cannot be compared.
@@ -1409,7 +1409,7 @@ class PyGeneTree:
 
     def rf_distance(
         self,
-        other: PyGeneTree,
+        other: GeneTree,
         rooted: bool = False,
     ) -> int:
         """Compute Robinson-Foulds distance to another gene tree.
@@ -1447,12 +1447,12 @@ class PyGeneTree:
         """
         ...
 
-class PyDtlSimIter:
+class DtlSimIter:
     """Lazy iterator for DTL gene tree simulation.
 
     Generates one gene tree per ``next()`` call using the Gillespie algorithm.
-    Created by ``PySpeciesTree.simulate_dtl_iter()`` or
-    ``PySpeciesTree.simulate_dtl_per_species_iter()``.
+    Created by ``SpeciesTree.simulate_dtl_iter()`` or
+    ``SpeciesTree.simulate_dtl_per_species_iter()``.
     """
 
     @property
@@ -1470,9 +1470,9 @@ class PyDtlSimIter:
         """Number of simulations completed so far."""
         ...
 
-    def __iter__(self) -> PyDtlSimIter: ...
+    def __iter__(self) -> DtlSimIter: ...
 
-    def __next__(self) -> PyGeneTree:
+    def __next__(self) -> GeneTree:
         """Generate the next gene tree.
 
         Raises:
@@ -1483,7 +1483,7 @@ class PyDtlSimIter:
 
     def __len__(self) -> int: ...
 
-    def single(self) -> PyGeneTree:
+    def single(self) -> GeneTree:
         """Run a single simulation and return the result directly.
 
         Raises:
@@ -1528,8 +1528,8 @@ class GeneForest:
 
     def __init__(
         self,
-        species_tree: PySpeciesTree,
-        gene_trees: List[PyGeneTree],
+        species_tree: SpeciesTree,
+        gene_trees: List[GeneTree],
     ) -> None:
         """Create a new GeneForest from a species tree and list of gene trees."""
         ...
@@ -1538,7 +1538,7 @@ class GeneForest:
         """Number of gene trees in the forest."""
         ...
 
-    def __getitem__(self, idx: int) -> PyGeneTree:
+    def __getitem__(self, idx: int) -> GeneTree:
         """Get a gene tree by index.
 
         Raises:
@@ -1547,12 +1547,12 @@ class GeneForest:
         ...
 
     @property
-    def species_tree(self) -> PySpeciesTree:
+    def species_tree(self) -> SpeciesTree:
         """Get the species tree."""
         ...
 
     @property
-    def gene_trees(self) -> List[PyGeneTree]:
+    def gene_trees(self) -> List[GeneTree]:
         """Get all gene trees."""
         ...
 
@@ -1566,7 +1566,7 @@ class GeneForest:
         """
         ...
 
-    def prune_to_species_tree(self, target: PySpeciesTree) -> GeneForest:
+    def prune_to_species_tree(self, target: SpeciesTree) -> GeneForest:
         """Prune the forest to match a target species tree.
 
         The target species tree's leaves must be a subset of this forest's
@@ -1621,9 +1621,9 @@ class GeneForest:
         """
         ...
 
-    def __iter__(self) -> Iterator[PyGeneTree]: ...
+    def __iter__(self) -> Iterator[GeneTree]: ...
 
-class PyAleRaxResult:
+class AleRaxResult:
     """Result of ALERax reconciliation for a gene family.
 
     Contains all reconciliation samples, estimated evolutionary rates,
@@ -1631,7 +1631,7 @@ class PyAleRaxResult:
     """
 
     @property
-    def gene_trees(self) -> List[PyGeneTree]:
+    def gene_trees(self) -> List[GeneTree]:
         """All reconciliation samples (typically 100)."""
         ...
 
@@ -1656,7 +1656,7 @@ class PyAleRaxResult:
         ...
 
     @property
-    def statistics(self) -> PyReconciliationStatistics:
+    def statistics(self) -> ReconciliationStatistics:
         """Summary statistics across all reconciliation samples."""
         ...
 
@@ -1691,7 +1691,7 @@ class AleRaxForestResult:
     """
 
     @property
-    def family_results(self) -> Dict[str, PyAleRaxResult]:
+    def family_results(self) -> Dict[str, AleRaxResult]:
         """Per-family reconciliation results."""
         ...
 
@@ -1742,7 +1742,7 @@ class AleRaxForestResult:
         """List all family names."""
         ...
 
-class PyEventCounts:
+class EventCounts:
     """Event counts from reconciliation analysis."""
 
     @property
@@ -1785,11 +1785,11 @@ class PyEventCounts:
         """Number of leaf nodes."""
         ...
 
-class PyReconciliationStatistics:
+class ReconciliationStatistics:
     """Summary statistics for reconciliation analysis."""
 
     @property
-    def mean_event_counts(self) -> PyEventCounts:
+    def mean_event_counts(self) -> EventCounts:
         """Mean event counts across all samples."""
         ...
 
@@ -1802,10 +1802,10 @@ class PyReconciliationStatistics:
         ...
 
     @property
-    def events_per_species(self) -> Dict[str, PyEventCounts]:
+    def events_per_species(self) -> Dict[str, EventCounts]:
         """Mean events per species node.
 
-        Structure: ``{species_name: PyEventCounts}``.
+        Structure: ``{species_name: EventCounts}``.
         """
         ...
 
@@ -1825,7 +1825,7 @@ class PyReconciliationStatistics:
         """
         ...
 
-class PyReconciliationComparison:
+class ReconciliationComparison:
     """Result of comparing two reconciliations (truth vs inferred).
 
     Provides accuracy metrics, per-node details, and confusion matrix.
@@ -1942,7 +1942,7 @@ class PyReconciliationComparison:
         """
         ...
 
-class PyMultiSampleComparison:
+class MultiSampleComparison:
     """Result of comparing truth against multiple reconciliation samples.
 
     Provides per-sample metrics, consensus comparison, and mean accuracies.
@@ -1964,7 +1964,7 @@ class PyMultiSampleComparison:
         ...
 
     @property
-    def consensus(self) -> PyReconciliationComparison:
+    def consensus(self) -> ReconciliationComparison:
         """Consensus comparison (majority vote across samples)."""
         ...
 
@@ -1978,7 +1978,7 @@ class PyMultiSampleComparison:
         """Per-sample event accuracies."""
         ...
 
-    def get_sample(self, index: int) -> PyReconciliationComparison:
+    def get_sample(self, index: int) -> ReconciliationComparison:
         """Get the comparison for a specific sample index.
 
         Raises:
@@ -1986,39 +1986,6 @@ class PyMultiSampleComparison:
         """
         ...
 
-# Note: PyInducedTransfer is defined in mod.rs but not registered with
-# m.add_class, so it is only returned as part of DataFrame results.
-# Including it here for completeness in case it is exposed in the future.
-
-class PyInducedTransfer:
-    """An induced transfer: a transfer event projected onto a sampled species tree."""
-
-    @property
-    def time(self) -> float:
-        """Time of the transfer event."""
-        ...
-
-    @property
-    def gene_id(self) -> int:
-        """Gene tree node index."""
-        ...
-
-    @property
-    def from_species_complete(self) -> int:
-        """Donor species index in the complete tree."""
-        ...
-
-    @property
-    def to_species_complete(self) -> int:
-        """Recipient species index in the complete tree."""
-        ...
-
-    @property
-    def from_species_sampled(self) -> Optional[int]:
-        """Induced donor: index in the sampled tree (None if projection fails)."""
-        ...
-
-    @property
-    def to_species_sampled(self) -> Optional[int]:
-        """Induced recipient: index in the sampled tree (None if projection fails)."""
-        ...
+# The classes above are also available under their old "Py"-prefixed names
+# (PySpeciesTree, PyGeneTree, ...). Those aliases point at the same objects and
+# are kept only so existing scripts keep working. Use the unprefixed names.

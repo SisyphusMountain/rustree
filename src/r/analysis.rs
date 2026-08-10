@@ -90,8 +90,14 @@ fn parse_recphyloxml_r(filepath: &str) -> Result<List> {
 ///        "induced_tr" requires a complete gene history and is not available
 ///        from this species-tree/event-list entry point.
 /// @param remove_undetectable Logical. Used in "damien" mode only.
-/// @return A data.frame with columns: time, gene_id, from_complete, to_complete,
-///         from_sampled, to_sampled
+/// @return A data.frame with the same columns as the Python binding:
+///         time, gene_id, from_species_complete, to_species_complete,
+///         from_species_sampled, to_species_sampled, and the matching
+///         from_species_complete_name, to_species_complete_name,
+///         from_species_sampled_name, to_species_sampled_name.
+///         The unsuffixed columns are node indices; the _name columns are the
+///         species names. Sampled columns are NA when the transfer does not
+///         project onto the sampled tree.
 /// @export
 #[extendr]
 fn induced_transfers_r(
@@ -127,24 +133,38 @@ fn induced_transfers_r(
     let (sampled_tree, _) = extract_induced_subtree_by_names(&species_tree, &names)
         .ok_or("Failed to extract sampled subtree")?;
 
+    // Column names and meanings match the Python binding exactly (see
+    // PySpeciesTree::compute_induced_transfers): the four unsuffixed columns are
+    // node indices, the four `_name` columns are the corresponding species names.
+    // They used to differ -- R called them from_complete/to_complete and put the
+    // *name* there -- so the same call produced tables a script could not share.
     let n = result.len();
     let mut times: Vec<f64> = Vec::with_capacity(n);
     let mut gene_ids: Vec<i32> = Vec::with_capacity(n);
-    let mut from_complete: Vec<String> = Vec::with_capacity(n);
-    let mut to_complete: Vec<String> = Vec::with_capacity(n);
-    let mut from_sampled: Vec<Rstr> = Vec::with_capacity(n);
-    let mut to_sampled: Vec<Rstr> = Vec::with_capacity(n);
+    let mut from_species_complete: Vec<i32> = Vec::with_capacity(n);
+    let mut to_species_complete: Vec<i32> = Vec::with_capacity(n);
+    let mut from_species_sampled: Vec<Option<i32>> = Vec::with_capacity(n);
+    let mut to_species_sampled: Vec<Option<i32>> = Vec::with_capacity(n);
+    let mut from_species_complete_name: Vec<String> = Vec::with_capacity(n);
+    let mut to_species_complete_name: Vec<String> = Vec::with_capacity(n);
+    let mut from_species_sampled_name: Vec<Rstr> = Vec::with_capacity(n);
+    let mut to_species_sampled_name: Vec<Rstr> = Vec::with_capacity(n);
 
     for it in &result {
         times.push(it.time);
         gene_ids.push(it.gene_id as i32);
-        from_complete.push(species_tree.nodes[it.from_species_complete].name.clone());
-        to_complete.push(species_tree.nodes[it.to_species_complete].name.clone());
-        from_sampled.push(match it.from_species_sampled {
+        from_species_complete.push(it.from_species_complete as i32);
+        to_species_complete.push(it.to_species_complete as i32);
+        from_species_complete_name
+            .push(species_tree.nodes[it.from_species_complete].name.clone());
+        to_species_complete_name.push(species_tree.nodes[it.to_species_complete].name.clone());
+        from_species_sampled.push(it.from_species_sampled.map(|i| i as i32));
+        to_species_sampled.push(it.to_species_sampled.map(|i| i as i32));
+        from_species_sampled_name.push(match it.from_species_sampled {
             Some(idx) => Rstr::from(sampled_tree.nodes[idx].name.clone()),
             None => Rstr::na(),
         });
-        to_sampled.push(match it.to_species_sampled {
+        to_species_sampled_name.push(match it.to_species_sampled {
             Some(idx) => Rstr::from(sampled_tree.nodes[idx].name.clone()),
             None => Rstr::na(),
         });
@@ -153,9 +173,13 @@ fn induced_transfers_r(
     Ok(list!(
         time = times,
         gene_id = gene_ids,
-        from_complete = from_complete,
-        to_complete = to_complete,
-        from_sampled = from_sampled,
-        to_sampled = to_sampled
+        from_species_complete = from_species_complete,
+        to_species_complete = to_species_complete,
+        from_species_sampled = from_species_sampled,
+        to_species_sampled = to_species_sampled,
+        from_species_complete_name = from_species_complete_name,
+        to_species_complete_name = to_species_complete_name,
+        from_species_sampled_name = from_species_sampled_name,
+        to_species_sampled_name = to_species_sampled_name
     ))
 }

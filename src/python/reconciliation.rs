@@ -23,7 +23,7 @@ fn event_to_string(event: &crate::node::rectree::Event) -> String {
 /// Result of comparing two reconciliations (truth vs inferred).
 ///
 /// Provides accuracy metrics, per-node details, and confusion matrix.
-#[pyclass]
+#[pyclass(name = "ReconciliationComparison")]
 #[derive(Clone)]
 pub struct PyReconciliationComparison {
     pub(crate) inner: crate::comparison::ReconciliationComparison,
@@ -403,7 +403,7 @@ impl PyReconciliationComparison {
 /// Result of comparing truth against multiple reconciliation samples.
 ///
 /// Provides per-sample metrics, consensus comparison, and mean accuracies.
-#[pyclass]
+#[pyclass(name = "MultiSampleComparison")]
 #[derive(Clone)]
 pub struct PyMultiSampleComparison {
     pub(crate) inner: crate::comparison::MultiSampleComparison,

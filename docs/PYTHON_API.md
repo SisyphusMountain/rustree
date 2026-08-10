@@ -55,7 +55,7 @@ Simulate a species tree under a birth-death process conditioned on `n` extant sp
 | `mu` | `float` | Extinction (death) rate (must be >= 0 and < `lambda_`) |
 | `seed` | `int`, optional | Random seed for reproducibility |
 
-**Returns:** `PySpeciesTree`
+**Returns:** `SpeciesTree`
 
 ```python
 tree = rustree.simulate_species_tree(n=20, lambda_=1.0, mu=0.5, seed=42)
@@ -69,7 +69,7 @@ Parse a Newick string or file into a species tree.
 |-----------|------|-------------|
 | `newick_str` | `str` | Newick-formatted string, or path to a `.nwk` file |
 
-**Returns:** `PySpeciesTree`
+**Returns:** `SpeciesTree`
 
 ```python
 # From string
@@ -87,7 +87,7 @@ Parse a RecPhyloXML file into a gene tree with reconciliation information.
 |-----------|------|-------------|
 | `filepath` | `str` | Path to a RecPhyloXML file |
 
-**Returns:** `PyGeneTree`
+**Returns:** `GeneTree`
 
 ```python
 gene_tree = rustree.parse_recphyloxml("reconciliation.xml")
@@ -100,7 +100,7 @@ Run ALERax to reconcile gene trees with a species tree. See [ALERax Integration]
 
 ---
 
-## `PySpeciesTree`
+## `SpeciesTree`
 
 Represents a species tree, either simulated via birth-death or parsed from Newick.
 
@@ -142,7 +142,7 @@ tree.save_newick("species_tree.nwk")
 
 ### Subtree Extraction
 
-#### `extract_induced_subtree_by_names(names: list[str]) -> PySpeciesTree`
+#### `extract_induced_subtree_by_names(names: list[str]) -> SpeciesTree`
 
 Extract the induced subtree containing only the specified leaf names and their MRCAs. Branch lengths are preserved.
 
@@ -150,7 +150,7 @@ Extract the induced subtree containing only the specified leaf names and their M
 |-----------|------|-------------|
 | `names` | `list[str]` | Leaf names to keep |
 
-**Returns:** A new `PySpeciesTree` containing only the selected species.
+**Returns:** A new `SpeciesTree` containing only the selected species.
 
 ```python
 tree = rustree.simulate_species_tree(n=10, lambda_=1.0, mu=0.3, seed=42)
@@ -227,7 +227,7 @@ tree.display()
 
 ### DTL Gene Tree Simulation
 
-#### `simulate_dtl(lambda_d, lambda_t, lambda_l, ...) -> PyGeneTree`
+#### `simulate_dtl(lambda_d, lambda_t, lambda_l, ...) -> GeneTree`
 
 Simulate a gene tree along this species tree using the **per-gene-copy** DTL model. Event rates scale with the number of gene copies.
 
@@ -241,7 +241,7 @@ Simulate a gene tree along this species tree using the **per-gene-copy** DTL mod
 | `require_extant` | `bool` | If `True`, retry simulation until at least one gene survives to present (default: `False`) |
 | `seed` | `int`, optional | Random seed |
 
-**Returns:** `PyGeneTree`
+**Returns:** `GeneTree`
 
 ```python
 gene = tree.simulate_dtl(
@@ -253,7 +253,7 @@ gene = tree.simulate_dtl(
 )
 ```
 
-#### `simulate_dtl_batch(n, lambda_d, lambda_t, lambda_l, ...) -> list[PyGeneTree]`
+#### `simulate_dtl_batch(n, lambda_d, lambda_t, lambda_l, ...) -> list[GeneTree]`
 
 Simulate `n` gene trees efficiently. Pre-computes shared data (depths, contemporaneity) once. Same parameters as `simulate_dtl` plus `n`.
 
@@ -261,7 +261,7 @@ Simulate `n` gene trees efficiently. Pre-computes shared data (depths, contempor
 gene_trees = tree.simulate_dtl_batch(n=100, lambda_d=0.5, lambda_t=0.3, lambda_l=0.2, seed=42)
 ```
 
-#### `simulate_dtl_per_species(lambda_d, lambda_t, lambda_l, ...) -> PyGeneTree`
+#### `simulate_dtl_per_species(lambda_d, lambda_t, lambda_l, ...) -> GeneTree`
 
 Simulate a gene tree using the **per-species** DTL model (Zombi-style). Event rates scale with the number of *species hosting genes*, not the number of gene copies. This means duplications do not increase the event rate.
 
@@ -272,13 +272,13 @@ Same parameters as `simulate_dtl`.
 gene_per_species = tree.simulate_dtl_per_species(0.5, 0.3, 0.2, seed=42)
 ```
 
-#### `simulate_dtl_per_species_batch(n, lambda_d, lambda_t, lambda_l, ...) -> list[PyGeneTree]`
+#### `simulate_dtl_per_species_batch(n, lambda_d, lambda_t, lambda_l, ...) -> list[GeneTree]`
 
 Batch version of `simulate_dtl_per_species`. Same parameters plus `n`.
 
 ---
 
-## `PyGeneTree`
+## `GeneTree`
 
 Represents a reconciled gene tree with its mapping to a species tree and event annotations.
 
@@ -354,14 +354,14 @@ print(df[['name', 'species_node', 'event']].head(10))
 ### Pairwise Distances
 
 #### `pairwise_distances(distance_type, leaves_only=True) -> pd.DataFrame`
-Same as `PySpeciesTree.pairwise_distances()` but for the gene tree.
+Same as `SpeciesTree.pairwise_distances()` but for the gene tree.
 
 #### `save_pairwise_distances_csv(filepath, distance_type, leaves_only=True)`
-Same as `PySpeciesTree.save_pairwise_distances_csv()` but for the gene tree.
+Same as `SpeciesTree.save_pairwise_distances_csv()` but for the gene tree.
 
 ### Sampling
 
-#### `sample_extant() -> PyGeneTree`
+#### `sample_extant() -> GeneTree`
 
 Extract the induced subtree of extant genes only (removes loss nodes and dead lineages). Internal nodes after sampling have `None` species mapping.
 
@@ -371,7 +371,7 @@ extant_tree = full_tree.sample_extant()
 print(f"Full: {full_tree.num_nodes()} nodes -> Extant: {extant_tree.num_nodes()} nodes")
 ```
 
-#### `sample_by_names(names: list[str]) -> PyGeneTree`
+#### `sample_by_names(names: list[str]) -> GeneTree`
 
 Extract the induced subtree containing only genes with the given names.
 
@@ -384,7 +384,7 @@ all_genes = full_tree.extant_gene_names()
 subset = full_tree.sample_by_names(all_genes[:3])
 ```
 
-#### `sample_by_species_names(species_names: list[str]) -> PyGeneTree`
+#### `sample_by_species_names(species_names: list[str]) -> GeneTree`
 
 Sample a subset of species and filter the gene tree accordingly. Both the species tree and gene tree are reduced. Reconciliation mappings are preserved via LCA-based remapping.
 
@@ -415,13 +415,13 @@ gene.display()  # in Jupyter
 
 ## ALERax Integration
 
-### `reconcile_with_alerax(...) -> dict[str, PyAleRaxResult]`
+### `reconcile_with_alerax(...) -> dict[str, AleRaxResult]`
 
 Reconcile gene trees with a species tree using [ALERax](https://github.com/BenoitMorel/AleRax). Requires ALERax to be installed and available in PATH.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `species_tree` | `PySpeciesTree` or `str` | Species tree (object, Newick string, or file path) |
+| `species_tree` | `SpeciesTree` or `str` | Species tree (object, Newick string, or file path) |
 | `gene_trees` | `str`, `list[str]`, or `dict[str, str]` | Gene tree(s) as Newick strings or file paths. Dict maps family names to trees. |
 | `output_dir` | `str`, optional | Output directory (default: temp dir) |
 | `num_samples` | `int` | Number of reconciliation samples (default: 100) |
@@ -430,7 +430,7 @@ Reconcile gene trees with a species tree using [ALERax](https://github.com/Benoi
 | `keep_output` | `bool` | Preserve ALERax output files (default: `False`) |
 | `alerax_path` | `str` | Path to ALERax executable (default: `"alerax"`) |
 
-**Returns:** `dict[str, PyAleRaxResult]` mapping family names to results.
+**Returns:** `dict[str, AleRaxResult]` mapping family names to results.
 
 ```python
 species = rustree.parse_species_tree("species.nwk")
@@ -446,24 +446,24 @@ print(f"Log-likelihood: {result.likelihood:.2f}")
 print(f"Samples: {len(result.gene_trees)}")
 ```
 
-### `PyAleRaxResult`
+### `AleRaxResult`
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `gene_trees` | `list[PyGeneTree]` | Reconciliation samples (typically 100) |
+| `gene_trees` | `list[GeneTree]` | Reconciliation samples (typically 100) |
 | `duplication_rate` | `float` | Estimated duplication rate |
 | `loss_rate` | `float` | Estimated loss rate |
 | `transfer_rate` | `float` | Estimated transfer rate |
 | `likelihood` | `float` | Log-likelihood of the reconciliation |
-| `statistics` | `PyReconciliationStatistics` | Summary statistics |
+| `statistics` | `ReconciliationStatistics` | Summary statistics |
 
-### `PyReconciliationStatistics`
+### `ReconciliationStatistics`
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `mean_event_counts` | `PyEventCounts` | Mean counts across all samples |
+| `mean_event_counts` | `EventCounts` | Mean counts across all samples |
 | `mean_transfers` | `dict[str, dict[str, float]]` | Mean transfers between species pairs: `{source: {dest: count}}` |
-| `events_per_species` | `dict[str, PyEventCounts]` | Mean events per species node |
+| `events_per_species` | `dict[str, EventCounts]` | Mean events per species node |
 
 #### `transfers_df() -> pd.DataFrame`
 Mean transfers as DataFrame with columns: `source`, `destination`, `mean_count`.
@@ -471,7 +471,7 @@ Mean transfers as DataFrame with columns: `source`, `destination`, `mean_count`.
 #### `events_df() -> pd.DataFrame`
 Per-species events as DataFrame with columns: `species`, `speciations`, `speciation_losses`, `duplications`, `duplication_losses`, `transfers`, `transfer_losses`, `losses`, `leaves`.
 
-### `PyEventCounts`
+### `EventCounts`
 
 | Attribute | Type | Description |
 |-----------|------|-------------|

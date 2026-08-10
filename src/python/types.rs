@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 
 /// Event counts from reconciliation analysis
-#[pyclass]
+#[pyclass(name = "EventCounts")]
 #[derive(Clone)]
 pub struct PyEventCounts {
     /// Number of speciation events
@@ -51,7 +51,7 @@ impl PyEventCounts {
 }
 
 /// Summary statistics for reconciliation analysis
-#[pyclass]
+#[pyclass(name = "ReconciliationStatistics")]
 #[derive(Clone)]
 pub struct PyReconciliationStatistics {
     /// Mean event counts across all samples

@@ -402,8 +402,14 @@ get_dtl_events <- function(gene_tree) {
 #' @param dtl_events DTL events list (from get_dtl_events())
 #' @param mode Algorithm mode: "projection" (default) or "damien"
 #' @param remove_undetectable Logical; only used in `mode="damien"`.
-#' @return A data.frame with columns: time, gene_id, from_complete,
-#'         to_complete, from_sampled, to_sampled
+#' @return A data.frame with the same columns as the Python binding:
+#'         time, gene_id, from_species_complete, to_species_complete,
+#'         from_species_sampled, to_species_sampled, plus the matching
+#'         from_species_complete_name, to_species_complete_name,
+#'         from_species_sampled_name, to_species_sampled_name.
+#'         The unsuffixed columns hold node indices, the _name columns hold
+#'         species names, and the sampled columns are NA when a transfer does
+#'         not project onto the sampled tree.
 induced_transfers <- function(species_tree, sampled_leaf_names,
                               dtl_events,
                               mode = "projection",

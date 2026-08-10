@@ -15,7 +15,7 @@ Rustree now includes Python bindings to call ALERax for gene tree reconciliation
 
 ### Python Bindings (`src/python/alerax.rs`)
 - **`reconcile_with_alerax()`**: Main function for reconciliation
-- **`PyAleRaxResult`**: Class containing reconciled trees and rates
+- **`AleRaxResult`**: Class containing reconciled trees and rates
 - **Flexible input formats**: Supports Newick strings, file paths, lists, and dictionaries
 
 ## Installation
@@ -184,7 +184,7 @@ print("ALERax files:", os.listdir("./alerax_output/alerax_output"))
 Reconcile gene trees with species tree using ALERax.
 
 **Parameters:**
-- `species_tree` (PySpeciesTree | str): Species tree as object, Newick string, or file path
+- `species_tree` (SpeciesTree | str): Species tree as object, Newick string, or file path
 - `gene_trees` (str | List[str] | Dict[str, str]): Gene tree(s) as:
   - Single Newick string or file path
   - List of Newick strings/paths
@@ -197,14 +197,14 @@ Reconcile gene trees with species tree using ALERax.
 - `alerax_path` (str): Path to alerax executable (default: "alerax")
 
 **Returns:**
-- `Dict[str, PyAleRaxResult]`: Dictionary mapping family names to results
+- `Dict[str, AleRaxResult]`: Dictionary mapping family names to results
 
-### `PyAleRaxResult`
+### `AleRaxResult`
 
 Result of ALERax reconciliation for one gene family.
 
 **Attributes:**
-- `gene_trees` (List[PyGeneTree]): All reconciliation samples (typically 100)
+- `gene_trees` (List[GeneTree]): All reconciliation samples (typically 100)
 - `duplication_rate` (float): Estimated duplication rate (D)
 - `loss_rate` (float): Estimated loss rate (L)
 - `transfer_rate` (float): Estimated transfer rate (T)
@@ -299,7 +299,7 @@ for name, result in results.items():
 
 ## Integration with Existing Functionality
 
-All reconciled trees are `PyGeneTree` objects with full API access:
+All reconciled trees are `GeneTree` objects with full API access:
 
 ```python
 best_tree = result.gene_trees[0]

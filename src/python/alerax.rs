@@ -15,7 +15,7 @@ use super::{
 ///
 /// Contains all reconciliation samples, estimated evolutionary rates,
 /// log-likelihood, and summary statistics.
-#[pyclass]
+#[pyclass(name = "AleRaxResult")]
 #[derive(Clone)]
 pub struct PyAleRaxResult {
     /// All reconciliation samples (typically 100)

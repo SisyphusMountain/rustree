@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test PySpeciesTree.sample_extant()"""
+"""Test SpeciesTree.sample_extant()"""
 
 import rustree
 

@@ -37,7 +37,7 @@ fn make_branch_rates(
 }
 
 /// A species tree simulated under the birth-death process.
-#[pyclass]
+#[pyclass(name = "SpeciesTree")]
 #[derive(Clone)]
 pub struct PySpeciesTree {
     pub(crate) tree: Arc<FlatTree>,
@@ -1391,7 +1391,7 @@ impl PySpeciesTree {
 // ============================================================================
 
 /// A single node from a species tree, exposed to Python.
-#[pyclass]
+#[pyclass(name = "SpeciesNode")]
 #[derive(Clone)]
 pub struct PySpeciesNode {
     name: String,
@@ -1448,7 +1448,7 @@ impl PySpeciesNode {
 }
 
 /// Iterator over species tree nodes in a given traversal order.
-#[pyclass]
+#[pyclass(name = "SpeciesTreeIter")]
 pub struct PySpeciesTreeIter {
     tree: Arc<FlatTree>,
     indices: Vec<usize>,

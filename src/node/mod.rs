@@ -43,11 +43,18 @@ pub struct FlatNode {
     pub left_child: Option<usize>,
     pub right_child: Option<usize>,
     pub parent: Option<usize>,
-    /// Distance from the root of the tree.
-    /// `None` when depths have not been computed yet.
-    /// `Some(f64)` after `assign_depths()` has been called.
-    /// Operations like sampling and induced subtree extraction may
-    /// invalidate depths (reset to `None`).
+    /// Distance from the root of the tree, once [`FlatTree::assign_depths`] has
+    /// been called. `None` when depths have not been computed yet, and reset to
+    /// `None` by operations such as sampling and induced subtree extraction.
+    ///
+    /// One exception, and the reason to read this carefully: the birth-death
+    /// simulator runs backwards from the present, so while it is building a tree
+    /// it stores the opposite quantity in this field -- age before present, with
+    /// every present-day leaf at 0.0 and the root at the largest value. That is
+    /// why `simulate_bd_tree_bwd` is always followed by `assign_depths()`, which
+    /// overwrites the field with the root-relative meaning documented above.
+    /// Anything reading `depth` on a freshly simulated tree, before that call,
+    /// gets ages, not depths.
     pub depth: Option<f64>,
     pub length: f64,
     /// Birth-death event type for this node (only set for species trees from BD simulation)

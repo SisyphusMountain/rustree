@@ -56,8 +56,8 @@ src/
 │
 ├── python/                   # PyO3 bindings
 │   ├── mod.rs                # Module registration
-│   ├── species_tree.rs       # PySpeciesTree
-│   ├── gene_tree.rs          # PyGeneTree
+│   ├── species_tree.rs       # SpeciesTree
+│   ├── gene_tree.rs          # GeneTree
 │   ├── compact_forest.rs     # CompactGeneForest
 │   ├── training/             # ML tensor construction
 │   │   ├── extraction.rs     # Per-sample feature extraction

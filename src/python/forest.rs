@@ -222,7 +222,7 @@ impl PyGeneForest {
 }
 
 /// Iterator over gene trees in a GeneForest.
-#[pyclass]
+#[pyclass(name = "SkippedAleRaxFamily")]
 struct PyGeneForestIter {
     forest: crate::node::gene_forest::GeneForest,
     pos: usize,
