@@ -26,16 +26,8 @@ fn gene_tree_to_svg_r(gene_tree_list: List, filepath: Robj, open_browser: bool) 
         cmd.arg("-b");
     }
 
-    let output = cmd.output()
-        .map_err(|e| format!("Failed to run thirdkind. Is it installed? (`cargo install thirdkind`)\nError: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("thirdkind failed: {}", stderr).into());
-    }
-
-    let svg = fs::read_to_string(&svg_path)
-        .map_err(|e| format!("Failed to read SVG output: {}", e))?;
+    let svg = crate::external::thirdkind::run(&mut cmd, &svg_path)
+        .map_err(|e| Error::Other(e.to_string()))?;
 
     if !filepath.is_null() {
         let path = filepath.as_str().ok_or("filepath must be a string")?;

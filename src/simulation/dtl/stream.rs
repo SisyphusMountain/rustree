@@ -8,6 +8,7 @@
 use crate::bd::TreeEvent;
 use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};
+use crate::simulation::utils::digit_width;
 use rand::Rng;
 use std::sync::Arc;
 
@@ -226,14 +227,5 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         let remaining = self.n_simulations - self.completed;
         (remaining, Some(remaining))
-    }
-}
-
-/// Compute the number of digits needed to represent n (for zero-padded filenames).
-fn digit_width(n: usize) -> usize {
-    if n == 0 {
-        1
-    } else {
-        ((n as f64).log10().floor() as usize) + 1
     }
 }

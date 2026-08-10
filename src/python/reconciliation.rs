@@ -100,23 +100,7 @@ impl PyReconciliationComparison {
             cmd.arg("-P");
         }
 
-        let output = cmd.output().map_err(|e| {
-            PyValueError::new_err(format!(
-                "Failed to run thirdkind. Is it installed? (`cargo install thirdkind`)\nError: {}",
-                e
-            ))
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PyValueError::new_err(format!(
-                "thirdkind failed: {}",
-                stderr
-            )));
-        }
-
-        let mut svg = fs::read_to_string(&svg_path)
-            .map_err(|e| PyValueError::new_err(format!("Failed to read SVG output: {}", e)))?;
+        let mut svg = crate::external::thirdkind::run(&mut cmd, svg_path.as_ref())?;
 
         // Post-process SVG: override species text style (thirdkind CSS defaults to orange/small)
         // Replace the CSS rule for .species text elements

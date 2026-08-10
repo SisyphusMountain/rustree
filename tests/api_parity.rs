@@ -21,8 +21,8 @@
 //   [x] Replacement transfer   — both via validate_replacement_transfer
 
 use rustree::bindings_common::{
-    digit_width, extract_extant_gene_tree, init_rng, is_leaf, parse_distance_type,
-    validate_dtl_rates, validate_replacement_transfer,
+    extract_extant_gene_tree, init_rng, is_leaf, parse_distance_type, validate_dtl_rates,
+    validate_replacement_transfer,
 };
 use rustree::metric_functions::DistanceType;
 
@@ -184,16 +184,6 @@ fn test_extract_extant_gene_tree() {
 // ============================================================================
 // Utility functions (shared by Python + R)
 // ============================================================================
-
-#[test]
-fn test_digit_width() {
-    assert_eq!(digit_width(0), 1);
-    assert_eq!(digit_width(9), 1);
-    assert_eq!(digit_width(10), 2);
-    assert_eq!(digit_width(99), 2);
-    assert_eq!(digit_width(100), 3);
-    assert_eq!(digit_width(1000), 4);
-}
 
 #[test]
 fn test_init_rng_deterministic() {

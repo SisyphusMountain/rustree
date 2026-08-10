@@ -10,27 +10,10 @@
 /// @export
 #[extendr]
 fn simulate_species_tree_r(n: i32, lambda: f64, mu: f64, seed: Robj) -> Result<List> {
-    if n <= 0 {
-        return Err("Number of species must be positive".into());
-    }
-    if lambda <= 0.0 {
-        return Err("Speciation rate must be positive".into());
-    }
-    if mu < 0.0 {
-        return Err("Extinction rate must be non-negative".into());
-    }
-    if lambda <= mu {
-        return Err("Speciation rate must be greater than extinction rate".into());
-    }
+    crate::bindings_common::validate_bd_params(n as i64, lambda, mu)
+        .map_err(|e| Error::Other(e.to_string()))?;
 
-    let mut rng = if seed.is_null() || seed.is_na() {
-        StdRng::from_entropy()
-    } else {
-        match seed.as_integer() {
-            Some(s) => StdRng::seed_from_u64(s as u64),
-            None => return Err("seed must be an integer".into()),
-        }
-    };
+    let mut rng = make_rng(&seed)?;
 
     let (mut tree, events) =
         simulate_bd_tree_bwd(n as usize, lambda, mu, &mut rng).map_err(Error::Other)?;
@@ -236,27 +219,10 @@ fn simulate_species_tree_ape_r(
     use_node_labels: bool,
     include_root_edge: bool,
 ) -> Result<Robj> {
-    if n <= 0 {
-        return Err("Number of species must be positive".into());
-    }
-    if lambda <= 0.0 {
-        return Err("Speciation rate must be positive".into());
-    }
-    if mu < 0.0 {
-        return Err("Extinction rate must be non-negative".into());
-    }
-    if lambda <= mu {
-        return Err("Speciation rate must be greater than extinction rate".into());
-    }
+    crate::bindings_common::validate_bd_params(n as i64, lambda, mu)
+        .map_err(|e| Error::Other(e.to_string()))?;
 
-    let mut rng = if seed.is_null() || seed.is_na() {
-        StdRng::from_entropy()
-    } else {
-        match seed.as_integer() {
-            Some(s) => StdRng::seed_from_u64(s as u64),
-            None => return Err("seed must be an integer".into()),
-        }
-    };
+    let mut rng = make_rng(&seed)?;
 
     let (mut tree, _) =
         simulate_bd_tree_bwd(n as usize, lambda, mu, &mut rng).map_err(Error::Other)?;

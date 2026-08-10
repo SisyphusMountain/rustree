@@ -14,18 +14,10 @@ use crate::simulation::dtl::gillespie::{simulate_dtl_gillespie, DTLMode};
 use crate::simulation::dtl::stream::{
     simulate_dtl_gillespie_prepared, PreparedDtlRuntime, MAX_EXTANT_ATTEMPTS,
 };
+use crate::simulation::utils::digit_width;
 
 use super::forest::PyGeneForest;
 use super::gene_tree::PyGeneTree;
-
-/// Compute the number of digits needed to represent n (for zero-padded filenames).
-pub(crate) fn digit_width(n: usize) -> usize {
-    if n == 0 {
-        1
-    } else {
-        ((n as f64).log10().floor() as usize) + 1
-    }
-}
 
 /// Lazy iterator for DTL gene tree simulation.
 ///

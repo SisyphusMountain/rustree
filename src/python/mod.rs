@@ -8,7 +8,6 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rand::rngs::StdRng;
-use rand::SeedableRng;
 
 use crate::bd::simulate_bd_tree_bwd;
 use crate::node::{FlatTree, RecTree};
@@ -101,27 +100,9 @@ fn simulate_species_tree(
     mu: f64,
     seed: Option<u64>,
 ) -> PyResult<PySpeciesTree> {
-    if n == 0 {
-        return Err(PyValueError::new_err("Number of species must be positive"));
-    }
-    if lambda_ <= 0.0 {
-        return Err(PyValueError::new_err("Speciation rate must be positive"));
-    }
-    if mu < 0.0 {
-        return Err(PyValueError::new_err(
-            "Extinction rate must be non-negative",
-        ));
-    }
-    if lambda_ <= mu {
-        return Err(PyValueError::new_err(
-            "Speciation rate must be strictly greater than extinction rate",
-        ));
-    }
+    crate::bindings_common::validate_bd_params(n as i64, lambda_, mu)?;
 
-    let mut rng = match seed {
-        Some(s) => StdRng::seed_from_u64(s),
-        None => StdRng::from_entropy(),
-    };
+    let mut rng = init_rng(seed);
 
     let (mut tree, _events) =
         simulate_bd_tree_bwd(n, lambda_, mu, &mut rng).map_err(PyValueError::new_err)?;

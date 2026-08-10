@@ -27,14 +27,7 @@ fn simulate_dtl_r(
 
     let species_tree = rlist_to_flattree(&species_tree_list)?;
 
-    let mut rng = if seed.is_null() || seed.is_na() {
-        StdRng::from_entropy()
-    } else {
-        match seed.as_integer() {
-            Some(s) => StdRng::seed_from_u64(s as u64),
-            None => return Err("seed must be an integer".into()),
-        }
-    };
+    let mut rng = make_rng(&seed)?;
 
     let alpha = extract_alpha(&transfer_alpha)?;
     let repl = extract_replacement(&replacement_transfer)?;
@@ -95,14 +88,7 @@ fn simulate_dtl_batch_r(
 
     let species_tree = rlist_to_flattree(&species_tree_list)?;
 
-    let mut rng = if seed.is_null() || seed.is_na() {
-        StdRng::from_entropy()
-    } else {
-        match seed.as_integer() {
-            Some(s) => StdRng::seed_from_u64(s as u64),
-            None => return Err("seed must be an integer".into()),
-        }
-    };
+    let mut rng = make_rng(&seed)?;
 
     let alpha = extract_alpha(&transfer_alpha)?;
     let repl = extract_replacement(&replacement_transfer)?;
@@ -170,14 +156,7 @@ fn simulate_dtl_per_species_r(
 
     let species_tree = rlist_to_flattree(&species_tree_list)?;
 
-    let mut rng = if seed.is_null() || seed.is_na() {
-        StdRng::from_entropy()
-    } else {
-        match seed.as_integer() {
-            Some(s) => StdRng::seed_from_u64(s as u64),
-            None => return Err("seed must be an integer".into()),
-        }
-    };
+    let mut rng = make_rng(&seed)?;
 
     let alpha = extract_alpha(&transfer_alpha)?;
     let repl = extract_replacement(&replacement_transfer)?;
@@ -238,14 +217,7 @@ fn simulate_dtl_per_species_batch_r(
 
     let species_tree = rlist_to_flattree(&species_tree_list)?;
 
-    let mut rng = if seed.is_null() || seed.is_na() {
-        StdRng::from_entropy()
-    } else {
-        match seed.as_integer() {
-            Some(s) => StdRng::seed_from_u64(s as u64),
-            None => return Err("seed must be an integer".into()),
-        }
-    };
+    let mut rng = make_rng(&seed)?;
 
     let alpha = extract_alpha(&transfer_alpha)?;
     let repl = extract_replacement(&replacement_transfer)?;
