@@ -1,3 +1,8 @@
+//! Subtree prune-and-regraft: detach a clade and reattach it elsewhere.
+//!
+//! Used to move a subtree to a new parent while keeping the rest of the tree
+//! intact, which is how a horizontal transfer is applied to a tree.
+
 use crate::node::FlatTree;
 
 /// Validates ancestry relationship. Returns true if ancestor_idx is an ancestor of descendant_idx.

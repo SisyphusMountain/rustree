@@ -1,4 +1,4 @@
-// Utility functions for DTL simulation
+//! Utility functions for DTL simulation
 
 use crate::bd::{generate_events_from_tree, BDEvent, TreeEvent};
 use crate::error::RustreeError;

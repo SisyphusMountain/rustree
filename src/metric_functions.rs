@@ -1,6 +1,5 @@
-// rustree/src/metric_functions.rs
-// The functions in this repo act on the branch lengths
-// and depths of nodes in phylogenetic trees.
+//! Measurements on trees: node depths, branch lengths, time slices, lowest
+//! common ancestors, and pairwise distances between nodes.
 
 use crate::node::{FlatTree, Node, TraversalOrder};
 use std::str::FromStr;

@@ -1,6 +1,5 @@
-// rustree/src/newick/newick.rs
-// This module contains functions to parse Newick formatted strings into Tree structures
-// and to convert Tree structures back into Newick formatted strings.
+//! Reading Newick-formatted strings into trees, and writing trees back out as
+//! Newick. The grammar itself lives in `newick.pest`.
 use crate::error::RustreeError;
 use crate::node::{FlatTree, Node};
 use std::io::Write;

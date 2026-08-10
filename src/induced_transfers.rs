@@ -1,10 +1,10 @@
-// Compute induced transfers: project transfer donors/recipients from a complete
-// species tree onto a sampled subtree.
-//
-// Given a complete species tree, a subset of sampled leaf names, and a list of
-// DTL events, we compute for each transfer the "induced donor" and "induced
-// recipient" — the branches of the sampled tree that the original donor and
-// recipient project onto.
+//! Compute induced transfers: project transfer donors/recipients from a complete
+//! species tree onto a sampled subtree.
+//!
+//! Given a complete species tree, a subset of sampled leaf names, and a list of
+//! DTL events, we compute for each transfer the "induced donor" and "induced
+//! recipient" — the branches of the sampled tree that the original donor and
+//! recipient project onto.
 
 use crate::dtl::DTLEvent;
 use crate::error::RustreeError;

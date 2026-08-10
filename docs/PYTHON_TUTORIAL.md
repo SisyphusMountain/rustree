@@ -115,8 +115,8 @@ gene_trees = sp_tree.simulate_dtl_batch(
 # Analyze the first gene family
 gt = gene_trees[0]
 print(f"Extant genes: {gt.num_extant()}")
-spec, dup, trans, loss, leaves = gt.count_events()
-print(f"Events: D={dup}, T={trans}, L={loss}")
+counts = gt.count_events()
+print(f"Events: D={counts['duplications']}, T={counts['transfers']}, L={counts['losses']}")
 
 # Export results
 sp_tree.save_newick("/tmp/species.nwk")
@@ -215,8 +215,9 @@ gene_tree = sp_tree.simulate_dtl(
 
 # Inspect results
 print(f"Extant genes: {gene_tree.num_extant()}")
-s, d, t, l, leaves = gene_tree.count_events()
-print(f"Events: S={s}, D={d}, T={t}, L={l}, Leaves={leaves}")
+counts = gene_tree.count_events()
+print(f"Events: S={counts['speciations']}, D={counts['duplications']}, "
+      f"T={counts['transfers']}, L={counts['losses']}, Leaves={counts['leaves']}")
 ```
 
 #### Batch Simulation (Recommended)
@@ -303,13 +304,11 @@ gt_copy = sp_tree.simulate_dtl(0.5, 0.2, 0.3, seed=1)
 # Per-species model
 gt_species = sp_tree.simulate_dtl_per_species(0.5, 0.2, 0.3, seed=1)
 
-print("Per-copy model:")
-s, d, t, l, _ = gt_copy.count_events()
-print(f"  D={d}, T={t}, L={l}, extant={gt_copy.num_extant()}")
-
-print("Per-species model:")
-s, d, t, l, _ = gt_species.count_events()
-print(f"  D={d}, T={t}, L={l}, extant={gt_species.num_extant()}")
+for label, gt in [("Per-copy model:", gt_copy), ("Per-species model:", gt_species)]:
+    counts = gt.count_events()
+    print(label)
+    print(f"  D={counts['duplications']}, T={counts['transfers']}, "
+          f"L={counts['losses']}, extant={gt.num_extant()}")
 
 # Per-species model typically shows fewer events and smaller families
 ```
@@ -382,8 +381,9 @@ print(f"Gene tree nodes: {gene_tree.num_nodes()}")
 print(f"Extant genes: {gene_tree.num_extant()}")
 
 # Count events
-s, d, t, l, leaves = gene_tree.count_events()
-print(f"Duplications: {d}, Transfers: {t}, Losses: {l}")
+counts = gene_tree.count_events()
+print(f"Duplications: {counts['duplications']}, Transfers: {counts['transfers']}, "
+      f"Losses: {counts['losses']}")
 ```
 
 See [RECPHYLOXML.md](RECPHYLOXML.md) for detailed documentation.
@@ -391,13 +391,13 @@ See [RECPHYLOXML.md](RECPHYLOXML.md) for detailed documentation.
 ### Event Counting
 
 ```python
-# Get event counts
-spec, dup, trans, loss, leaves = gene_tree.count_events()
+# Get event counts. count_events() returns a dictionary keyed by event name.
+counts = gene_tree.count_events()
 
-print(f"Speciation events: {spec}")
-print(f"Duplication events: {dup}")
-print(f"Transfer events: {trans}")
-print(f"Loss events: {loss}")
+print(f"Speciation events: {counts['speciations']}")
+print(f"Duplication events: {counts['duplications']}")
+print(f"Transfer events: {counts['transfers']}")
+print(f"Loss events: {counts['losses']}")
 print(f"Total leaves: {leaves}")
 ```
 
@@ -537,7 +537,7 @@ sampled_gt = gene_tree.sample_by_names(sampled_genes)
 
 # Or sample by species (filters gene tree to genes on selected species)
 species_subset = sp_tree.leaf_names()[:5]
-sampled_gt2 = gene_tree.sample_species_leaves(species_subset)
+sampled_gt2 = gene_tree.sample_by_species_names(species_subset)
 print(f"Genes after species sampling: {sampled_gt2.num_extant()}")
 ```
 
@@ -588,29 +588,26 @@ gene_tree = sp_tree.simulate_dtl(
 )
 
 # Count transfers in complete tree
-spec, dup, trans, loss, leaves = gene_tree.count_events()
-print(f"Original: {trans} transfers")
+print(f"Original: {gene_tree.count_events()['transfers']} transfers")
 
 # Sample a subset of species (e.g., 20 species)
 all_leaf_names = sp_tree.leaf_names()
 sampled_leaf_names = all_leaf_names[:20]
 sampled_sp_tree = sp_tree.extract_induced_subtree_by_names(sampled_leaf_names)
 
-# Compute induced transfers (project onto sampled tree)
-induced = gene_tree.compute_induced_transfers(sampled_sp_tree, sampled_leaf_names)
+# Compute induced transfers (project onto sampled tree).
+# The only argument is the list of sampled leaf names; the method returns a
+# pandas DataFrame, one row per transfer.
+induced = gene_tree.compute_induced_transfers(sampled_leaf_names)
 print(f"Induced transfers: {len(induced)}")
 
 # Analyze induced transfers
-for transfer in induced[:5]:  # First 5
-    print(f"Time {transfer.time:.3f}: "
-          f"from {transfer.from_species_complete} → {transfer.to_species_complete} (complete), "
-          f"from {transfer.from_species_sampled} → {transfer.to_species_sampled} (sampled)")
+print(induced[["time", "from_species_complete", "to_species_complete",
+               "from_species_sampled", "to_species_sampled"]].head())
 
 # Count successful projections
-successful = sum(1 for t in induced
-                 if t.from_species_sampled is not None
-                 and t.to_species_sampled is not None)
-print(f"{successful}/{len(induced)} transfers projected successfully")
+successful = induced["from_species_sampled"].notna() & induced["to_species_sampled"].notna()
+print(f"{successful.sum()}/{len(induced)} transfers projected successfully")
 ```
 
 **Induced Transfer Attributes:**
@@ -626,17 +623,19 @@ print(f"{successful}/{len(induced)} transfers projected successfully")
 Ghost lengths represent the hidden evolutionary time from non-sampled branches:
 
 ```python
-# Compute ghost lengths for sampled tree
-ghost_lengths = gene_tree.compute_ghost_lengths(sampled_sp_tree, sampled_leaf_names)
+# Ghost lengths are a property of the species tree, so this is a method on the
+# species tree, and its only argument is the list of sampled leaf names. It
+# returns a pandas DataFrame with columns node_index, node_name, ghost_length.
+ghost_lengths = sp_tree.compute_ghost_lengths(sampled_leaf_names)
 
-# ghost_lengths[i] = total length of complete-tree branches projecting onto sampled node i
-print(f"Total ghost length: {sum(ghost_lengths):.2f}")
-print(f"Max ghost length: {max(ghost_lengths):.2f}")
+print(f"Total ghost length: {ghost_lengths['ghost_length'].sum():.2f}")
+print(f"Max ghost length: {ghost_lengths['ghost_length'].max():.2f}")
 
 # Identify nodes with significant ghost lineages
-significant = [(i, gl) for i, gl in enumerate(ghost_lengths) if gl > 2.0]
-for node_idx, ghost_len in significant:
-    print(f"Node {node_idx}: {ghost_len:.2f} time units of ghost lineages")
+significant = ghost_lengths[ghost_lengths["ghost_length"] > 2.0]
+for row in significant.itertuples():
+    print(f"Node {row.node_index} ({row.node_name}): "
+          f"{row.ghost_length:.2f} time units of ghost lineages")
 ```
 
 **Use cases:**
@@ -1016,11 +1015,11 @@ plt.savefig('/tmp/model_comparison.png')
 | `save_newick(filepath)` | Save to Newick file | `None` |
 | `num_nodes()` | Count all nodes | `int` |
 | `num_extant()` | Count extant genes | `int` |
-| `count_events()` | Return (S, D, T, L, Leaves) | `tuple[int, int, int, int, int]` |
+| `count_events()` | Counts keyed by `speciations`, `duplications`, `transfers`, `losses`, `leaves` | `dict[str, int]` |
 | `extant_gene_names()` | Get extant gene names | `list[str]` |
 | `sample_extant()` | Extract extant-only subtree | `PyGeneTree` |
 | `sample_by_names(names)` | Extract subtree by names | `PyGeneTree` |
-| `sample_species_leaves(species_names)` | Filter by species | `PyGeneTree` |
+| `sample_by_species_names(species_names)` | Filter by species | `PyGeneTree` |
 | `to_xml()` | Convert to RecPhyloXML | `str` |
 | `save_xml(filepath)` | Save to RecPhyloXML | `None` |
 | `to_csv(filepath=None)` | Export to DataFrame | `pandas.DataFrame` |
@@ -1106,7 +1105,7 @@ pip install matplotlib
 - Check [R_TUTORIAL.md](R_TUTORIAL.md) for R-specific examples
 - See [RECPHYLOXML.md](RECPHYLOXML.md) for reconciliation file format details
 - See [LTT_PLOTS.md](LTT_PLOTS.md) for advanced LTT plotting
-- See [PERFORMANCE_PROFILING.md](PERFORMANCE_PROFILING.md) for performance optimization
+- See [archive/PERFORMANCE_PROFILING.md](archive/PERFORMANCE_PROFILING.md) for performance optimization
 
 ---
 
@@ -1115,12 +1114,6 @@ pip install matplotlib
 - **[R Tutorial](R_TUTORIAL.md)** - R bindings documentation with comparison notes
 - **[RecPhyloXML Format](RECPHYLOXML.md)** - Reconciliation file format specification
 - **[LTT Plots](LTT_PLOTS.md)** - Advanced lineages-through-time visualization
-- **[Performance Profiling](PERFORMANCE_PROFILING.md)** - Optimization and benchmarking results
+- **[Performance Profiling](archive/PERFORMANCE_PROFILING.md)** - Optimization and benchmarking results
 - **rustree GitHub repository** - Source code, issues, and contributions
 
----
-
-**Document Version:** 2.0
-**Last Updated:** 2026-02-14
-**rustree Version:** 0.1.0
-**Project Root:** repository root

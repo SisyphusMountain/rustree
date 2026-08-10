@@ -1,4 +1,4 @@
-// birth-death simulation functions
+//! birth-death simulation functions
 
 use crate::node::{FlatNode, FlatTree};
 use crate::simulation::utils::draw_waiting_time;

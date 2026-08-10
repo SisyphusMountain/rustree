@@ -1,4 +1,4 @@
-// birth-death process types
+//! birth-death process types
 
 use crate::node::FlatTree;
 use std::str::FromStr;

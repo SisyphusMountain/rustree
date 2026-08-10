@@ -42,10 +42,13 @@ src/
 │   ├── rectree_xml.rs        # RecTree XML serialization
 │   └── rectree_csv.rs        # RecTree CSV I/O
 │
+├── error.rs                  # RustreeError, the crate's error type
+├── debug.rs                  # Flat-tree table printing, for diagnosing tests
 ├── sampling.rs               # Induced subtree extraction, LCA
 ├── comparison.rs             # Reconciliation comparison metrics
-├── metric_functions.rs       # Pairwise distances, LCA tables
+├── metric_functions.rs       # Pairwise distances, depths, LCA tables
 ├── robinson_foulds.rs        # RF distance
+├── topology.rs               # Canonical topology keys and hashes
 ├── surgery.rs                # SPR topology operations
 ├── induced_transfers.rs      # Transfer projection onto sampled trees
 │
@@ -55,7 +58,11 @@ src/
 │   ├── mod.rs                # Module registration
 │   ├── species_tree.rs       # PySpeciesTree
 │   ├── gene_tree.rs          # PyGeneTree
-│   ├── training.rs           # ML tensor construction
+│   ├── compact_forest.rs     # CompactGeneForest
+│   ├── training/             # ML tensor construction
+│   │   ├── extraction.rs     # Per-sample feature extraction
+│   │   ├── tensors.rs        # Tensor assembly
+│   │   └── collation.rs      # Batch collation
 │   ├── reconciliation.rs     # Comparison bindings
 │   ├── alerax.rs             # ALERax bindings
 │   ├── forest.rs             # GeneForest bindings
@@ -75,7 +82,8 @@ src/
 │   └── helpers.rs            # Internal helpers (RNG, parsing)
 │
 └── external/                 # External tool integration
-    └── alerax.rs             # ALERax reconciliation
+    ├── alerax.rs             # ALERax reconciliation
+    └── thirdkind.rs          # Running thirdkind to draw SVGs
 ```
 
 ## Feature Flags
@@ -102,7 +110,13 @@ simulate_dtl() ────────────────────>├�
 
 ## Error Handling
 
-Currently uses `Result<T, String>` throughout. A unified `RustreeError` type is planned (see CODE_REVIEW_ACTION_PLAN.md).
+`src/error.rs` defines `RustreeError`, the crate's error type. It converts into
+both bindings' error types (`pyo3::PyErr` and `extendr_api::Error`), so a failure
+raised in the core surfaces as a normal exception in Python and R.
+
+Most of the crate returns `Result<T, RustreeError>`. A minority of functions
+still return `Result<T, String>`, concentrated in the AleRax integration; those
+are being migrated.
 
 ## Key Design Decisions
 

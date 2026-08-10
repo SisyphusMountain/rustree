@@ -1,3 +1,9 @@
+//! Robinson-Foulds distance: how many splits two trees disagree on.
+//!
+//! Provides both the rooted form, which compares the sets of descendants below
+//! each node, and the unrooted form, which compares the two-way splits of the
+//! leaf set produced by removing each branch.
+
 use crate::error::RustreeError;
 use crate::node::FlatTree;
 use std::collections::{BTreeSet, HashSet};

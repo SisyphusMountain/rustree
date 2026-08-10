@@ -6,14 +6,14 @@ Rustree now includes Python bindings to call ALERax for gene tree reconciliation
 
 ## What Was Implemented
 
-### Core Rust Module (`src/alerax.rs`)
+### Core Rust Module (`src/external/alerax.rs`)
 - **Command execution**: Calls ALERax via subprocess with proper error handling
 - **Input preparation**: Writes species tree, gene trees, and families.txt configuration
 - **Output parsing**: Parses ALERax rates, likelihoods, and RecPhyloXML samples
 - **Validation**: Checks gene tree coverage and leaf name mapping before running
 - **All 100 reconciliation samples** are returned for uncertainty analysis
 
-### Python Bindings (`src/python.rs`)
+### Python Bindings (`src/python/alerax.rs`)
 - **`reconcile_with_alerax()`**: Main function for reconciliation
 - **`PyAleRaxResult`**: Class containing reconciled trees and rates
 - **Flexible input formats**: Supports Newick strings, file paths, lists, and dictionaries
@@ -67,11 +67,11 @@ best_tree = result.gene_trees[0]
 
 # Count DTL events
 events = best_tree.count_events()
-print(f"Speciations: {events[0]}")
-print(f"Duplications: {events[1]}")
-print(f"Transfers: {events[2]}")
-print(f"Losses: {events[3]}")
-print(f"Leaves: {events[4]}")
+print(f"Speciations: {events['speciations']}")
+print(f"Duplications: {events['duplications']}")
+print(f"Transfers: {events['transfers']}")
+print(f"Losses: {events['losses']}")
+print(f"Leaves: {events['leaves']}")
 
 # Visualize with thirdkind
 best_tree.to_svg("reconciled.svg", open_browser=True)
@@ -94,9 +94,9 @@ all_events = []
 for gene_tree in result.gene_trees:
     events = gene_tree.count_events()
     all_events.append({
-        'duplications': events[1],
-        'transfers': events[2],
-        'losses': events[3]
+        'duplications': events['duplications'],
+        'transfers': events['transfers'],
+        'losses': events['losses']
     })
 
 import pandas as pd
@@ -292,7 +292,8 @@ for name, result in results.items():
     print(f"\n{name}:")
     best = result.gene_trees[0]
     events = best.count_events()
-    print(f"  Events: S={events[0]}, D={events[1]}, T={events[2]}, L={events[3]}")
+    print(f"  Events: S={events['speciations']}, D={events['duplications']}, "
+          f"T={events['transfers']}, L={events['losses']}")
     print(f"  Rates: D={result.duplication_rate:.4f}, T={result.transfer_rate:.4f}")
 ```
 
@@ -305,7 +306,7 @@ best_tree = result.gene_trees[0]
 
 # Sampling operations
 extant_only = best_tree.sample_extant()
-species_subset = best_tree.sample_species_leaves(["n5", "n11", "n12"])
+species_subset = best_tree.sample_by_species_names(["n5", "n11", "n12"])
 by_names = best_tree.sample_by_names(["n5_20", "n11_52"])
 
 # Export formats
@@ -329,8 +330,8 @@ best_tree.display()  # Shows SVG inline
 ## Implementation Files
 
 The ALERax integration consists of:
-- **`src/alerax.rs`**: Core Rust module (~370 lines)
-- **`src/python.rs`**: Python bindings additions (~220 lines)
+- **`src/external/alerax.rs`**: Core Rust module
+- **`src/python/alerax.rs`**: Python bindings
 - **`src/lib.rs`**: Module registration
 - **`Cargo.toml`**: Added `tempfile = "3.8"` dependency
 

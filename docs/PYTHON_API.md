@@ -290,16 +290,19 @@ Total number of nodes (internal + leaves, including loss nodes).
 #### `num_extant() -> int`
 Number of extant genes (leaf nodes with `Leaf` events, excluding losses).
 
-#### `count_events() -> tuple[int, int, int, int, int]`
-Count events by type. Returns `(speciations, duplications, transfers, losses, leaves)`.
+#### `count_events() -> dict[str, int]`
+Count events by type. Returns a dictionary with the keys `speciations`,
+`duplications`, `transfers`, `losses` and `leaves`. It is a dictionary, not a
+tuple: read it by key.
 
 #### `extant_gene_names() -> list[str]`
 Names of all extant genes (format: `"speciesname_N"`).
 
 ```python
 gene = tree.simulate_dtl(0.5, 0.3, 0.2, seed=42)
-s, d, t, l, leaves = gene.count_events()
-print(f"S={s}, D={d}, T={t}, L={l}, Leaves={leaves}")
+counts = gene.count_events()
+print(f"S={counts['speciations']}, D={counts['duplications']}, "
+      f"T={counts['transfers']}, L={counts['losses']}, Leaves={counts['leaves']}")
 print(f"Extant genes: {gene.extant_gene_names()}")
 ```
 
@@ -381,7 +384,7 @@ all_genes = full_tree.extant_gene_names()
 subset = full_tree.sample_by_names(all_genes[:3])
 ```
 
-#### `sample_species_leaves(species_leaf_names: list[str]) -> PyGeneTree`
+#### `sample_by_species_names(species_names: list[str]) -> PyGeneTree`
 
 Sample a subset of species and filter the gene tree accordingly. Both the species tree and gene tree are reduced. Reconciliation mappings are preserved via LCA-based remapping.
 
@@ -391,7 +394,7 @@ Sample a subset of species and filter the gene tree accordingly. Both the specie
 
 ```python
 species_names = tree.leaf_names()[:5]
-sampled = gene.sample_species_leaves(species_names)
+sampled = gene.sample_by_species_names(species_names)
 print(f"Sampled gene tree: {sampled.num_nodes()} nodes")
 ```
 

@@ -72,8 +72,9 @@ print(f"Gene tree nodes: {gene_tree.num_nodes()}")
 print(f"Extant genes: {gene_tree.num_extant()}")
 
 # Count events
-s, d, t, l, leaves = gene_tree.count_events()
-print(f"Duplications: {d}, Transfers: {t}, Losses: {l}")
+counts = gene_tree.count_events()
+print(f"Duplications: {counts['duplications']}, Transfers: {counts['transfers']}, "
+      f"Losses: {counts['losses']}")
 
 # Export back to XML
 gene_tree.save_xml("/tmp/output.xml")
@@ -290,12 +291,10 @@ print(f"Total nodes: {gt.num_nodes()}")
 print(f"Extant genes: {gt.num_extant()}")
 
 # Event counts
-spec, dup, trans, loss, leaves = gt.count_events()
-print(f"\nEvent counts:")
-print(f"  Speciations: {spec}")
-print(f"  Duplications: {dup}")
-print(f"  Transfers: {trans}")
-print(f"  Losses: {loss}")
+counts = gt.count_events()
+print("\nEvent counts:")
+for name in ("speciations", "duplications", "transfers", "losses"):
+    print(f"  {name.capitalize()}: {counts[name]}")
 
 # Export to DataFrame for detailed analysis
 df = gt.to_csv()
@@ -327,10 +326,10 @@ gt.save_xml("/tmp/simulated.xml")
 gt_loaded = rustree.parse_recphyloxml("/tmp/simulated.xml")
 
 # Verify round-trip
-s1, d1, t1, l1, _ = gt.count_events()
-s2, d2, t2, l2, _ = gt_loaded.count_events()
+counts_before = gt.count_events()
+counts_after = gt_loaded.count_events()
 
-assert (s1, d1, t1, l1) == (s2, d2, t2, l2), "Round-trip failed!"
+assert counts_before == counts_after, "Round-trip failed!"
 print("Round-trip successful!")
 ```
 
@@ -680,9 +679,3 @@ grep -i branchingOut /tmp/file.xml
 - **[ALERax Documentation](https://github.com/BenoitMorel/AleRax)** - Reconciliation software
 - **rustree GitHub repository** - Source code and examples
 
----
-
-**Document Version:** 2.0
-**Last Updated:** 2026-02-14
-**rustree Version:** 0.1.0
-**Project Root:** repository root

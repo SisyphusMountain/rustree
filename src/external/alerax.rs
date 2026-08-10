@@ -1,9 +1,12 @@
+//! Running the external AleRax tool to reconcile gene trees against a species
+//! tree, and parsing its output files back into rustree types.
+//!
+//! AleRax is a separate program. This module writes the input files it expects,
+//! launches it, and reads back the reconciled trees, per-family rates,
+//! likelihoods and event counts.
+
 use crate::node::gene_forest::GeneForest;
 use crate::node::{map_by_topology, FlatTree, RecTree};
-/// ALERax integration module for gene tree reconciliation
-///
-/// This module provides functionality to call the external ALERax tool
-/// for reconciling gene trees with species trees and parsing the results.
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};

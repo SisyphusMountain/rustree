@@ -1,8 +1,8 @@
 #![allow(clippy::too_many_arguments)]
-// Per-gene DTL (Duplication-Transfer-Loss) simulation
-//
-// This module contains the per-gene-copy model where DTL event rates scale
-// with the number of gene copies. Uses the shared Gillespie loop with PerGene mode.
+//! Per-gene DTL (Duplication-Transfer-Loss) simulation
+//!
+//! This module contains the per-gene-copy model where DTL event rates scale
+//! with the number of gene copies. Uses the shared Gillespie loop with PerGene mode.
 
 use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};

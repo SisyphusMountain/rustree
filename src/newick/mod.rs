@@ -1,4 +1,4 @@
-// rustree/src/newick/mod.rs
+//! rustree/src/newick/mod.rs
 
 mod parser;
 

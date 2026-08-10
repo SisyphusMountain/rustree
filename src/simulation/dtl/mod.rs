@@ -1,7 +1,7 @@
-// DTL (Duplication-Transfer-Loss) simulation along a species tree
-//
-// This module simulates gene tree evolution within a species tree using the DTL model.
-// Events: Speciation (S), Duplication (D), Transfer (T), Loss (L)
+//! DTL (Duplication-Transfer-Loss) simulation along a species tree
+//!
+//! This module simulates gene tree evolution within a species tree using the DTL model.
+//! Events: Speciation (S), Duplication (D), Transfer (T), Loss (L)
 
 mod event;
 pub(crate) mod gillespie;

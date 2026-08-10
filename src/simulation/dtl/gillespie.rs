@@ -1,8 +1,8 @@
 #![allow(clippy::too_many_arguments)]
-// Shared Gillespie-style DTL simulation loop
-// Both per-gene and per-species DTL models use the same chronological
-// event loop, differing only in how the total event rate is computed
-// and how the affected gene copy is selected.
+//! Shared Gillespie-style DTL simulation loop
+//! Both per-gene and per-species DTL models use the same chronological
+//! event loop, differing only in how the total event rate is computed
+//! and how the affected gene copy is selected.
 
 use crate::bd::{BDEvent, TreeEvent};
 use crate::error::RustreeError;

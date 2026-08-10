@@ -606,13 +606,7 @@ plt.show()
 
 - **[Python Tutorial](PYTHON_TUTORIAL.md)** - Complete Python API documentation
 - **[R Tutorial](R_TUTORIAL.md)** - R bindings with LTT analysis examples
-- **[Performance Profiling](PERFORMANCE_PROFILING.md)** - Optimization and benchmarking
+- **[Performance Profiling](archive/PERFORMANCE_PROFILING.md)** - Optimization and benchmarking
 - **matplotlib documentation** - [https://matplotlib.org/](https://matplotlib.org/)
 - **rustree GitHub repository** - Source code and examples
 
----
-
-**Document Version:** 2.0
-**Last Updated:** 2026-02-14
-**rustree Version:** 0.1.0
-**Project Root:** repository root

@@ -19,6 +19,23 @@ cargo build --features python
 cargo build --features r
 ```
 
+To run the Python tests you need the module importable, which `cargo build` does
+not do on its own -- it produces a shared library, not an installed package:
+
+```bash
+pip install maturin pytest numpy pandas
+maturin develop --features python
+pytest tests/python/
+```
+
+The R tests are scripts rather than a test framework, and are run by sourcing
+them (not via `Rscript path.R`, which breaks their path detection):
+
+```bash
+cargo build --release --features r
+Rscript -e "source('tests/r/test_species_tree.R')"
+```
+
 ## Module Structure
 
 ```
@@ -31,17 +48,19 @@ src/
   simulation/
     bd/               # Birth-death tree simulation
     dtl/              # DTL gene tree simulation (Gillespie)
+  debug.rs            # Flat-tree table printing, for diagnosing tests
   sampling.rs         # Induced subtree extraction
   comparison.rs       # Tree topology/reconciliation comparison
   metric_functions.rs # Pairwise distances, depth computations
   robinson_foulds.rs  # Robinson-Foulds distance
+  topology.rs         # Canonical topology keys and hashes
   surgery.rs          # SPR moves
   induced_transfers.rs# Ghost length / induced transfer analysis
   bindings_common/    # Shared validation for Python + R
   python/             # PyO3 bindings
     training/         # ML tensor pipeline (extraction, tensors, collation)
   r/                  # extendr bindings
-  external/           # External tool integration (ALERax)
+  external/           # External tool integration (ALERax, thirdkind)
 ```
 
 ## Module Size Limits
@@ -52,9 +71,17 @@ Keep individual source files under **1500 lines**. When a module grows beyond th
 2. Use `pub(crate)` or `pub(super)` for internal contracts between submodules
 3. Re-export public items from `mod.rs` to preserve the external API
 
-Current modules near the limit should be split before adding significant new code:
-- `python/gene_tree.rs` (~800 lines) -- monitor
-- `python/species_tree.rs` (~870 lines) -- monitor
+Files currently over or near the limit, largest first. Split these before adding
+significant new code, and re-check the numbers with
+`git ls-files 'src/*.rs' | xargs wc -l | sort -rn | head` rather than trusting
+this list, which goes stale:
+
+- `induced_transfers.rs` -- over the limit; holds two independent algorithms
+  (gene-history projection and the Damien-style one) plus a large test module
+- `external/alerax.rs` -- over the limit
+- `python/species_tree.rs` -- at the limit; a third of it is repeated
+  `simulate_dtl*` wrappers
+- `python/gene_tree.rs` -- monitor
 
 ## Ownership Boundaries
 

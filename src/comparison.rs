@@ -1,5 +1,5 @@
-// Comparing two trees, to see whether they are identical.
-// + Reconciliation accuracy comparison (clade-based).
+//! Comparing two trees, to see whether they are identical.
+//! + Reconciliation accuracy comparison (clade-based).
 
 use crate::error::RustreeError;
 use crate::node::{rectree::Event, FlatTree, Node, RecTree};

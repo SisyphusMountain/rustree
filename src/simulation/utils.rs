@@ -1,4 +1,4 @@
-// Shared simulation utilities
+//! Shared simulation utilities
 
 use rand::Rng;
 

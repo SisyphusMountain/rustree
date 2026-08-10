@@ -1,9 +1,9 @@
 #![allow(clippy::too_many_arguments)]
-// Streaming DTL simulation iterator
-//
-// Provides DtlSimIter, a lazy iterator that generates one gene tree at a time
-// without accumulating all trees in memory. Supports chainable convenience
-// methods like .save_xml(), .save_newick(), and .collect_all().
+//! Streaming DTL simulation iterator
+//!
+//! Provides DtlSimIter, a lazy iterator that generates one gene tree at a time
+//! without accumulating all trees in memory. Supports chainable convenience
+//! methods like .save_xml(), .save_newick(), and .collect_all().
 
 use crate::bd::TreeEvent;
 use crate::error::RustreeError;

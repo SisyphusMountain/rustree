@@ -1,4 +1,4 @@
-// DTL Event type definition, and functions to export to CSV
+//! DTL Event type definition, and functions to export to CSV
 
 use crate::node::FlatTree;
 

@@ -1,3 +1,10 @@
+//! Canonical keys and hashes for tree shape.
+//!
+//! Two trees that describe the same branching pattern produce the same key here,
+//! whichever order their children happen to be stored in. Used to test whether
+//! two trees are the same shape without comparing them node by node, both rooted
+//! and unrooted, and with or without leaf labels.
+
 use crate::error::RustreeError;
 use crate::node::FlatTree;
 use std::cmp::Ordering;

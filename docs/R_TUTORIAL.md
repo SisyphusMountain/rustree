@@ -1160,15 +1160,9 @@ cargo build --release --no-default-features --features python
 - **[Python Tutorial](PYTHON_TUTORIAL.md)** - Python bindings with comparison notes
 - **[RecPhyloXML Format](RECPHYLOXML.md)** - Reconciliation file format specification
 - **[LTT Plots](LTT_PLOTS.md)** - Lineages-through-time visualization
-- **[Performance Profiling](PERFORMANCE_PROFILING.md)** - Optimization and benchmarking
+- **[Performance Profiling](archive/PERFORMANCE_PROFILING.md)** - Optimization and benchmarking
 - **rustree GitHub repository** - Source code, issues, and contributions
 
----
-
-**Document Version:** 2.0
-**Last Updated:** 2026-02-14
-**rustree Version:** 0.1.0
-**Project Root:** repository root
 
 ## Branch-specific DTL rates
 

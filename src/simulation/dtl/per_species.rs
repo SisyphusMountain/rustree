@@ -1,9 +1,9 @@
 #![allow(clippy::too_many_arguments)]
-// Per-species DTL (Duplication-Transfer-Loss) simulation (Zombi-style)
-//
-// This module contains the per-species model where DTL event rates are
-// proportional to the number of alive species, not the number of gene copies.
-// Uses the shared Gillespie loop with PerSpecies mode.
+//! Per-species DTL (Duplication-Transfer-Loss) simulation (Zombi-style)
+//!
+//! This module contains the per-species model where DTL event rates are
+//! proportional to the number of alive species, not the number of gene copies.
+//! Uses the shared Gillespie loop with PerSpecies mode.
 
 use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};

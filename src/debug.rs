@@ -1,3 +1,7 @@
+//! Printing flat trees as tables, with cells that changed against a previous
+//! snapshot highlighted. A diagnostic aid for working out why a tree operation
+//! produced the wrong shape; not part of the library's normal use.
+
 use crate::node::FlatTree;
 
 /// Strips ANSI escape sequences from a string.

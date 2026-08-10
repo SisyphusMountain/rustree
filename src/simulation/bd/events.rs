@@ -1,8 +1,8 @@
-// Event generation functions for birth-death trees
-// I did this so we could easily generate events
-// from trees opened from Newick files, which don't have
-// event annotations. If the tree is dated, we can use depths
-// to discriminate between extinctions and leaves.
+//! Event generation functions for birth-death trees
+//! I did this so we could easily generate events
+//! from trees opened from Newick files, which don't have
+//! event annotations. If the tree is dated, we can use depths
+//! to discriminate between extinctions and leaves.
 
 use crate::error::RustreeError;
 use crate::node::FlatTree;

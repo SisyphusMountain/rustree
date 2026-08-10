@@ -1,4 +1,4 @@
-// Unified simulation state for both per-gene and per-species DTL models
+//! Unified simulation state for both per-gene and per-species DTL models
 
 use super::event::DTLEvent;
 use crate::node::{Event, FlatNode, FlatTree};
