@@ -2,6 +2,12 @@
 name = "rustree"
 version = "0.1.0"
 edition = "2021"
+description = "Simulation and analysis of phylogenetic trees: birth-death species trees, duplication/transfer/loss gene family evolution, and reconciliation"
+license = "MIT"
+repository = "https://github.com/SisyphusMountain/rustree"
+readme = "README.md"
+keywords = ["phylogenetics", "bioinformatics", "simulation", "reconciliation"]
+categories = ["science", "simulation"]
 
 [lib]
 name = "rustree"
@@ -52,7 +58,3 @@ harness = false
 
 [profile.release]
 debug = true  # Include debug symbols for profiling
-
-[[test]]
-name = "sampling_tests"
-path = "tests/sampling_tests.rs"
