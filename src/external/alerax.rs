@@ -227,42 +227,6 @@ pub(crate) fn species_leaf_name_set(species_tree: &FlatTree) -> HashSet<String> 
         .collect()
 }
 
-/// Validate that gene tree leaves map to species tree leaves
-pub fn validate_inputs(
-    species_tree: &FlatTree,
-    gene_trees: &[(String, String)], // (family_name, newick_string)
-) -> Result<(), String> {
-    // Check species tree is valid
-    if species_tree.nodes.is_empty() {
-        return Err("Species tree is empty".to_string());
-    }
-
-    let species_leaf_names: HashSet<String> = species_tree
-        .nodes
-        .iter()
-        .filter(|n| n.left_child.is_none() && n.right_child.is_none())
-        .map(|n| n.name.clone())
-        .collect();
-
-    if species_leaf_names.is_empty() {
-        return Err("Species tree has no leaves".to_string());
-    }
-
-    validate_gene_tree_inputs(&species_leaf_names, gene_trees)?;
-
-    Ok(())
-}
-
-fn validate_gene_tree_inputs(
-    species_leaf_names: &HashSet<String>,
-    gene_trees: &[(String, String)],
-) -> Result<(), String> {
-    for (family_name, newick) in gene_trees {
-        inspect_gene_tree_for_alerax(species_leaf_names, family_name, newick)?;
-    }
-    Ok(())
-}
-
 fn inspect_gene_tree_for_alerax(
     species_leaf_names: &HashSet<String>,
     family_name: &str,

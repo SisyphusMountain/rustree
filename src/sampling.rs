@@ -472,64 +472,6 @@ pub fn lca_map_get(lca_map: &HashMap<(String, String), usize>, a: &str, b: &str)
     lca_map.get(&key).copied()
 }
 
-/// Maps sampled species tree node indices to original species tree node indices.
-///
-/// Uses LCA-based matching to identify corresponding internal nodes between trees.
-///
-/// # Arguments
-/// * `sampled_tree` - The sampled (subset) tree
-/// * `original_tree` - The original (complete) tree
-/// * `sampled_lca_map` - LCA map for the sampled tree
-/// * `original_lca_map` - LCA map for the original tree
-///
-/// # Returns
-/// A HashMap mapping sampled tree indices to original tree indices.
-pub fn build_sampled_to_original_mapping(
-    sampled_tree: &FlatTree,
-    original_tree: &FlatTree,
-    _sampled_lca_map: &HashMap<(String, String), usize>,
-    original_lca_map: &HashMap<(String, String), usize>,
-) -> Result<HashMap<usize, usize>, RustreeError> {
-    let mut mapping = HashMap::new();
-
-    // For each node in sampled tree
-    for sampled_idx in 0..sampled_tree.nodes.len() {
-        let sampled_node = &sampled_tree.nodes[sampled_idx];
-
-        if sampled_node.left_child.is_none() && sampled_node.right_child.is_none() {
-            // Leaf node - use name-based lookup
-            let original_idx = original_tree
-                .nodes
-                .iter()
-                .position(|n| n.name == sampled_node.name)
-                .ok_or_else(|| {
-                    RustreeError::Tree(format!(
-                        "Sampled leaf '{}' (index {}) not found in original tree",
-                        sampled_node.name, sampled_idx
-                    ))
-                })?;
-            mapping.insert(sampled_idx, original_idx);
-        } else {
-            // Internal node - use LCA-based lookup
-            let leaf_names = get_descendant_leaf_names(sampled_tree, sampled_idx)?;
-
-            if leaf_names.len() >= 2 {
-                // Use first two leaves to identify this internal node
-                let original_idx = lca_map_get(original_lca_map, &leaf_names[0], &leaf_names[1])
-                    .ok_or_else(|| {
-                        RustreeError::Tree(format!(
-                            "LCA for leaves ('{}', '{}') not found in original tree",
-                            leaf_names[0], leaf_names[1]
-                        ))
-                    })?;
-                mapping.insert(sampled_idx, original_idx);
-            }
-        }
-    }
-
-    Ok(mapping)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -171,23 +171,6 @@ impl RecTree {
         )
     }
 
-    /// Creates a new RecTree with DTL events, wrapping the species tree in an Arc.
-    pub fn new_owned_with_events(
-        species_tree: FlatTree,
-        gene_tree: FlatTree,
-        node_mapping: Vec<Option<usize>>,
-        event_mapping: Vec<Event>,
-        dtl_events: Vec<DTLEvent>,
-    ) -> Self {
-        Self::with_dtl_events(
-            Arc::new(species_tree),
-            gene_tree,
-            node_mapping,
-            event_mapping,
-            dtl_events,
-        )
-    }
-
     /// Reconstructs the per-node DTL event list from this reconciliation's
     /// `event_mapping`, `node_mapping`, and gene-tree topology, so a
     /// reconciliation parsed from RecPhyloXML (AleRax, ALE, GeneRax, ...) carries

@@ -497,20 +497,6 @@ impl FlatTree {
         contemporaneity
     }
 
-    /// Computes the number of species over each time interval from the contemporaneity vector.
-    ///
-    /// # Arguments
-    /// * `contemporaneity` - A vector of vectors containing indices of contemporaneous species over intervals.
-    ///
-    /// # Returns
-    /// A vector containing the number of species over each interval.
-    pub fn number_of_species(&self, contemporaneity: &[Vec<usize>]) -> Vec<f64> {
-        contemporaneity
-            .iter()
-            .map(|species| species.len() as f64)
-            .collect()
-    }
-
     /// Finds the lowest common ancestor (LCA) of two nodes.
     ///
     /// # Arguments
@@ -731,41 +717,6 @@ impl FlatTree {
         }
 
         Ok(distances)
-    }
-
-    /// Computes the pairwise distance matrix as a 2D vector.
-    ///
-    /// # Arguments
-    /// * `distance_type` - Type of distance to compute (Topological or Metric)
-    ///
-    /// # Panics
-    ///
-    /// Panics if the tree has a broken parent chain (see [`distance_between`](Self::distance_between)).
-    ///
-    /// # Returns
-    /// A symmetric matrix where `result[i][j]` = distance between nodes i and j.
-    pub fn pairwise_distance_matrix(
-        &self,
-        distance_type: DistanceType,
-    ) -> Result<Vec<Vec<f64>>, String> {
-        let n = self.nodes.len();
-        let mut matrix = vec![vec![0.0; n]; n];
-
-        for (i, row) in matrix.iter_mut().enumerate() {
-            for (j, cell) in row.iter_mut().enumerate().skip(i) {
-                *cell = self.distance_between(i, j, distance_type)?;
-            }
-        }
-        // Fill symmetric lower triangle
-        #[allow(clippy::needless_range_loop)]
-        for i in 1..n {
-            for j in 0..i {
-                let val = matrix[j][i];
-                matrix[i][j] = val;
-            }
-        }
-
-        Ok(matrix)
     }
 }
 

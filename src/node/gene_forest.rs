@@ -307,11 +307,6 @@ impl GeneForest {
             family_names,
         })
     }
-
-    /// Consume the forest and return the gene trees.
-    pub fn into_gene_trees(self) -> Vec<RecTree> {
-        self.gene_trees
-    }
 }
 
 /// Sample a single gene tree to match a pruned species tree.
