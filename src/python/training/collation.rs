@@ -115,6 +115,78 @@ struct CollatedTask {
     max_g: i32,
 }
 
+/// The one species tree, replicated once per gene tree in the batch.
+///
+/// Every sample in a batch shares the same species tree, so its node features
+/// and normalized edges are computed once and then copied `b` times with each
+/// copy's node indices shifted by its offset.
+struct ReplicatedSpeciesTensors {
+    sp_x: Vec<i32>,
+    sp_child_src: Vec<i32>,
+    sp_child_dst: Vec<i32>,
+    sp_child_ew: Vec<f32>,
+    sp_parent_src: Vec<i32>,
+    sp_parent_dst: Vec<i32>,
+    sp_parent_ew: Vec<f32>,
+    sp_batch: Vec<i32>,
+    sp_sizes: Vec<i32>,
+    sp_ptr: Vec<i32>,
+}
+
+/// Replicate one species tree's tensors across `b` samples.
+///
+/// Was written out twice, identically, in build_otf_batch and
+/// build_inference_batch.
+#[allow(clippy::too_many_arguments)]
+fn replicate_species_tensors(
+    b: usize,
+    n_sp_nodes: usize,
+    x_sp_single: &[i32],
+    sp_child_norm_src_s: &[i32],
+    sp_child_norm_dst_s: &[i32],
+    sp_child_ew_s: &[f32],
+    sp_parent_norm_src_s: &[i32],
+    sp_parent_norm_dst_s: &[i32],
+    sp_parent_ew_s: &[f32],
+) -> ReplicatedSpeciesTensors {
+    let n_sp_child_e = sp_child_norm_src_s.len(); // includes self-loops
+    let n_sp_parent_e = sp_parent_norm_src_s.len();
+    let mut t = ReplicatedSpeciesTensors {
+        sp_x: Vec::with_capacity(b * n_sp_nodes),
+        sp_child_src: Vec::with_capacity(b * n_sp_child_e),
+        sp_child_dst: Vec::with_capacity(b * n_sp_child_e),
+        sp_child_ew: Vec::with_capacity(b * n_sp_child_e),
+        sp_parent_src: Vec::with_capacity(b * n_sp_parent_e),
+        sp_parent_dst: Vec::with_capacity(b * n_sp_parent_e),
+        sp_parent_ew: Vec::with_capacity(b * n_sp_parent_e),
+        sp_batch: Vec::with_capacity(b * n_sp_nodes),
+        sp_sizes: Vec::with_capacity(b),
+        sp_ptr: Vec::with_capacity(b + 1),
+    };
+    t.sp_ptr.push(0);
+
+    for s_idx in 0..b {
+        let offset = (s_idx * n_sp_nodes) as i32;
+        t.sp_x.extend_from_slice(x_sp_single);
+        for (&s, &d) in sp_child_norm_src_s.iter().zip(sp_child_norm_dst_s.iter()) {
+            t.sp_child_src.push(s + offset);
+            t.sp_child_dst.push(d + offset);
+        }
+        t.sp_child_ew.extend_from_slice(sp_child_ew_s);
+        for (&s, &d) in sp_parent_norm_src_s.iter().zip(sp_parent_norm_dst_s.iter()) {
+            t.sp_parent_src.push(s + offset);
+            t.sp_parent_dst.push(d + offset);
+        }
+        t.sp_parent_ew.extend_from_slice(sp_parent_ew_s);
+        for _ in 0..n_sp_nodes {
+            t.sp_batch.push(s_idx as i32);
+        }
+        t.sp_sizes.push(n_sp_nodes as i32);
+        t.sp_ptr.push((s_idx + 1) as i32 * n_sp_nodes as i32);
+    }
+    t
+}
+
 /// Collate per-sample task tensors into a single batch.
 ///
 /// Also applies GCN normalization to gene edges and computes varlen attention metadata.
@@ -491,39 +563,28 @@ pub fn build_otf_batch(
             gcn_norm_internal(&sp_parent_src_s, &sp_parent_dst_s, n_sp_nodes);
 
         let b = n_gene_trees;
-        let n_sp_child_e = sp_child_norm_src_s.len(); // includes self-loops
-        let n_sp_parent_e = sp_parent_norm_src_s.len();
-        let mut sp_x: Vec<i32> = Vec::with_capacity(b * n_sp_nodes);
-        let mut sp_child_src: Vec<i32> = Vec::with_capacity(b * n_sp_child_e);
-        let mut sp_child_dst: Vec<i32> = Vec::with_capacity(b * n_sp_child_e);
-        let mut sp_child_ew: Vec<f32> = Vec::with_capacity(b * n_sp_child_e);
-        let mut sp_parent_src: Vec<i32> = Vec::with_capacity(b * n_sp_parent_e);
-        let mut sp_parent_dst: Vec<i32> = Vec::with_capacity(b * n_sp_parent_e);
-        let mut sp_parent_ew: Vec<f32> = Vec::with_capacity(b * n_sp_parent_e);
-        let mut sp_batch: Vec<i32> = Vec::with_capacity(b * n_sp_nodes);
-        let mut sp_sizes: Vec<i32> = Vec::with_capacity(b);
-        let mut sp_ptr: Vec<i32> = Vec::with_capacity(b + 1);
-        sp_ptr.push(0);
-
-        for s_idx in 0..b {
-            let offset = (s_idx * n_sp_nodes) as i32;
-            sp_x.extend_from_slice(&x_sp_single);
-            for (&s, &d) in sp_child_norm_src_s.iter().zip(sp_child_norm_dst_s.iter()) {
-                sp_child_src.push(s + offset);
-                sp_child_dst.push(d + offset);
-            }
-            sp_child_ew.extend_from_slice(&sp_child_ew_s);
-            for (&s, &d) in sp_parent_norm_src_s.iter().zip(sp_parent_norm_dst_s.iter()) {
-                sp_parent_src.push(s + offset);
-                sp_parent_dst.push(d + offset);
-            }
-            sp_parent_ew.extend_from_slice(&sp_parent_ew_s);
-            for _ in 0..n_sp_nodes {
-                sp_batch.push(s_idx as i32);
-            }
-            sp_sizes.push(n_sp_nodes as i32);
-            sp_ptr.push((s_idx + 1) as i32 * n_sp_nodes as i32);
-        }
+        let ReplicatedSpeciesTensors {
+            sp_x,
+            sp_child_src,
+            sp_child_dst,
+            sp_child_ew,
+            sp_parent_src,
+            sp_parent_dst,
+            sp_parent_ew,
+            sp_batch,
+            sp_sizes,
+            sp_ptr,
+        } = replicate_species_tensors(
+            b,
+            n_sp_nodes,
+            &x_sp_single,
+            &sp_child_norm_src_s,
+            &sp_child_norm_dst_s,
+            &sp_child_ew_s,
+            &sp_parent_norm_src_s,
+            &sp_parent_norm_dst_s,
+            &sp_parent_ew_s,
+        );
 
         // Compute species varlen attention metadata
         let (cu_sp, max_sp) = compute_varlen_metadata(&sp_sizes);
@@ -857,39 +918,28 @@ pub fn build_inference_batch(
 
         // Replicate species B times
         let b = n_copies;
-        let n_sp_child_e = sp_child_norm_src_s.len();
-        let n_sp_parent_e = sp_parent_norm_src_s.len();
-        let mut sp_x: Vec<i32> = Vec::with_capacity(b * n_sp_nodes);
-        let mut sp_child_src: Vec<i32> = Vec::with_capacity(b * n_sp_child_e);
-        let mut sp_child_dst: Vec<i32> = Vec::with_capacity(b * n_sp_child_e);
-        let mut sp_child_ew: Vec<f32> = Vec::with_capacity(b * n_sp_child_e);
-        let mut sp_parent_src: Vec<i32> = Vec::with_capacity(b * n_sp_parent_e);
-        let mut sp_parent_dst: Vec<i32> = Vec::with_capacity(b * n_sp_parent_e);
-        let mut sp_parent_ew: Vec<f32> = Vec::with_capacity(b * n_sp_parent_e);
-        let mut sp_batch: Vec<i32> = Vec::with_capacity(b * n_sp_nodes);
-        let mut sp_sizes: Vec<i32> = Vec::with_capacity(b);
-        let mut sp_ptr: Vec<i32> = Vec::with_capacity(b + 1);
-        sp_ptr.push(0);
-
-        for s_idx in 0..b {
-            let offset = (s_idx * n_sp_nodes) as i32;
-            sp_x.extend_from_slice(&x_sp_single);
-            for (&s, &d) in sp_child_norm_src_s.iter().zip(sp_child_norm_dst_s.iter()) {
-                sp_child_src.push(s + offset);
-                sp_child_dst.push(d + offset);
-            }
-            sp_child_ew.extend_from_slice(&sp_child_ew_s);
-            for (&s, &d) in sp_parent_norm_src_s.iter().zip(sp_parent_norm_dst_s.iter()) {
-                sp_parent_src.push(s + offset);
-                sp_parent_dst.push(d + offset);
-            }
-            sp_parent_ew.extend_from_slice(&sp_parent_ew_s);
-            for _ in 0..n_sp_nodes {
-                sp_batch.push(s_idx as i32);
-            }
-            sp_sizes.push(n_sp_nodes as i32);
-            sp_ptr.push((s_idx + 1) as i32 * n_sp_nodes as i32);
-        }
+        let ReplicatedSpeciesTensors {
+            sp_x,
+            sp_child_src,
+            sp_child_dst,
+            sp_child_ew,
+            sp_parent_src,
+            sp_parent_dst,
+            sp_parent_ew,
+            sp_batch,
+            sp_sizes,
+            sp_ptr,
+        } = replicate_species_tensors(
+            b,
+            n_sp_nodes,
+            &x_sp_single,
+            &sp_child_norm_src_s,
+            &sp_child_norm_dst_s,
+            &sp_child_ew_s,
+            &sp_parent_norm_src_s,
+            &sp_parent_norm_dst_s,
+            &sp_parent_ew_s,
+        );
 
         let (cu_sp, max_sp) = compute_varlen_metadata(&sp_sizes);
 
