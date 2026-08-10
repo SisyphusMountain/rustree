@@ -7,7 +7,14 @@ script_dir <- if (length(file_arg) > 0L) {
 } else {
   getwd()
 }
-repo_root <- normalizePath(script_dir)
+# This script lives in examples/r/, so the repository root is two levels up.
+# When sourced interactively rather than run with Rscript, script_dir falls back
+# to the working directory, which is assumed to be the repository root.
+repo_root <- if (length(file_arg) > 0L) {
+  normalizePath(file.path(script_dir, "..", ".."))
+} else {
+  normalizePath(script_dir)
+}
 
 lib_candidates <- file.path(
   repo_root, "target", "release",

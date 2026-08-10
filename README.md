@@ -160,6 +160,8 @@ node depths or branch lengths.
 | [docs/LTT_PLOTS.md](docs/LTT_PLOTS.md) | Lineage-through-time plots |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the crate is laid out |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development workflow and house rules |
+| [examples/README.md](examples/README.md) | Runnable examples in Rust, Python and R |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | What each part of the library still needs |
 
 `rustree.pyi` carries a docstring for every Python class and method, so editors
 and type checkers show the reference inline.
