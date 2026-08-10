@@ -1654,10 +1654,8 @@ mod tests {
 
     #[test]
     fn test_parse_species_event_counts_file() {
-        let path = Path::new("testdata/test_data_3/output_alerax/reconciliations/summaries/family_1_meanSpeciesEventCounts.txt");
-        if !path.exists() {
-            return; // Skip if test data not available
-        }
+        let path = Path::new("testdata/alerax_output/family_1_meanSpeciesEventCounts.txt");
+        assert!(path.exists(), "missing fixture: {}", path.display());
         let rows = parse_species_event_counts_file(path).unwrap();
         assert!(
             !rows.is_empty(),
@@ -1674,12 +1672,8 @@ mod tests {
 
     #[test]
     fn test_parse_total_species_event_counts() {
-        let path = Path::new(
-            "testdata/test_data_3/output_alerax/reconciliations/totalSpeciesEventCounts.txt",
-        );
-        if !path.exists() {
-            return;
-        }
+        let path = Path::new("testdata/alerax_output/totalSpeciesEventCounts.txt");
+        assert!(path.exists(), "missing fixture: {}", path.display());
         let rows = parse_species_event_counts_file(path).unwrap();
         assert!(!rows.is_empty());
 
@@ -1690,11 +1684,8 @@ mod tests {
 
     #[test]
     fn test_parse_transfer_rows_file() {
-        let path =
-            Path::new("testdata/test_data_3/output_alerax/reconciliations/totalTransfers.txt");
-        if !path.exists() {
-            return;
-        }
+        let path = Path::new("testdata/alerax_output/totalTransfers.txt");
+        assert!(path.exists(), "missing fixture: {}", path.display());
         let rows = parse_transfer_rows_file(path).unwrap();
         assert!(!rows.is_empty(), "Should have parsed transfer rows");
 

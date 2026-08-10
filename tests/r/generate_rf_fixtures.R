@@ -7,7 +7,8 @@ if (!require("ape", quietly = TRUE)) {
 }
 
 # Set directory to save trees and results.
-repo_root <- normalizePath(file.path(dirname(sys.frame(1)$ofile), ".."))
+# This script now lives in tests/r/, so the repository root is two levels up.
+repo_root <- normalizePath(file.path(dirname(sys.frame(1)$ofile), "..", ".."))
 dir_path <- file.path(repo_root, "tests", "RF_trees")
 
 # Create the directory if it doesn't exist.

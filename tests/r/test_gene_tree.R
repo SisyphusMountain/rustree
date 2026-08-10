@@ -69,9 +69,12 @@ run_test("simulate_dtl with moderate rates produces trees", {
   !is.null(gt)
 })
 
-# Test simulation with high duplication rate
+# Test simulation with a duplication rate above the loss rate.
+# Keep the gap small: the expected number of gene copies grows like
+# exp((lambda_d - lambda_l) * t), so on this 49-leaf tree a gap of 1.8
+# (the old lambda_d = 2.0 against lambda_l = 0.2) does not finish.
 run_test("simulate_dtl with high duplication rate", {
-  gt <- simulate_dtl(sp_tree, lambda_d = 2.0, lambda_t = 0.1, lambda_l = 0.2, seed = 102L)
+  gt <- simulate_dtl(sp_tree, lambda_d = 0.8, lambda_t = 0.1, lambda_l = 0.6, seed = 102L)
   !is.null(gt)
 })
 
@@ -266,8 +269,12 @@ run_test("batch with require_extant=TRUE all have extant genes", {
 
 # Test batch with high loss and require_extant
 run_test("batch with high loss and require_extant=TRUE", {
+  # lambda_l = 2.0 against lambda_d = 0.2 makes an extant gene so unlikely that
+  # the simulator gives up after 10000 attempts and errors, which is correct
+  # behaviour but not what this test is checking. 1.5 is still high loss and
+  # succeeds reliably.
   gene_trees <- simulate_dtl_batch(sp_tree, n = 5L, lambda_d = 0.2, lambda_t = 0.1,
-                                   lambda_l = 2.0, require_extant = TRUE, seed = 601L)
+                                   lambda_l = 1.5, require_extant = TRUE, seed = 601L)
   all_have_extant <- all(sapply(gene_trees, function(gt) {
     gene_tree_num_extant(gt) >= 1
   }))
@@ -327,9 +334,16 @@ run_test("gene_tree_num_extant >= 1 when require_extant=TRUE", {
 
 # Test with low loss should have many extant
 run_test("gene_tree_num_extant reasonable with low loss", {
-  gt <- simulate_dtl(sp_tree, lambda_d = 0.5, lambda_t = 0.2, lambda_l = 0.1, seed = 802L)
-  n <- gene_tree_num_extant(gt)
-  n >= 1  # Should almost certainly have extant genes with low loss
+  # Whether a family survives is random, so this checks the tendency rather than
+  # one draw. Measured across seeds 801-810: 9 of 10 produce extant genes, and
+  # seed 802 alone -- which this test used to assert on -- is the one that does
+  # not, so the old single-seed form failed even though the behaviour was right.
+  n_with_extant <- sum(sapply(801:810, function(s) {
+    gt <- simulate_dtl(sp_tree, lambda_d = 0.5, lambda_t = 0.2, lambda_l = 0.1,
+                       seed = as.integer(s))
+    gene_tree_num_extant(gt) >= 1
+  }))
+  n_with_extant >= 7
 })
 
 # ==============================================================================
@@ -628,7 +642,9 @@ run_test("saved CSV has rows of data", {
 
 # Test CSV with high duplication rate (more events)
 run_test("save_csv with high duplication rate captures events", {
-  gt <- simulate_dtl(sp_tree, lambda_d = 2.0, lambda_t = 0.5, lambda_l = 0.3,
+  # lambda_d must not exceed lambda_l by much: copies grow like
+  # exp((lambda_d - lambda_l) * t), and on this tree a gap of 1.7 never finishes.
+  gt <- simulate_dtl(sp_tree, lambda_d = 0.9, lambda_t = 0.5, lambda_l = 0.6,
                      require_extant = TRUE, seed = 1403L)
   filepath <- file.path(temp_dir, "test_gene_tree4.csv")
   save_csv(gt, filepath)
