@@ -97,6 +97,12 @@ impl PyGeneForest {
             .collect()
     }
 
+    /// Per-gene-tree family names (preserved across sampling/pruning).
+    #[getter]
+    fn family_names(&self) -> Vec<String> {
+        self.forest.family_names().to_vec()
+    }
+
     /// Return a new forest with each gene tree pruned to extant leaves only.
     ///
     /// Keeps only gene tree leaves whose event is Leaf (i.e., extant genes).

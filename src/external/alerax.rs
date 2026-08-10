@@ -48,6 +48,10 @@ pub struct GeneFamily {
     pub name: String,
     pub gene_tree_path: PathBuf,
     pub gene_tree_newick: String,
+    /// Explicit `(gene_leaf, species)` mapping written to AleRax as a `.link`
+    /// file so AleRax does not have to infer species from gene names. Empty if
+    /// unknown (then AleRax falls back to its own name-based inference).
+    pub gene_species: Vec<(String, String)>,
 }
 
 /// Summary statistics for reconciliation events
@@ -156,9 +160,71 @@ fn check_alerax_installed(alerax_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Extract species name from gene name (format: species_geneid)
-fn extract_species_from_gene_name(gene_name: &str) -> String {
-    gene_name.split('_').next().unwrap_or(gene_name).to_string()
+/// Split a gene-leaf name `species_geneid` into `(species, gene_id)` by taking
+/// the LONGEST prefix that is a known species name followed by `_`. This is the
+/// single, authoritative way to derive a species from a gene-leaf *name* when an
+/// explicit mapping is not available; unlike a naive first/last-underscore split
+/// it is correct even when species names (or gene ids) contain underscores. Falls
+/// back to the first-`_` split if no species-name prefix matches.
+pub(crate) fn split_species_gene_id(
+    gene_name: &str,
+    species_names: &HashSet<String>,
+) -> (String, String) {
+    let mut best_len: Option<usize> = None;
+    for sp in species_names {
+        if gene_name.len() > sp.len()
+            && gene_name.is_char_boundary(sp.len())
+            && gene_name.as_bytes()[sp.len()] == b'_'
+            && gene_name.starts_with(sp.as_str())
+            && best_len.map_or(true, |b| sp.len() > b)
+        {
+            best_len = Some(sp.len());
+        }
+    }
+    if let Some(len) = best_len {
+        return (
+            gene_name[..len].to_string(),
+            gene_name[len + 1..].to_string(),
+        );
+    }
+    match gene_name.split_once('_') {
+        Some((s, g)) => (s.to_string(), g.to_string()),
+        None => (gene_name.to_string(), String::new()),
+    }
+}
+
+/// Resolve each gene-leaf's species as an explicit `(gene_leaf, species)` mapping.
+/// Uses `node_mapping` for an EXACT species when available (simulated / reconciled
+/// trees); otherwise derives it from the leaf name via [`split_species_gene_id`].
+pub(crate) fn resolve_gene_species(
+    gene_tree: &FlatTree,
+    node_mapping: Option<&[Option<usize>]>,
+    species_tree: &FlatTree,
+    species_names: &HashSet<String>,
+) -> Vec<(String, String)> {
+    gene_tree
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.left_child.is_none() && n.right_child.is_none())
+        .filter_map(|(i, n)| {
+            let species = match node_mapping.and_then(|m| m.get(i).copied().flatten()) {
+                Some(sp) => species_tree.nodes.get(sp).map(|s| s.name.clone())?,
+                None => split_species_gene_id(&n.name, species_names).0,
+            };
+            Some((n.name.clone(), species))
+        })
+        .collect()
+}
+
+/// Species leaf-name set of a species tree.
+pub(crate) fn species_leaf_name_set(species_tree: &FlatTree) -> HashSet<String> {
+    species_tree
+        .nodes
+        .iter()
+        .filter(|n| n.left_child.is_none() && n.right_child.is_none())
+        .map(|n| n.name.clone())
+        .collect()
 }
 
 /// Validate that gene tree leaves map to species tree leaves
@@ -220,7 +286,7 @@ fn inspect_gene_tree_for_alerax(
         .nodes
         .iter()
         .filter(|n| n.left_child.is_none() && n.right_child.is_none())
-        .map(|n| extract_species_from_gene_name(&n.name))
+        .map(|n| split_species_gene_id(&n.name, species_leaf_names).0)
         .collect();
 
     let leaf_count = gene_leaf_species.len();
@@ -326,6 +392,12 @@ fn create_families_file(families: &[GeneFamily]) -> String {
             "gene_tree = {}\n",
             family.gene_tree_path.display()
         ));
+        if !family.gene_species.is_empty() {
+            content.push_str(&format!(
+                "mapping = {}\n",
+                family.gene_tree_path.with_extension("link").display()
+            ));
+        }
     }
     content
 }
@@ -356,6 +428,22 @@ fn prepare_alerax_input(config: &AleRaxConfig, species_tree_newick: &str) -> Res
                 family.name, e
             )
         })?;
+
+        // Write the explicit gene->species mapping (.link) when available, so
+        // AleRax does not infer species from gene names.
+        if !family.gene_species.is_empty() {
+            let link_path = family.gene_tree_path.with_extension("link");
+            let mut link = String::new();
+            for (gene, species) in &family.gene_species {
+                link.push_str(&format!("{} {}\n", gene, species));
+            }
+            fs::write(&link_path, link).map_err(|e| {
+                format!(
+                    "Failed to write gene->species mapping for family '{}': {}",
+                    family.name, e
+                )
+            })?;
+        }
     }
 
     // Create families.txt file
@@ -1063,6 +1151,93 @@ fn rename_transfer_rows(rows: &mut [TransferRow], mapping: &HashMap<String, Stri
     }
 }
 
+/// Rewrites AleRax's relabelled species names back to the originals across all
+/// per-family results: replaces each reconciled gene tree's species tree, restores
+/// original species prefixes in gene-leaf names (matching the KNOWN AleRax species
+/// names rather than guessing on `_`), and renames the per-species statistics keys.
+///
+/// Returns the `alerax_name -> original_name` mapping so callers can also rename
+/// any aggregate summary structures they hold. A no-op returning an empty mapping
+/// when there is nothing to rename. Shared by `reconcile_forest` and the top-level
+/// Python `reconcile_with_alerax`.
+pub(crate) fn rename_family_results_to_original(
+    original_species_tree: &FlatTree,
+    family_results: &mut HashMap<String, AleRaxFamilyResult>,
+) -> Result<HashMap<String, String>, String> {
+    // Any family with a reconciled tree exposes AleRax's (relabelled) species tree.
+    let alerax_species_tree = match family_results
+        .values()
+        .find_map(|r| r.reconciled_trees.first())
+    {
+        Some(rec) => Arc::clone(&rec.species_tree),
+        None => return Ok(HashMap::new()),
+    };
+
+    let topo_mapping = map_by_topology(original_species_tree, &alerax_species_tree)
+        .map_err(|e| format!("Failed to build topology mapping for auto-rename: {}", e))?;
+
+    let mut alerax_to_original: HashMap<String, String> = HashMap::new();
+    for (alerax_idx, original_idx) in &topo_mapping {
+        let alerax_name = &alerax_species_tree.nodes[*alerax_idx].name;
+        let original_name = &original_species_tree.nodes[*original_idx].name;
+        alerax_to_original.insert(alerax_name.clone(), original_name.clone());
+    }
+    let alerax_species_names: HashSet<String> = alerax_to_original.keys().cloned().collect();
+
+    let renamed_species = {
+        let mut tree = (*alerax_species_tree).clone();
+        for node in &mut tree.nodes {
+            if let Some(orig) = alerax_to_original.get(&node.name) {
+                node.name = orig.clone();
+            }
+        }
+        Arc::new(tree)
+    };
+
+    for result in family_results.values_mut() {
+        for rec_tree in &mut result.reconciled_trees {
+            rec_tree.species_tree = Arc::clone(&renamed_species);
+            for node in &mut rec_tree.gene_tree.nodes {
+                if node.left_child.is_none() && node.right_child.is_none() {
+                    let (sp, gene_id) = split_species_gene_id(&node.name, &alerax_species_names);
+                    if let Some(original_species) = alerax_to_original.get(&sp) {
+                        node.name = if gene_id.is_empty() {
+                            original_species.clone()
+                        } else {
+                            format!("{}_{}", original_species, gene_id)
+                        };
+                    }
+                }
+            }
+        }
+
+        let old_eps = std::mem::take(&mut result.statistics.events_per_species);
+        for (species_name, counts) in old_eps {
+            let renamed = alerax_to_original
+                .get(&species_name)
+                .cloned()
+                .unwrap_or(species_name);
+            result.statistics.events_per_species.insert(renamed, counts);
+        }
+
+        let old_mt = std::mem::take(&mut result.statistics.mean_transfers);
+        for (source, dests) in old_mt {
+            let renamed_source = alerax_to_original.get(&source).cloned().unwrap_or(source);
+            let mut renamed_dests = HashMap::new();
+            for (dest, count) in dests {
+                let renamed_dest = alerax_to_original.get(&dest).cloned().unwrap_or(dest);
+                renamed_dests.insert(renamed_dest, count);
+            }
+            result
+                .statistics
+                .mean_transfers
+                .insert(renamed_source, renamed_dests);
+        }
+    }
+
+    Ok(alerax_to_original)
+}
+
 /// Reconcile a GeneForest with ALERax.
 ///
 /// This function:
@@ -1116,19 +1291,28 @@ pub fn reconcile_forest(
     let families_file_path = input_dir.join("families.txt");
 
     // Build gene families
+    let species_names = species_leaf_name_set(original_species_tree);
     let mut families = Vec::new();
     for (idx, rec_tree) in forest.iter().enumerate() {
-        let family_name = format!("family_{}", idx);
+        let family_name = forest.family_name(idx);
         let gene_newick = rec_tree
             .gene_tree
             .to_newick()
             .map_err(|e| format!("Failed to serialize gene tree {}: {}", idx, e))?;
         let gene_tree_path = input_dir.join(format!("{}.newick", family_name));
+        // Exact gene->species mapping from the reconciliation's node_mapping.
+        let gene_species = resolve_gene_species(
+            &rec_tree.gene_tree,
+            Some(&rec_tree.node_mapping),
+            &rec_tree.species_tree,
+            &species_names,
+        );
 
         families.push(GeneFamily {
             name: family_name,
             gene_tree_path,
             gene_tree_newick: gene_newick,
+            gene_species,
         });
     }
 
@@ -1226,80 +1410,10 @@ pub fn reconcile_forest(
         Vec::new()
     };
 
-    // Auto-rename: map ALERax species names back to original names
-    // Get ALERax species tree from the first parsed RecTree
-    let first_family_name = &families[0].name;
-    let first_family_result = family_results
-        .get(first_family_name)
-        .ok_or_else(|| "No results for first family".to_string())?;
-    let alerax_species_tree = &first_family_result.reconciled_trees[0].species_tree;
-
-    // Build topology mapping: alerax_idx -> original_idx
-    let topo_mapping = map_by_topology(original_species_tree, alerax_species_tree)
-        .map_err(|e| format!("Failed to build topology mapping for auto-rename: {}", e))?;
-
-    // Build name mapping: alerax_name -> original_name
-    let mut alerax_to_original: HashMap<String, String> = HashMap::new();
-    for (alerax_idx, original_idx) in &topo_mapping {
-        let alerax_name = &alerax_species_tree.nodes[*alerax_idx].name;
-        let original_name = &original_species_tree.nodes[*original_idx].name;
-        alerax_to_original.insert(alerax_name.clone(), original_name.clone());
-    }
-
-    // Build a single renamed species tree and share it
-    let renamed_species = {
-        let mut tree = (**alerax_species_tree).clone();
-        for node in &mut tree.nodes {
-            if let Some(orig) = alerax_to_original.get(&node.name) {
-                node.name = orig.clone();
-            }
-        }
-        Arc::new(tree)
-    };
-
-    // Rename in all family results
-    for result in family_results.values_mut() {
-        for rec_tree in &mut result.reconciled_trees {
-            // Replace species tree Arc
-            rec_tree.species_tree = Arc::clone(&renamed_species);
-            // Rename gene tree leaf names
-            for node in &mut rec_tree.gene_tree.nodes {
-                if node.left_child.is_none() && node.right_child.is_none() {
-                    if let Some(pos) = node.name.rfind('_') {
-                        let alerax_species = &node.name[..pos];
-                        let suffix = &node.name[pos..];
-                        if let Some(original_species) = alerax_to_original.get(alerax_species) {
-                            node.name = format!("{}{}", original_species, suffix);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Rename species keys in ReconciliationStatistics
-        let old_eps = std::mem::take(&mut result.statistics.events_per_species);
-        for (species_name, counts) in old_eps {
-            let renamed = alerax_to_original
-                .get(&species_name)
-                .cloned()
-                .unwrap_or(species_name);
-            result.statistics.events_per_species.insert(renamed, counts);
-        }
-
-        let old_mt = std::mem::take(&mut result.statistics.mean_transfers);
-        for (source, dests) in old_mt {
-            let renamed_source = alerax_to_original.get(&source).cloned().unwrap_or(source);
-            let mut renamed_dests = HashMap::new();
-            for (dest, count) in dests {
-                let renamed_dest = alerax_to_original.get(&dest).cloned().unwrap_or(dest);
-                renamed_dests.insert(renamed_dest, count);
-            }
-            result
-                .statistics
-                .mean_transfers
-                .insert(renamed_source, renamed_dests);
-        }
-    }
+    // Auto-rename: map ALERax species names back to original names across all
+    // per-family results, then apply the same mapping to the aggregate summaries.
+    let alerax_to_original =
+        rename_family_results_to_original(original_species_tree, &mut family_results)?;
 
     // Rename in summary statistics
     for rows in mean_species_event_counts.values_mut() {
@@ -1358,13 +1472,35 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_species_from_gene_name() {
-        assert_eq!(extract_species_from_gene_name("n5_20"), "n5");
+    fn test_split_species_gene_id() {
+        let set =
+            |names: &[&str]| -> HashSet<String> { names.iter().map(|s| s.to_string()).collect() };
+        // single-token species
         assert_eq!(
-            extract_species_from_gene_name("species_A_gene123"),
-            "species"
+            split_species_gene_id("n5_20", &set(&["n5"])),
+            ("n5".into(), "20".into())
         );
-        assert_eq!(extract_species_from_gene_name("single"), "single");
+        // species name CONTAINS an underscore -> longest prefix wins (the old
+        // first-'_' split would wrongly give "species")
+        assert_eq!(
+            split_species_gene_id("species_A_gene123", &set(&["species_A"])),
+            ("species_A".into(), "gene123".into())
+        );
+        // ambiguous: both "A" and "A_1" are species -> longest match
+        assert_eq!(
+            split_species_gene_id("A_1_5", &set(&["A", "A_1"])),
+            ("A_1".into(), "5".into())
+        );
+        // no species-name prefix matches -> fall back to first '_'
+        assert_eq!(
+            split_species_gene_id("foo_bar", &set(&["x"])),
+            ("foo".into(), "bar".into())
+        );
+        // no underscore at all
+        assert_eq!(
+            split_species_gene_id("single", &set(&["single"])),
+            ("single".into(), "".into())
+        );
     }
 
     #[test]
@@ -1374,11 +1510,13 @@ mod tests {
                 name: "fam1".to_string(),
                 gene_tree_path: PathBuf::from("/tmp/tree1.nwk"),
                 gene_tree_newick: "".to_string(),
+                gene_species: vec![("g1".to_string(), "sp1".to_string())],
             },
             GeneFamily {
                 name: "fam2".to_string(),
                 gene_tree_path: PathBuf::from("/tmp/tree2.nwk"),
                 gene_tree_newick: "".to_string(),
+                gene_species: vec![], // no explicit mapping
             },
         ];
 
@@ -1386,14 +1524,64 @@ mod tests {
         assert!(content.contains("[FAMILIES]"));
         assert!(content.contains("- fam1"));
         assert!(content.contains("gene_tree = /tmp/tree1.nwk"));
+        assert!(content.contains("mapping = /tmp/tree1.link"));
         assert!(content.contains("- fam2"));
         assert!(content.contains("gene_tree = /tmp/tree2.nwk"));
+        // fam2 has no gene_species -> no mapping line for it
+        assert!(!content.contains("mapping = /tmp/tree2.link"));
     }
 
     #[test]
     fn test_model_type_as_str() {
         assert_eq!(ModelType::PerFamily.as_str(), "PER-FAMILY");
         assert_eq!(ModelType::Global.as_str(), "GLOBAL");
+    }
+
+    #[test]
+    fn test_partition_handles_underscore_species_names() {
+        // Species names contain underscores; gene leaves are `species_geneid`.
+        // The old first-'_' split would yield "Homo" (unmapped) and error; the
+        // longest-prefix splitter resolves them against the species set.
+        let species_tree =
+            make_tree("((Homo_sapiens:1,Pan_trog:1)AB:1,(Gorilla_g:1,Pongo_x:1)CD:1)root:0;");
+        let gene_trees = vec![(
+            "fam".to_string(),
+            "((Homo_sapiens_1:1,Pan_trog_2:1):1,(Gorilla_g_3:1,Pongo_x_4:1):1)g:0;".to_string(),
+        )];
+        let (eligible, skipped) =
+            partition_gene_trees_for_alerax(&species_tree, &gene_trees).unwrap();
+        assert!(
+            skipped.is_empty(),
+            "underscore species must not be skipped: {:?}",
+            skipped
+        );
+        assert_eq!(eligible.len(), 1, "the family should be eligible");
+    }
+
+    #[test]
+    fn test_resolve_gene_species_exact_vs_split() {
+        // Exact via node_mapping vs name-split fallback yield the same species.
+        let species_tree = make_tree("(Homo_sapiens:1,Pan_trog:1)R:0;");
+        let gene_tree = make_tree("(Homo_sapiens_7:1,Pan_trog_9:1)g:0;");
+        let names = species_leaf_name_set(&species_tree);
+        let homo = species_tree.find_node_index("Homo_sapiens").unwrap();
+        let pan = species_tree.find_node_index("Pan_trog").unwrap();
+        // node_mapping keyed by gene-leaf index
+        let h = gene_tree.find_node_index("Homo_sapiens_7").unwrap();
+        let p = gene_tree.find_node_index("Pan_trog_9").unwrap();
+        let mut node_mapping = vec![None; gene_tree.nodes.len()];
+        node_mapping[h] = Some(homo);
+        node_mapping[p] = Some(pan);
+
+        let exact = resolve_gene_species(&gene_tree, Some(&node_mapping), &species_tree, &names);
+        let by_name = resolve_gene_species(&gene_tree, None, &species_tree, &names);
+        let sorted = |mut v: Vec<(String, String)>| {
+            v.sort();
+            v
+        };
+        let by_name = sorted(by_name);
+        assert_eq!(sorted(exact), by_name);
+        assert!(by_name.contains(&("Homo_sapiens_7".to_string(), "Homo_sapiens".to_string())));
     }
 
     #[test]

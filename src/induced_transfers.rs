@@ -301,9 +301,12 @@ pub fn induced_transfers_induced_tr(
     sampled_leaf_names: &[String],
     remove_undetectable: bool,
 ) -> Result<Vec<InducedTransfer>, RustreeError> {
+    // Reconciliations carry DTL events whether they were simulated or parsed
+    // from RecPhyloXML (the parsing constructors reconstruct them). None only
+    // occurs for event-less trees, e.g. after sampling/pruning.
     let events = rec_tree.dtl_events.as_ref().ok_or_else(|| {
         RustreeError::Validation(
-            "induced_tr mode requires DTL events from a simulated gene history".to_string(),
+            "induced transfers require a reconciliation that carries DTL events".to_string(),
         )
     })?;
     let projection = SampleProjection::new(&rec_tree.species_tree, sampled_leaf_names)?;
@@ -735,7 +738,8 @@ pub fn induced_transfers_with_algorithm_from_rec_tree(
         InducedTransferAlgorithm::Projection | InducedTransferAlgorithm::DamienStyle => {
             let events = rec_tree.dtl_events.as_ref().ok_or_else(|| {
                 RustreeError::Validation(
-                    "DTL events not available for induced transfer computation".to_string(),
+                    "induced transfers require a reconciliation that carries DTL events"
+                        .to_string(),
                 )
             })?;
             induced_transfers_with_algorithm(
@@ -1493,6 +1497,112 @@ mod tests {
         assert_eq!(projection[idx("D")], Some(idx("AB")));
     }
 
+    /// Swap the left/right child slots of every node, producing a topologically
+    /// identical tree with child slots relabelled. Node indices and names are
+    /// unchanged, so the projection (an index->index map) is identical across the
+    /// swap iff `project_node` is independent of child order.
+    fn swap_all_children(tree: &mut FlatTree) {
+        for node in tree.nodes.iter_mut() {
+            std::mem::swap(&mut node.left_child, &mut node.right_child);
+        }
+    }
+
+    fn projection_for_sample(tree: &FlatTree, sampled_names: &[String]) -> Vec<Option<usize>> {
+        let keep_indices = find_leaf_indices_by_names(tree, sampled_names);
+        let mut marks = vec![NodeMark::Discard; tree.nodes.len()];
+        mark_nodes_postorder(tree, tree.root, &keep_indices, &mut marks);
+        compute_projection(tree, &marks)
+    }
+
+    /// The projection map `pi` is single-valued and order-invariant. rustree trees
+    /// are strictly binary (the Newick parser rejects non-binary input), so a
+    /// `HasDescendant` node has exactly one non-`Discard` child and a `Discard` node
+    /// a unique non-`Discard` sibling-or-ancestor: there is no tie to break. This
+    /// property test proves, on simulated ghost-containing trees, that the projection
+    /// is (a) invariant to child-slot order (full swap and random per-node swaps),
+    /// (b) the identity on `Keep` nodes, and (c) total whenever the sample is
+    /// non-empty.
+    #[test]
+    fn test_projection_is_order_invariant_and_well_defined() {
+        use rand::Rng;
+        let mut rng = StdRng::seed_from_u64(2027);
+        let configs = [
+            (5usize, 10.0, 0.0),
+            (7usize, 10.0, 0.1),
+            (9usize, 10.0, 0.2),
+            (12usize, 10.0, 0.3),
+        ];
+        let mut checked = 0usize;
+        for (n_species, birth, death) in configs.iter().copied() {
+            for _rep in 0..8 {
+                let (mut tree, _) =
+                    simulate_bd_tree_bwd(n_species, birth, death, &mut rng).unwrap();
+                tree.nodes[tree.root].length = 0.0;
+                tree.assign_depths();
+
+                let extant = find_extant_leaf_indices(&tree);
+                let mut sampled_names: Vec<String> = extant
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| i % 2 == 0)
+                    .map(|(_, &idx)| tree.nodes[idx].name.clone())
+                    .collect();
+                if sampled_names.len() < 2 {
+                    sampled_names = extant
+                        .iter()
+                        .take(2)
+                        .map(|&i| tree.nodes[i].name.clone())
+                        .collect();
+                }
+                if sampled_names.len() < 2 {
+                    continue;
+                }
+
+                let base = projection_for_sample(&tree, &sampled_names);
+
+                // (b) identity on Keep nodes; (c) totality under a non-empty sample.
+                let keep_indices = find_leaf_indices_by_names(&tree, &sampled_names);
+                let mut marks = vec![NodeMark::Discard; tree.nodes.len()];
+                mark_nodes_postorder(&tree, tree.root, &keep_indices, &mut marks);
+                for (i, m) in marks.iter().enumerate() {
+                    if *m == NodeMark::Keep {
+                        assert_eq!(base[i], Some(i), "Keep node {i} must project to itself");
+                    }
+                    assert!(
+                        base[i].is_some(),
+                        "non-empty sample => every node must project (totality); node {i} did not"
+                    );
+                }
+
+                // (a) order-invariance under a full child swap.
+                let mut swapped = tree.clone();
+                swap_all_children(&mut swapped);
+                assert_eq!(
+                    base,
+                    projection_for_sample(&swapped, &sampled_names),
+                    "projection changed under a full child-slot swap"
+                );
+
+                // (a') order-invariance under random per-node swaps.
+                for _ in 0..4 {
+                    let mut perm = tree.clone();
+                    for node in perm.nodes.iter_mut() {
+                        if rng.gen::<bool>() {
+                            std::mem::swap(&mut node.left_child, &mut node.right_child);
+                        }
+                    }
+                    assert_eq!(
+                        base,
+                        projection_for_sample(&perm, &sampled_names),
+                        "projection changed under a random child-slot swap"
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 20, "expected many checked trees, got {checked}");
+    }
+
     #[test]
     fn test_induced_donor_grafting_diagram_commutes_on_simulated_dtl_histories() {
         let mut rng = StdRng::seed_from_u64(17);
@@ -2153,10 +2263,232 @@ mod tests {
             true,
         )
         .unwrap();
+        let reduced_pairs: Vec<(String, String)> = reduced
+            .iter()
+            .map(|t| {
+                (
+                    complete.nodes[t.from_species_complete].name.clone(),
+                    complete.nodes[t.to_species_complete].name.clone(),
+                )
+            })
+            .collect();
         assert_eq!(
-            reduced.len(),
-            0,
-            "With remove_undetectable=true this compact fixture should yield no detectable transfers"
+            reduced_pairs,
+            vec![("AB".to_string(), "C".to_string())],
+            "remove_undetectable should drop the sister-pair transfer A->B and keep the ghost-induced AB->C"
+        );
+    }
+
+    /// A reconciliation parsed from RecPhyloXML must carry reconstructed
+    /// `dtl_events`, and its Transfer events must match the simulator's by
+    /// species name (round-trip: simulate -> to_xml -> from_xml).
+    #[test]
+    fn test_parsed_reconciliation_recovers_transfers() {
+        let mut rng = StdRng::seed_from_u64(23);
+        let (mut complete_tree, _) = simulate_bd_tree_bwd(8, 10.0, 0.1, &mut rng).unwrap();
+        complete_tree.nodes[complete_tree.root].length = 0.0;
+        complete_tree.assign_depths();
+
+        let (rec_trees, event_lists) = simulate_dtl_batch(
+            &complete_tree,
+            complete_tree.root,
+            0.3,
+            1.0,
+            0.2,
+            None,
+            None,
+            30,
+            true,
+            &mut rng,
+        )
+        .unwrap();
+
+        let names = |sp: &FlatTree, e: &DTLEvent| -> Option<(String, String)> {
+            match e {
+                DTLEvent::Transfer {
+                    from_species,
+                    to_species,
+                    ..
+                } => Some((
+                    sp.nodes[*from_species].name.clone(),
+                    sp.nodes[*to_species].name.clone(),
+                )),
+                _ => None,
+            }
+        };
+
+        let mut total = 0usize;
+        for (mut rec_tree, events) in rec_trees.into_iter().zip(event_lists) {
+            rec_tree.dtl_events = Some(events.clone());
+            let mut original: Vec<(String, String)> = events
+                .iter()
+                .filter_map(|e| names(&rec_tree.species_tree, e))
+                .collect();
+
+            let rec2 = RecTree::from_xml(&rec_tree.to_xml()).unwrap();
+            let parsed = rec2
+                .dtl_events
+                .as_ref()
+                .expect("a parsed reconciliation should carry reconstructed dtl_events");
+            let mut recon: Vec<(String, String)> = parsed
+                .iter()
+                .filter_map(|e| names(&rec2.species_tree, e))
+                .collect();
+
+            original.sort();
+            recon.sort();
+            assert_eq!(
+                recon, original,
+                "parsed transfers must match the simulator's transfers by species names"
+            );
+            total += original.len();
+        }
+        assert!(
+            total >= 10,
+            "expected several simulated transfers, got {}",
+            total
+        );
+    }
+
+    /// The reconstructed `dtl_events` of a parsed reconciliation must have
+    /// exactly one event per gene node, of the type recorded in `event_mapping`
+    /// — i.e. the reconstruction is complete and consistent (a parsed tree
+    /// carries a full event history, not only transfers).
+    #[test]
+    fn test_reconstructed_dtl_events_are_complete_and_consistent() {
+        let mut rng = StdRng::seed_from_u64(31);
+        let (mut complete_tree, _) = simulate_bd_tree_bwd(7, 10.0, 0.15, &mut rng).unwrap();
+        complete_tree.nodes[complete_tree.root].length = 0.0;
+        complete_tree.assign_depths();
+        let (rec_trees, _) = simulate_dtl_batch(
+            &complete_tree,
+            complete_tree.root,
+            0.4,
+            0.6,
+            0.3,
+            None,
+            None,
+            25,
+            true,
+            &mut rng,
+        )
+        .unwrap();
+
+        let mut seen_types = HashSet::new();
+        for rec_tree in rec_trees {
+            let rec2 = RecTree::from_xml(&rec_tree.to_xml()).unwrap();
+            let parsed = rec2.dtl_events.as_ref().unwrap();
+            assert_eq!(
+                parsed.len(),
+                rec2.gene_tree.nodes.len(),
+                "reconstruction must emit exactly one event per gene node"
+            );
+            for e in parsed {
+                let (gene_id, expected) = match e {
+                    DTLEvent::Speciation { gene_id, .. } => (*gene_id, Event::Speciation),
+                    DTLEvent::Duplication { gene_id, .. } => (*gene_id, Event::Duplication),
+                    DTLEvent::Transfer { gene_id, .. } => (*gene_id, Event::Transfer),
+                    DTLEvent::Loss { gene_id, .. } => (*gene_id, Event::Loss),
+                    DTLEvent::Leaf { gene_id, .. } => (*gene_id, Event::Leaf),
+                };
+                assert_eq!(
+                    rec2.event_mapping[gene_id], expected,
+                    "reconstructed event type must match event_mapping at node {gene_id}"
+                );
+                seen_types.insert(expected);
+            }
+        }
+        assert!(
+            seen_types.len() >= 3,
+            "expected the corpus to exercise several event types, saw {seen_types:?}"
+        );
+    }
+
+    /// A "self" transfer (both children mapped to the donor species) is malformed
+    /// and must be rejected by dtl_events reconstruction.
+    #[test]
+    fn test_reconstruct_dtl_events_rejects_self_transfer() {
+        let species_tree = make_tree("(A:1,B:1)R:0;");
+        let a_idx = species_tree.find_node_index("A").unwrap();
+        let gene_tree = make_tree("(g1:1,g2:1)g0:0;");
+        let n = gene_tree.nodes.len();
+        let root = gene_tree.root;
+        // every gene node maps to species A -> the transfer's recipient is also A
+        let node_mapping: Vec<Option<usize>> = vec![Some(a_idx); n];
+        let mut event_mapping = vec![Event::Leaf; n];
+        event_mapping[root] = Event::Transfer;
+        let rec = RecTree::new_owned(species_tree, gene_tree, node_mapping, event_mapping);
+        let err = rec
+            .reconstruct_dtl_events()
+            .expect_err("a same-species transfer must be rejected");
+        assert!(
+            format!("{err}").contains("malformed"),
+            "expected a 'malformed transfer' error, got: {err}"
+        );
+    }
+
+    /// `induced_tr` on a parsed reconciliation (via reconstruction) must produce
+    /// the same induced transfers as on the original simulated history. Compared
+    /// with `remove_undetectable=false` so the (unavailable) replacing-transfer
+    /// counterfactual does not enter; defined induced transfers compared by
+    /// complete-species name.
+    #[test]
+    fn test_induced_tr_on_parsed_matches_original() {
+        let mut rng = StdRng::seed_from_u64(5);
+        let (mut complete_tree, _) = simulate_bd_tree_bwd(8, 10.0, 0.1, &mut rng).unwrap();
+        complete_tree.nodes[complete_tree.root].length = 0.0;
+        complete_tree.assign_depths();
+        let sampled_names: Vec<String> = find_extant_leaf_indices(&complete_tree)
+            .iter()
+            .take(5)
+            .map(|&i| complete_tree.nodes[i].name.clone())
+            .collect();
+
+        let (rec_trees, event_lists) = simulate_dtl_batch(
+            &complete_tree,
+            complete_tree.root,
+            0.3,
+            1.0,
+            0.2,
+            None,
+            None,
+            20,
+            true,
+            &mut rng,
+        )
+        .unwrap();
+
+        let defined = |its: &[InducedTransfer], sp: &FlatTree| -> Vec<(String, String)> {
+            let mut v: Vec<(String, String)> = its
+                .iter()
+                .filter(|t| t.from_species_sampled.is_some() && t.to_species_sampled.is_some())
+                .map(|t| {
+                    (
+                        sp.nodes[t.from_species_complete].name.clone(),
+                        sp.nodes[t.to_species_complete].name.clone(),
+                    )
+                })
+                .collect();
+            v.sort();
+            v
+        };
+
+        let mut compared = 0usize;
+        for (mut rec_tree, events) in rec_trees.into_iter().zip(event_lists) {
+            rec_tree.dtl_events = Some(events);
+            let reference = induced_transfers_induced_tr(&rec_tree, &sampled_names, false).unwrap();
+            let rec2 = RecTree::from_xml(&rec_tree.to_xml()).unwrap();
+            let test = induced_transfers_induced_tr(&rec2, &sampled_names, false).unwrap();
+            assert_eq!(
+                defined(&test, &rec2.species_tree),
+                defined(&reference, &rec_tree.species_tree),
+                "induced_tr on reconstructed events must match induced_tr on the original"
+            );
+            compared += defined(&reference, &rec_tree.species_tree).len();
+        }
+        assert!(
+            compared > 0,
+            "expected some defined induced transfers across histories"
         );
     }
 }

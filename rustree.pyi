@@ -7,7 +7,7 @@ and ML/training tensor construction -- all implemented in Rust via PyO3.
 
 from __future__ import annotations
 
-from typing import Dict, Iterator, List, Optional, Tuple, Union
+from typing import Dict, FrozenSet, Iterator, List, Optional, Tuple, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -407,6 +407,16 @@ class PySpeciesTree:
 
     def leaf_names(self) -> List[str]:
         """Get leaf names."""
+        ...
+
+    def clades(self) -> Dict[str, FrozenSet[str]]:
+        """Per-node clades as ``{node_name: frozenset(descendant leaf names)}``.
+
+        A clade is a naming-invariant branch identifier: branches of two
+        differently-labelled trees over the same leaf set correspond iff their
+        clades are equal. Useful for matching species branches across a tree and
+        its pruned/relabelled counterpart without relying on internal node names.
+        """
         ...
 
     def unrooted_topology_hash(self, unlabeled: bool = False) -> int:
@@ -1269,6 +1279,17 @@ class PyGeneTree:
         """Return a DataFrame of transfer events."""
         ...
 
+    def transfers_by_clade(self) -> pd.DataFrame:
+        """Transfers with donor/recipient as naming-invariant species CLADES.
+
+        Columns: ``donor_species``, ``recipient_species`` (names), and
+        ``donor_clade``, ``recipient_clade`` (frozensets of descendant species
+        leaf names). The recipient is the child species that differs from the
+        donor. Clade keys let transfers be matched across differently-labelled
+        species trees without re-deriving descendant-leaf sets in Python.
+        """
+        ...
+
     def duplications(self) -> pd.DataFrame:
         """Return a DataFrame of duplication events."""
         ...
@@ -1340,10 +1361,15 @@ class PyGeneTree:
         Returns:
             A pandas DataFrame with columns: ``time``, ``gene_id``,
             ``from_species_complete``, ``to_species_complete``,
-            ``from_species_sampled``, ``to_species_sampled``.
+            ``from_species_sampled``, ``to_species_sampled`` (species-tree /
+            sampled-tree node indices) and the corresponding names
+            ``from_species_complete_name``, ``to_species_complete_name``,
+            ``from_species_sampled_name``, ``to_species_sampled_name``.
 
-        Raises:
-            ValueError: If DTL events are not available.
+        Works on both simulated reconciliations (with ``dtl_events``) and parsed
+        reconciliations (e.g. from RecPhyloXML / AleRax): for the latter the
+        Transfer events are reconstructed from the per-node event and species
+        mappings, so no simulated DTL event history is required.
         """
         ...
 

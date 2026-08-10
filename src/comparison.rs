@@ -264,24 +264,7 @@ fn species_name_for(rec_tree: &RecTree, gene_node_idx: usize) -> Option<String> 
 /// Precompute species clade (set of descendant leaf names) for each species node.
 /// Used for comparing species mappings across different species tree instances.
 fn build_species_clades(species_tree: &FlatTree) -> Vec<BTreeSet<String>> {
-    let mut clades = vec![BTreeSet::new(); species_tree.nodes.len()];
-    let postorder = species_tree.postorder_indices();
-    for &idx in &postorder {
-        let node = &species_tree.nodes[idx];
-        if node.left_child.is_none() && node.right_child.is_none() {
-            clades[idx].insert(node.name.clone());
-        } else {
-            if let Some(left) = node.left_child {
-                let left_clade = clades[left].clone();
-                clades[idx].extend(left_clade);
-            }
-            if let Some(right) = node.right_child {
-                let right_clade = clades[right].clone();
-                clades[idx].extend(right_clade);
-            }
-        }
-    }
-    clades
+    species_tree.node_clades()
 }
 
 /// Get species clade for a gene node, or None if mapping is absent.
@@ -1018,5 +1001,34 @@ mod tests {
         assert_eq!(clade_map[&b1], 4); // leaf B_1
         assert_eq!(clade_map[&a1a2], 1); // dup node
         assert_eq!(clade_map[&all], 0); // root
+    }
+
+    #[test]
+    fn test_node_clades_and_naming_invariance() {
+        use crate::newick::parse_newick;
+        let tree = |nwk: &str| parse_newick(nwk).unwrap().pop().unwrap().to_flat_tree();
+        let set = |xs: &[&str]| {
+            xs.iter()
+                .map(|s| s.to_string())
+                .collect::<BTreeSet<String>>()
+        };
+
+        let t = tree("(((A:1,B:1)AB:1,C:1)ABC:1,D:1)R:0;");
+        let clades = t.node_clades();
+        let by_name: HashMap<&str, &BTreeSet<String>> = t
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.name.as_str(), &clades[i]))
+            .collect();
+        assert_eq!(*by_name["A"], set(&["A"])); // leaf -> singleton
+        assert_eq!(*by_name["AB"], set(&["A", "B"])); // internal -> union of children
+        assert_eq!(*by_name["ABC"], set(&["A", "B", "C"]));
+        assert_eq!(*by_name["R"], set(&["A", "B", "C", "D"])); // root -> all leaves
+
+        // Renaming the internal nodes leaves the SET of clades unchanged.
+        let t2 = tree("(((A:1,B:1)X:1,C:1)Y:1,D:1)Z:0;");
+        let clade_set = |tr: &FlatTree| tr.node_clades().into_iter().collect::<BTreeSet<_>>();
+        assert_eq!(clade_set(&t), clade_set(&t2));
     }
 }

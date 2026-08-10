@@ -410,20 +410,23 @@ fn test_sample_species_leaves_no_matching_genes() {
     let node_mapping = vec![Some(ab_idx), Some(a_idx), Some(b_idx)];
     let event_mapping = vec![Event::Speciation, Event::Leaf, Event::Leaf];
 
-    // Try to sample species C (which has no genes)
-    let result = sample_via_forest(
+    // Sample species C, which no gene of this family maps to. A family with no
+    // surviving genes is dropped from the forest rather than being an error, so
+    // sampling succeeds and returns an empty forest.
+    let forest = sample_via_forest(
         species_tree,
         gene_tree,
         node_mapping,
         event_mapping,
         &["C".to_string()],
-    );
+    )
+    .expect("sampling a species with no matching genes should drop the family, not fail");
 
-    assert!(
-        result.is_err(),
-        "Should fail when no genes map to sampled species"
+    assert_eq!(
+        forest.len(),
+        0,
+        "the only family has no gene in species C, so the forest should be empty"
     );
-    assert!(result.unwrap_err().contains("No gene tree leaves"));
 }
 
 #[test]

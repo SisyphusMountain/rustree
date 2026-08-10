@@ -109,6 +109,23 @@ impl PySpeciesTree {
             .collect()
     }
 
+    /// Per-node clades as ``{node_name: frozenset(descendant_leaf_names)}``.
+    ///
+    /// A clade is a naming-invariant branch identifier: branches of two
+    /// differently-labelled trees over the same leaf set correspond iff their
+    /// clades are equal. Useful for matching species branches across trees
+    /// (e.g. a tree and its pruned/relabelled counterpart) without relying on
+    /// internal node names.
+    fn clades(&self, py: Python) -> PyResult<PyObject> {
+        let clades = self.tree.node_clades();
+        let dict = pyo3::types::PyDict::new(py);
+        for (i, node) in self.tree.nodes.iter().enumerate() {
+            let fs = pyo3::types::PyFrozenSet::new(py, clades[i].iter())?;
+            dict.set_item(&node.name, fs)?;
+        }
+        Ok(dict.into())
+    }
+
     /// Get a node by its index.
     fn get_node(&self, index: usize) -> PyResult<PySpeciesNode> {
         if index >= self.tree.nodes.len() {

@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 // Submodules
 pub mod alerax;
+pub mod compact_forest;
 pub mod forest;
 pub mod gene_tree;
 pub mod reconciliation;
@@ -28,6 +29,7 @@ pub mod types;
 
 // Re-export submodule types for the pymodule registration and cross-module use
 pub use alerax::PyAleRaxResult;
+pub use compact_forest::CompactGeneForest;
 pub use forest::{PyAleRaxForestResult, PyGeneForest, PySkippedAleRaxFamily};
 pub use gene_tree::{PyGeneTree, PyInducedTransfer};
 pub use reconciliation::{PyMultiSampleComparison, PyReconciliationComparison};
@@ -195,6 +197,10 @@ fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(training::compute_gcn_norm, m)?)?;
     m.add_function(wrap_pyfunction!(training::build_inference_batch, m)?)?;
     m.add_function(wrap_pyfunction!(training::from_reconciliation, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        training::from_reconciliation_with_tree,
+        m
+    )?)?;
 
     // Reconciliation comparison
     m.add_function(wrap_pyfunction!(
@@ -216,6 +222,7 @@ fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyReconciliationStatistics>()?;
     m.add_class::<PyAleRaxResult>()?;
     m.add_class::<PyGeneForest>()?;
+    m.add_class::<CompactGeneForest>()?;
     m.add_class::<PyAleRaxForestResult>()?;
     m.add_class::<PySkippedAleRaxFamily>()?;
     m.add_class::<PyReconciliationComparison>()?;

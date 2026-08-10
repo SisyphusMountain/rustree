@@ -279,12 +279,10 @@ impl RecTree {
         let (species_tree, gene_tree, node_mapping, event_mapping) =
             parse_recphyloxml(xml_content)?;
 
-        Ok(RecTree::new_owned(
-            species_tree,
-            gene_tree,
-            node_mapping,
-            event_mapping,
-        ))
+        Ok(
+            RecTree::new_owned(species_tree, gene_tree, node_mapping, event_mapping)
+                .with_best_effort_dtl_events(),
+        )
     }
 
     /// Parse a RecPhyloXML file and create a RecTree.
@@ -294,12 +292,10 @@ impl RecTree {
         let (species_tree, gene_tree, node_mapping, event_mapping) =
             parse_recphyloxml_file(filepath)?;
 
-        Ok(RecTree::new_owned(
-            species_tree,
-            gene_tree,
-            node_mapping,
-            event_mapping,
-        ))
+        Ok(
+            RecTree::new_owned(species_tree, gene_tree, node_mapping, event_mapping)
+                .with_best_effort_dtl_events(),
+        )
     }
 
     /// Parse gene-tree-only RecPhyloXML with a separate species tree.
@@ -315,12 +311,10 @@ impl RecTree {
         let (gene_tree, node_mapping, event_mapping) =
             parse_gene_tree_only(xml_content, &species_tree)?;
 
-        Ok(RecTree::new_owned(
-            species_tree,
-            gene_tree,
-            node_mapping,
-            event_mapping,
-        ))
+        Ok(
+            RecTree::new_owned(species_tree, gene_tree, node_mapping, event_mapping)
+                .with_best_effort_dtl_events(),
+        )
     }
 
     /// Parse gene-tree-only RecPhyloXML file with a separate species tree.
@@ -333,12 +327,10 @@ impl RecTree {
         let (gene_tree, node_mapping, event_mapping) =
             parse_gene_tree_only_file(xml_filepath, &species_tree)?;
 
-        Ok(RecTree::new_owned(
-            species_tree,
-            gene_tree,
-            node_mapping,
-            event_mapping,
-        ))
+        Ok(
+            RecTree::new_owned(species_tree, gene_tree, node_mapping, event_mapping)
+                .with_best_effort_dtl_events(),
+        )
     }
 
     /// Parse reconciled tree from separate files: Newick species tree + gene tree XML.

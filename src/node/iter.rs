@@ -187,4 +187,29 @@ impl FlatTree {
     pub fn postorder_indices(&self) -> Vec<usize> {
         self.iter_indices(TraversalOrder::PostOrder).collect()
     }
+
+    /// Per-node clade: the set of descendant leaf NAMES of each node, indexed by
+    /// node index. A leaf's clade is its own name; an internal node's clade is the
+    /// union of its children's. This is a naming-invariant branch identifier:
+    /// branches of two differently-labelled trees over the same leaf set match
+    /// iff their clades are equal. Computed in postorder.
+    pub fn node_clades(&self) -> Vec<std::collections::BTreeSet<String>> {
+        let mut clades = vec![std::collections::BTreeSet::new(); self.nodes.len()];
+        for idx in self.postorder_indices() {
+            let node = &self.nodes[idx];
+            if node.left_child.is_none() && node.right_child.is_none() {
+                clades[idx].insert(node.name.clone());
+            } else {
+                if let Some(left) = node.left_child {
+                    let left_clade = clades[left].clone();
+                    clades[idx].extend(left_clade);
+                }
+                if let Some(right) = node.right_child {
+                    let right_clade = clades[right].clone();
+                    clades[idx].extend(right_clade);
+                }
+            }
+        }
+        clades
+    }
 }

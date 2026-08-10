@@ -188,6 +188,147 @@ impl RecTree {
         )
     }
 
+    /// Reconstructs the per-node DTL event list from this reconciliation's
+    /// `event_mapping`, `node_mapping`, and gene-tree topology, so a
+    /// reconciliation parsed from RecPhyloXML (AleRax, ALE, GeneRax, ...) carries
+    /// the same `dtl_events` a simulated one does and is usable by every
+    /// downstream function.
+    ///
+    /// A `Transfer` node must have exactly one child mapped to a *different*
+    /// species than the donor — one copy stays on the donor branch, the other
+    /// moves — so a same-species ("self") transfer is malformed and is rejected.
+    /// `vertical_recipient_parent` is left `None` (replacing-transfer bookkeeping
+    /// is not represented in RecPhyloXML); event times come from gene-node depths
+    /// when present (0.0 otherwise, e.g. undated AleRax output).
+    pub fn reconstruct_dtl_events(&self) -> Result<Vec<DTLEvent>, RustreeError> {
+        let gt = &self.gene_tree;
+        let binary = |i: usize, kind: &str| -> Result<(usize, usize), RustreeError> {
+            match (gt.nodes[i].left_child, gt.nodes[i].right_child) {
+                (Some(l), Some(r)) => Ok((l, r)),
+                _ => Err(RustreeError::Tree(format!(
+                    "gene node {i} has a {kind} event but is not binary"
+                ))),
+            }
+        };
+
+        let mut events = Vec::with_capacity(gt.nodes.len());
+        for idx in 0..gt.nodes.len() {
+            let event = self.event_mapping.get(idx).ok_or_else(|| {
+                RustreeError::Tree(format!("gene node {idx} has no event mapping"))
+            })?;
+            let species_id = self
+                .node_mapping
+                .get(idx)
+                .copied()
+                .flatten()
+                .ok_or_else(|| {
+                    RustreeError::Tree(format!("gene node {idx} has no species mapping"))
+                })?;
+            let time = gt.nodes[idx].depth.unwrap_or(0.0);
+
+            let dtl_event = match event {
+                Event::Leaf => DTLEvent::Leaf {
+                    time,
+                    gene_id: idx,
+                    species_id,
+                },
+                Event::Loss => DTLEvent::Loss {
+                    time,
+                    gene_id: idx,
+                    species_id,
+                },
+                Event::Speciation => {
+                    let (left_child, right_child) = binary(idx, "speciation")?;
+                    DTLEvent::Speciation {
+                        time,
+                        gene_id: idx,
+                        species_id,
+                        left_child,
+                        right_child,
+                    }
+                }
+                Event::Duplication => {
+                    let (child1, child2) = binary(idx, "duplication")?;
+                    DTLEvent::Duplication {
+                        time,
+                        gene_id: idx,
+                        species_id,
+                        child1,
+                        child2,
+                    }
+                }
+                Event::Transfer => {
+                    let (left, right) = binary(idx, "transfer")?;
+                    let left_sp = self.node_mapping.get(left).copied().flatten();
+                    let right_sp = self.node_mapping.get(right).copied().flatten();
+                    // The donor copy stays on the donor branch; the recipient is
+                    // the unique child mapped to a different species.
+                    let (donor_child, recipient_child, to_species) = match (left_sp, right_sp) {
+                        (Some(ls), Some(rs)) if ls == species_id && rs != species_id => {
+                            (left, right, rs)
+                        }
+                        (Some(ls), Some(rs)) if rs == species_id && ls != species_id => {
+                            (right, left, ls)
+                        }
+                        _ => {
+                            return Err(RustreeError::Tree(format!(
+                                "transfer at gene node {idx} is malformed: one copy must move to a \
+                                 different species while the other stays on the donor (donor species \
+                                 {species_id}, child species {left_sp:?}/{right_sp:?})"
+                            )))
+                        }
+                    };
+                    DTLEvent::Transfer {
+                        time,
+                        gene_id: idx,
+                        species_id,
+                        from_species: species_id,
+                        to_species,
+                        donor_child,
+                        recipient_child,
+                        vertical_recipient_parent: None,
+                    }
+                }
+            };
+            events.push(dtl_event);
+        }
+        Ok(events)
+    }
+
+    /// Consumes the RecTree, populating `dtl_events` via
+    /// [`reconstruct_dtl_events`](Self::reconstruct_dtl_events).
+    ///
+    /// Fails if the reconciliation does not carry enough information to rebuild
+    /// the event history. Call this when downstream code *requires* the events.
+    pub fn with_reconstructed_dtl_events(mut self) -> Result<Self, RustreeError> {
+        let events = self.reconstruct_dtl_events()?;
+        self.dtl_events = Some(events);
+        Ok(self)
+    }
+
+    /// Consumes the RecTree, populating `dtl_events` when they can be rebuilt and
+    /// leaving them as `None` when they cannot.
+    ///
+    /// Used by the RecPhyloXML parsing constructors. Reading a reconciliation must
+    /// not fail just because its event history cannot be rebuilt: RecPhyloXML marks
+    /// the arrival of a transfer with a `transferBack` tag that this parser does not
+    /// retain, so for some files there is no way to tell which child of a transfer is
+    /// the donor copy and which is the recipient. Such files still parse; they simply
+    /// carry no `dtl_events`, and a warning is logged.
+    pub fn with_best_effort_dtl_events(mut self) -> Self {
+        match self.reconstruct_dtl_events() {
+            Ok(events) => self.dtl_events = Some(events),
+            Err(e) => {
+                log::warn!(
+                    "Parsed reconciliation but could not rebuild its DTL event history, \
+                     so `dtl_events` is unset: {e}"
+                );
+                self.dtl_events = None;
+            }
+        }
+        self
+    }
+
     /// Gets the species tree node index for a given gene tree node.
     /// Returns `None` inside `Ok` if the mapping is unknown (e.g., after pruning).
     ///

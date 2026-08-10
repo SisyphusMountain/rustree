@@ -21,6 +21,14 @@ use std::sync::Arc;
 pub struct GeneForest {
     pub species_tree: Arc<FlatTree>,
     pub gene_trees: Vec<RecTree>,
+    /// Per-gene-tree family name (`len == gene_trees.len()`). Preserved across
+    /// sampling/pruning so a family keeps its identity; defaults to `family_{i}`.
+    pub family_names: Vec<String>,
+}
+
+/// Default positional family names `family_0 .. family_{n-1}`.
+fn default_family_names(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("family_{i}")).collect()
 }
 
 impl GeneForest {
@@ -29,6 +37,7 @@ impl GeneForest {
         GeneForest {
             species_tree: Arc::new(species_tree),
             gene_trees: Vec::new(),
+            family_names: Vec::new(),
         }
     }
 
@@ -41,34 +50,80 @@ impl GeneForest {
         gene_trees: Vec<(FlatTree, Vec<Option<usize>>, Vec<Event>)>,
     ) -> Self {
         let species_arc = Arc::new(species_tree);
-        let rec_trees = gene_trees
+        let rec_trees: Vec<RecTree> = gene_trees
             .into_iter()
             .map(|(gt, nm, em)| RecTree::new(Arc::clone(&species_arc), gt, nm, em))
             .collect();
+        let family_names = default_family_names(rec_trees.len());
         GeneForest {
             species_tree: species_arc,
             gene_trees: rec_trees,
+            family_names,
         }
     }
 
     /// Create a forest from a shared species tree Arc and existing RecTrees.
     ///
     /// The RecTrees' species_tree fields are replaced with the shared Arc.
-    pub fn from_rec_trees(species_tree: Arc<FlatTree>, mut gene_trees: Vec<RecTree>) -> Self {
+    /// Families are auto-named `family_{i}`; use [`from_rec_trees_named`](Self::from_rec_trees_named)
+    /// to supply names.
+    pub fn from_rec_trees(species_tree: Arc<FlatTree>, gene_trees: Vec<RecTree>) -> Self {
+        let names = default_family_names(gene_trees.len());
+        Self::from_rec_trees_named(species_tree, gene_trees, names)
+    }
+
+    /// Create a forest from a shared species tree Arc, existing RecTrees, and
+    /// explicit family names (one per gene tree).
+    pub fn from_rec_trees_named(
+        species_tree: Arc<FlatTree>,
+        mut gene_trees: Vec<RecTree>,
+        family_names: Vec<String>,
+    ) -> Self {
+        assert_eq!(
+            gene_trees.len(),
+            family_names.len(),
+            "family_names length must match the number of gene trees"
+        );
         for rt in &mut gene_trees {
             rt.species_tree = Arc::clone(&species_tree);
         }
         GeneForest {
             species_tree,
             gene_trees,
+            family_names,
         }
     }
 
-    /// Add a gene tree to the forest.
+    /// Family names, one per gene tree.
+    pub fn family_names(&self) -> &[String] {
+        &self.family_names
+    }
+
+    /// Family name for a gene-tree index (falls back to `family_{idx}`).
+    pub fn family_name(&self, idx: usize) -> String {
+        self.family_names
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| format!("family_{idx}"))
+    }
+
+    /// Add a gene tree to the forest with an auto-generated `family_{i}` name.
     ///
     /// The gene tree is wrapped in a `RecTree` sharing this forest's species tree.
     pub fn push(
         &mut self,
+        gene_tree: FlatTree,
+        node_mapping: Vec<Option<usize>>,
+        event_mapping: Vec<Event>,
+    ) {
+        let name = format!("family_{}", self.gene_trees.len());
+        self.push_named(name, gene_tree, node_mapping, event_mapping);
+    }
+
+    /// Add a named gene tree to the forest.
+    pub fn push_named(
+        &mut self,
+        family_name: String,
         gene_tree: FlatTree,
         node_mapping: Vec<Option<usize>>,
         event_mapping: Vec<Event>,
@@ -79,6 +134,7 @@ impl GeneForest {
             node_mapping,
             event_mapping,
         ));
+        self.family_names.push(family_name);
     }
 
     /// Number of gene trees in the forest.
@@ -112,32 +168,62 @@ impl GeneForest {
     /// filters each gene tree to keep only genes mapping to the remaining
     /// species. Returns a new `GeneForest` with the pruned trees.
     pub fn sample_leaves(&self, names: &[String]) -> Result<Self, String> {
+        Ok(self.sample_leaves_with_survivors(names)?.0)
+    }
+
+    /// Like [`sample_leaves`](Self::sample_leaves) but also returns the ORIGINAL
+    /// indices of the families that survived. Families with no gene leaves in the
+    /// sampled species are dropped (with a warning) rather than failing the whole
+    /// forest; surviving families keep their names.
+    pub fn sample_leaves_with_survivors(
+        &self,
+        names: &[String],
+    ) -> Result<(Self, Vec<usize>), String> {
         let (sampled_species_tree, species_old_to_new) =
             extract_induced_subtree_by_names(&self.species_tree, names)
                 .ok_or_else(|| "Failed to sample species tree".to_string())?;
 
         if self.gene_trees.is_empty() {
-            return Ok(GeneForest::new(sampled_species_tree));
+            return Ok((GeneForest::new(sampled_species_tree), Vec::new()));
         }
 
         let shared_species = Arc::new(sampled_species_tree);
         let species_leaf_name_set: HashSet<&str> = names.iter().map(|s| s.as_str()).collect();
 
         let mut sampled_trees = Vec::with_capacity(self.gene_trees.len());
-        for rt in &self.gene_trees {
-            let sampled = sample_single_gene_tree(
+        let mut survivors = Vec::with_capacity(self.gene_trees.len());
+        for (idx, rt) in self.gene_trees.iter().enumerate() {
+            match sample_single_gene_tree(
                 rt,
                 &species_leaf_name_set,
                 &species_old_to_new,
                 &shared_species,
-            )?;
-            sampled_trees.push(sampled);
+            )? {
+                Some(sampled) => {
+                    sampled_trees.push(sampled);
+                    survivors.push(idx);
+                }
+                None => log::warn!(
+                    "GeneForest::sample_leaves: dropping family '{}' (index {}): \
+                     no gene leaves map to the sampled species",
+                    self.family_name(idx),
+                    idx
+                ),
+            }
         }
 
-        Ok(GeneForest {
-            species_tree: shared_species,
-            gene_trees: sampled_trees,
-        })
+        let family_names = survivors
+            .iter()
+            .map(|&i| self.family_names[i].clone())
+            .collect();
+        Ok((
+            GeneForest {
+                species_tree: shared_species,
+                gene_trees: sampled_trees,
+                family_names,
+            },
+            survivors,
+        ))
     }
 
     /// Prune the forest to match a target species tree.
@@ -168,8 +254,9 @@ impl GeneForest {
     pub fn sample_extant(&self) -> Result<Self, String> {
         let shared_species = Arc::clone(&self.species_tree);
         let mut sampled_trees = Vec::with_capacity(self.gene_trees.len());
+        let mut survivors = Vec::with_capacity(self.gene_trees.len());
 
-        for rt in &self.gene_trees {
+        for (idx, rt) in self.gene_trees.iter().enumerate() {
             // Find extant leaf indices
             let extant_indices: HashSet<usize> = rt
                 .gene_tree
@@ -210,11 +297,14 @@ impl GeneForest {
                 new_node_mapping,
                 new_event_mapping,
             ));
+            survivors.push(idx);
         }
 
+        let family_names = survivors.iter().map(|&i| self.family_name(i)).collect();
         Ok(GeneForest {
             species_tree: shared_species,
             gene_trees: sampled_trees,
+            family_names,
         })
     }
 
@@ -231,22 +321,19 @@ impl GeneForest {
 /// 1. Identifies which gene leaves map to the kept species
 /// 2. Extracts the induced gene subtree for those leaves
 /// 3. Remaps node_mapping and event_mapping to the new indices
+///
+/// Returns `Ok(None)` when no gene leaf maps to the sampled species (the family
+/// is then dropped by the caller); `Err` is reserved for genuine failures.
 fn sample_single_gene_tree(
     rt: &RecTree,
     species_leaf_names: &HashSet<&str>,
     species_old_to_new: &[Option<usize>],
     shared_species: &Arc<FlatTree>,
-) -> Result<RecTree, String> {
+) -> Result<Option<RecTree>, String> {
     let gene_leaves_to_keep = find_gene_leaves_for_species(rt, species_leaf_names);
 
     if gene_leaves_to_keep.is_empty() {
-        if rt.node_mapping.iter().all(|m| m.is_none()) {
-            return Err("No gene tree leaves map to the sampled species".to_string());
-        } else {
-            return Err("No gene tree leaves map to the sampled species, \
-                 but some leaves were mapped to species"
-                .to_string());
-        }
+        return Ok(None);
     }
 
     let (sampled_gene_tree, gene_old_to_new) =
@@ -261,12 +348,12 @@ fn sample_single_gene_tree(
         species_old_to_new,
     )?;
 
-    Ok(RecTree::new(
+    Ok(Some(RecTree::new(
         Arc::clone(shared_species),
         sampled_gene_tree,
         new_node_mapping,
         new_event_mapping,
-    ))
+    )))
 }
 
 /// Find gene tree leaf indices whose species mapping is in the kept set.
@@ -516,5 +603,84 @@ mod tests {
             &forest.species_tree,
             &forest.gene_trees[1].species_tree
         ));
+    }
+
+    // A 2-leaf gene tree mapping its leaves to the named species, with the given
+    // leaf event (Leaf for extant, Loss for a fully-lost family).
+    fn mk_family(
+        sp: &Arc<FlatTree>,
+        l1: &str,
+        s1: &str,
+        l2: &str,
+        s2: &str,
+        leaf_event: Event,
+    ) -> RecTree {
+        let idx = |n: &str| sp.nodes.iter().position(|x| x.name == n).unwrap();
+        let node = |name: &str, parent| crate::node::FlatNode {
+            name: name.to_string(),
+            left_child: None,
+            right_child: None,
+            parent,
+            depth: Some(0.0),
+            length: 1.0,
+            bd_event: None,
+        };
+        let mut root = node("r", None);
+        root.left_child = Some(0);
+        root.right_child = Some(1);
+        root.depth = Some(1.0);
+        let gene = FlatTree {
+            nodes: vec![node(l1, Some(2)), node(l2, Some(2)), root],
+            root: 2,
+        };
+        RecTree::new(
+            Arc::clone(sp),
+            gene,
+            vec![Some(idx(s1)), Some(idx(s2)), None],
+            vec![leaf_event.clone(), leaf_event, Event::Speciation],
+        )
+    }
+
+    #[test]
+    fn test_sample_leaves_drops_empty_family_and_tracks_survivors() {
+        let sp = Arc::new(make_species_tree("((A:1,B:1)AB:1,(C:1,D:1)CD:1)root:0;"));
+        // fam_AB maps to A,B; fam_CD maps to C,D
+        let forest = GeneForest::from_rec_trees_named(
+            Arc::clone(&sp),
+            vec![
+                mk_family(&sp, "A_0", "A", "B_0", "B", Event::Leaf),
+                mk_family(&sp, "C_0", "C", "D_0", "D", Event::Leaf),
+            ],
+            vec!["fam_AB".to_string(), "fam_CD".to_string()],
+        );
+
+        // Sampling to {A,B}: fam_CD has no genes there and must be DROPPED (not error).
+        let (sampled, survivors) = forest
+            .sample_leaves_with_survivors(&["A".to_string(), "B".to_string()])
+            .unwrap();
+        assert_eq!(
+            sampled.len(),
+            1,
+            "the empty family must be dropped, not error"
+        );
+        assert_eq!(survivors, vec![0]);
+        assert_eq!(sampled.family_names(), &["fam_AB".to_string()]);
+    }
+
+    #[test]
+    fn test_family_names_preserved_across_sample_extant() {
+        let sp = Arc::new(make_species_tree("((A:1,B:1)AB:1,(C:1,D:1)CD:1)root:0;"));
+        // "alpha" extant; "beta" fully lost (no extant leaf -> dropped by sample_extant)
+        let forest = GeneForest::from_rec_trees_named(
+            Arc::clone(&sp),
+            vec![
+                mk_family(&sp, "A_0", "A", "B_0", "B", Event::Leaf),
+                mk_family(&sp, "C_0", "C", "D_0", "D", Event::Loss),
+            ],
+            vec!["alpha".to_string(), "beta".to_string()],
+        );
+        let extant = forest.sample_extant().unwrap();
+        assert_eq!(extant.len(), 1, "the all-loss family should be dropped");
+        assert_eq!(extant.family_names(), &["alpha".to_string()]);
     }
 }

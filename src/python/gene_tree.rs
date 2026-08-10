@@ -733,6 +733,81 @@ impl PyGeneTree {
         columns_to_dataframe(py, &cols)
     }
 
+    /// Transfers with donor/recipient as naming-invariant species CLADES.
+    ///
+    /// Returns a DataFrame with ``donor_species``, ``recipient_species`` (names),
+    /// and ``donor_clade``, ``recipient_clade`` (frozensets of descendant species
+    /// leaf names). The recipient is the child species that differs from the
+    /// donor. Clade keys let transfers be matched across differently-labelled
+    /// species trees (e.g. a tree and its pruned/relabelled counterpart) without
+    /// re-deriving descendant-leaf sets in Python.
+    fn transfers_by_clade(&self, py: Python) -> PyResult<PyObject> {
+        let species_tree = &self.rec_tree.species_tree;
+        let clades = species_tree.node_clades();
+        let name_to_idx: std::collections::HashMap<&str, usize> = species_tree
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.name.as_str(), i))
+            .collect();
+
+        let cols = self.rec_tree.to_columns().filter_by_event("Transfer");
+        let n = cols.species_node.len();
+        let mut donor_species: Vec<String> = Vec::with_capacity(n);
+        let mut recipient_species: Vec<String> = Vec::with_capacity(n);
+        let mut donor_clade: Vec<PyObject> = Vec::with_capacity(n);
+        let mut recipient_clade: Vec<PyObject> = Vec::with_capacity(n);
+
+        let frozenset = |py: Python, name: &str| -> PyResult<PyObject> {
+            let &j = name_to_idx.get(name).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "transfer references species '{}', which is not a node of this \
+                     gene tree's species tree",
+                    name
+                ))
+            })?;
+            let members: Vec<&String> = clades[j].iter().collect();
+            Ok(pyo3::types::PyFrozenSet::new(py, members)?
+                .into_any()
+                .unbind())
+        };
+
+        for i in 0..n {
+            let donor = cols.species_node[i].clone();
+            let left = &cols.species_node_left[i];
+            let right = &cols.species_node_right[i];
+            // A transfer keeps exactly one copy on the donor species; the other
+            // child is the recipient. Anything else is a malformed reconciliation
+            // (e.g. a self-transfer where both copies stay on the donor) and is an
+            // error rather than a silent guess.
+            let recipient = match (*left == donor, *right == donor) {
+                (true, false) => right.clone(),
+                (false, true) => left.clone(),
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "malformed transfer in species '{}': exactly one child copy \
+                         must stay on the donor species, but the children map to \
+                         '{}' and '{}'",
+                        donor, left, right
+                    )));
+                }
+            };
+            donor_clade.push(frozenset(py, &donor)?);
+            recipient_clade.push(frozenset(py, &recipient)?);
+            donor_species.push(donor);
+            recipient_species.push(recipient);
+        }
+
+        let pandas = super::import_pymodule(py, "pandas")?;
+        let dict = pyo3::types::PyDict::new(py);
+        dict.set_item("donor_species", donor_species)?;
+        dict.set_item("recipient_species", recipient_species)?;
+        dict.set_item("donor_clade", donor_clade)?;
+        dict.set_item("recipient_clade", recipient_clade)?;
+        let df = pandas.call_method1("DataFrame", (dict,))?;
+        Ok(df.into())
+    }
+
     /// Return a DataFrame of duplication events (subset of `to_csv()` where event == "Duplication").
     fn duplications(&self, py: Python) -> PyResult<PyObject> {
         let cols = self.rec_tree.to_columns().filter_by_event("Duplication");
@@ -867,6 +942,40 @@ impl PyGeneTree {
             induced.iter().map(|t| t.from_species_sampled).collect();
         let to_sampled: Vec<Option<usize>> = induced.iter().map(|t| t.to_species_sampled).collect();
 
+        // Resolve species indices to names so the gene-tree output is usable
+        // without a separate species-tree accessor (mirrors the species-tree
+        // variant). Sampled-side names need the induced sampled tree.
+        let species_tree = &self.rec_tree.species_tree;
+        let (sampled_tree, _) =
+            crate::sampling::extract_induced_subtree_by_names(species_tree, &sampled_leaf_names)
+                .ok_or_else(|| {
+                    PyValueError::new_err(
+                        "Failed to extract induced subtree from sampled_leaf_names".to_string(),
+                    )
+                })?;
+        let from_complete_name: Vec<&str> = induced
+            .iter()
+            .map(|t| species_tree.nodes[t.from_species_complete].name.as_str())
+            .collect();
+        let to_complete_name: Vec<&str> = induced
+            .iter()
+            .map(|t| species_tree.nodes[t.to_species_complete].name.as_str())
+            .collect();
+        let from_sampled_name: Vec<Option<&str>> = induced
+            .iter()
+            .map(|t| {
+                t.from_species_sampled
+                    .map(|i| sampled_tree.nodes[i].name.as_str())
+            })
+            .collect();
+        let to_sampled_name: Vec<Option<&str>> = induced
+            .iter()
+            .map(|t| {
+                t.to_species_sampled
+                    .map(|i| sampled_tree.nodes[i].name.as_str())
+            })
+            .collect();
+
         let pandas = super::import_pymodule(py, "pandas")?;
         let dict = pyo3::types::PyDict::new(py);
         dict.set_item("time", time)?;
@@ -875,6 +984,10 @@ impl PyGeneTree {
         dict.set_item("to_species_complete", to_complete)?;
         dict.set_item("from_species_sampled", from_sampled)?;
         dict.set_item("to_species_sampled", to_sampled)?;
+        dict.set_item("from_species_complete_name", from_complete_name)?;
+        dict.set_item("to_species_complete_name", to_complete_name)?;
+        dict.set_item("from_species_sampled_name", from_sampled_name)?;
+        dict.set_item("to_species_sampled_name", to_sampled_name)?;
 
         let df = pandas.call_method1("DataFrame", (dict,))?;
         Ok(df.into())

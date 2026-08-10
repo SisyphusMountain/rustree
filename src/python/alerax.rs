@@ -183,6 +183,10 @@ pub fn reconcile_with_alerax(
 
     // Parse gene trees — accepts PyGeneTree, PyGeneForest, list of PyGeneTree,
     // Newick string, file path, list of strings/paths, or dict of names→strings/paths.
+    let species_names = crate::external::alerax::species_leaf_name_set(&species_tree_obj.tree);
+    // Exact gene->species mappings captured for inputs that carry node_mapping
+    // (PyGeneTree / PyGeneForest); Newick-only inputs derive theirs from names.
+    let mut exact_mappings: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut gene_tree_list: Vec<(String, String)> = Vec::new();
 
     // Try PyGeneTree objects first (single, list, or forest)
@@ -191,12 +195,30 @@ pub fn reconcile_with_alerax(
             PyValueError::new_err(format!("Failed to convert gene tree to Newick: {}", e))
         })?;
         gene_tree_list.push(("family_0".to_string(), newick + ";"));
+        exact_mappings.insert(
+            "family_0".to_string(),
+            crate::external::alerax::resolve_gene_species(
+                &single_gt.rec_tree.gene_tree,
+                Some(&single_gt.rec_tree.node_mapping),
+                &single_gt.rec_tree.species_tree,
+                &species_names,
+            ),
+        );
     } else if let Ok(gt_list) = gene_trees.extract::<Vec<PyGeneTree>>(py) {
         for (idx, gt) in gt_list.iter().enumerate() {
             let newick = gt.rec_tree.gene_tree.to_newick().map_err(|e| {
                 PyValueError::new_err(format!("Failed to convert gene tree to Newick: {}", e))
             })?;
             gene_tree_list.push((format!("family_{}", idx), newick + ";"));
+            exact_mappings.insert(
+                format!("family_{}", idx),
+                crate::external::alerax::resolve_gene_species(
+                    &gt.rec_tree.gene_tree,
+                    Some(&gt.rec_tree.node_mapping),
+                    &gt.rec_tree.species_tree,
+                    &species_names,
+                ),
+            );
         }
     } else if let Ok(forest) = gene_trees.extract::<PyGeneForest>(py) {
         for (idx, rec_tree) in forest.forest.gene_trees.iter().enumerate() {
@@ -204,6 +226,15 @@ pub fn reconcile_with_alerax(
                 PyValueError::new_err(format!("Failed to convert gene tree to Newick: {}", e))
             })?;
             gene_tree_list.push((format!("family_{}", idx), newick + ";"));
+            exact_mappings.insert(
+                format!("family_{}", idx),
+                crate::external::alerax::resolve_gene_species(
+                    &rec_tree.gene_tree,
+                    Some(&rec_tree.node_mapping),
+                    &rec_tree.species_tree,
+                    &species_names,
+                ),
+            );
         }
     } else if let Ok(dict) = gene_trees.extract::<HashMap<String, String>>(py) {
         for (name, newick_or_path) in dict {
@@ -298,13 +329,37 @@ pub fn reconcile_with_alerax(
     let species_tree_path = input_dir.join("species_tree.newick");
     let families_file_path = input_dir.join("families.txt");
 
-    // Prepare gene families
+    // Prepare gene families. Use the exact node_mapping-derived mapping when we
+    // captured one; otherwise derive it from the leaf names against the species
+    // set (longest-prefix split).
     let families: Vec<GeneFamily> = gene_tree_list
         .iter()
-        .map(|(name, newick)| GeneFamily {
-            name: name.clone(),
-            gene_tree_path: input_dir.join(format!("{}.newick", name)),
-            gene_tree_newick: newick.clone(),
+        .map(|(name, newick)| {
+            let gene_species = exact_mappings.get(name).cloned().unwrap_or_else(|| {
+                let parseable = if newick.trim().ends_with(';') {
+                    newick.trim().to_string()
+                } else {
+                    format!("{};", newick.trim())
+                };
+                crate::newick::parse_newick(&parseable)
+                    .ok()
+                    .and_then(|mut nodes| nodes.pop())
+                    .map(|root| {
+                        crate::external::alerax::resolve_gene_species(
+                            &root.to_flat_tree(),
+                            None,
+                            &species_tree_obj.tree,
+                            &species_names,
+                        )
+                    })
+                    .unwrap_or_default()
+            });
+            GeneFamily {
+                name: name.clone(),
+                gene_tree_path: input_dir.join(format!("{}.newick", name)),
+                gene_tree_newick: newick.clone(),
+                gene_species,
+            }
         })
         .collect();
 
@@ -327,91 +382,13 @@ pub fn reconcile_with_alerax(
     let mut results = run_alerax(config, &species_tree_newick)
         .map_err(|e| PyValueError::new_err(format!("ALERax execution failed: {}", e)))?;
 
-    // Auto-rename: map ALERax species names back to original names.
-    // ALERax internally renames species tree nodes; reconcile_forest() does this
-    // rename automatically, but run_alerax() does not, so we replicate it here.
-    if !results.is_empty() {
-        use crate::node::map_by_topology;
-
-        // Get the ALERax species tree from the first parsed result
-        let first_result = results
-            .values()
-            .next()
-            .ok_or_else(|| PyValueError::new_err("No ALERax results"))?;
-        if let Some(first_rec) = first_result.reconciled_trees.first() {
-            let alerax_species_tree = &first_rec.species_tree;
-
-            // Build topology mapping: alerax_idx -> original_idx
-            let topo_mapping = map_by_topology(&species_tree_obj.tree, alerax_species_tree)
-                .map_err(|e| {
-                    PyValueError::new_err(format!("Failed to build topology mapping: {}", e))
-                })?;
-
-            // Build name mapping: alerax_name -> original_name
-            let mut alerax_to_original: HashMap<String, String> = HashMap::new();
-            for (alerax_idx, original_idx) in &topo_mapping {
-                let alerax_name = &alerax_species_tree.nodes[*alerax_idx].name;
-                let original_name = &species_tree_obj.tree.nodes[*original_idx].name;
-                alerax_to_original.insert(alerax_name.clone(), original_name.clone());
-            }
-
-            // Build a single renamed species tree
-            let renamed_species = {
-                let mut tree = (**alerax_species_tree).clone();
-                for node in &mut tree.nodes {
-                    if let Some(orig) = alerax_to_original.get(&node.name) {
-                        node.name = orig.clone();
-                    }
-                }
-                Arc::new(tree)
-            };
-
-            // Apply rename to all family results
-            for result in results.values_mut() {
-                for rec_tree in &mut result.reconciled_trees {
-                    rec_tree.species_tree = Arc::clone(&renamed_species);
-                    // Rename gene tree leaf names
-                    for node in &mut rec_tree.gene_tree.nodes {
-                        if node.left_child.is_none() && node.right_child.is_none() {
-                            if let Some(pos) = node.name.rfind('_') {
-                                let alerax_species = &node.name[..pos];
-                                let suffix = &node.name[pos..];
-                                if let Some(original_species) =
-                                    alerax_to_original.get(alerax_species)
-                                {
-                                    node.name = format!("{}{}", original_species, suffix);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Rename species keys in statistics
-                let old_eps = std::mem::take(&mut result.statistics.events_per_species);
-                for (species_name, counts) in old_eps {
-                    let renamed = alerax_to_original
-                        .get(&species_name)
-                        .cloned()
-                        .unwrap_or(species_name);
-                    result.statistics.events_per_species.insert(renamed, counts);
-                }
-
-                let old_mt = std::mem::take(&mut result.statistics.mean_transfers);
-                for (source, dests) in old_mt {
-                    let renamed_source = alerax_to_original.get(&source).cloned().unwrap_or(source);
-                    let mut renamed_dests = HashMap::new();
-                    for (dest, count) in dests {
-                        let renamed_dest = alerax_to_original.get(&dest).cloned().unwrap_or(dest);
-                        renamed_dests.insert(renamed_dest, count);
-                    }
-                    result
-                        .statistics
-                        .mean_transfers
-                        .insert(renamed_source, renamed_dests);
-                }
-            }
-        }
-    }
+    // Auto-rename ALERax's relabelled species names back to the originals across
+    // all family results (shared with reconcile_forest).
+    crate::external::alerax::rename_family_results_to_original(
+        &species_tree_obj.tree,
+        &mut results,
+    )
+    .map_err(|e| PyValueError::new_err(format!("Failed to rename ALERax output: {}", e)))?;
 
     // Convert to Python types
     let mut py_results = HashMap::new();
