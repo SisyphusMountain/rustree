@@ -29,6 +29,10 @@ pub use per_species::{
 pub use stream::DtlSimIter;
 pub(crate) use utils::prepare_simulation;
 pub use utils::{count_events, count_extant_genes};
+// Only the Python binding names this type, to hand a prepared simulation to the
+// lazy iterator wrapper; without that feature the re-export would be unused.
+#[cfg(feature = "python")]
+pub(crate) use utils::PreparedDtlSimulation;
 
 const ORIGINATION_SUM_TOLERANCE: f64 = 1e-8;
 
