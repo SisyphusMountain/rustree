@@ -264,6 +264,30 @@ run_test("tree_num_leaves: simulated tree n=50", {
   assert_at_least(tree_num_leaves(tree), 50L)
 })
 
+run_test("tree_sample_extant: reduces the complete tree to exactly n species", {
+  for (n in c(5L, 20L, 50L)) {
+    tree <- simulate_species_tree(n, 1.0, 0.3, seed = 42L)
+    extant <- tree_sample_extant(tree)
+    # The complete tree keeps extinct lineages, so it has more leaves than n...
+    assert_at_least(tree_num_leaves(tree), n)
+    # ...while the extant tree has exactly the n present-day species requested.
+    assert_equal(tree_num_leaves(extant), n)
+  }
+})
+
+run_test("tree_sample_extant: no extinction means nothing to drop", {
+  tree <- simulate_species_tree(10L, 1.0, 0.0, seed = 42L)
+  extant <- tree_sample_extant(tree)
+  assert_equal(tree_num_leaves(extant), tree_num_leaves(tree))
+})
+
+run_test("tree_sample_extant: errors on a tree with no birth-death annotations", {
+  parsed <- parse_newick("((A:1,B:1):1,C:2):0;")
+  raised <- FALSE
+  tryCatch(tree_sample_extant(parsed), error = function(e) raised <<- TRUE)
+  assert_true(raised, "a parsed Newick tree cannot be filtered by extinction status")
+})
+
 run_test("tree_num_leaves: parsed tree 2 leaves", {
   tree <- parse_newick("(A:1,B:1):0;")
   assert_equal(tree_num_leaves(tree), 2L)

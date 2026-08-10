@@ -11,7 +11,9 @@
 //   [x] DTL simulation (per-gene, per-species, batch, streaming)
 //   [x] to_newick / to_xml     — both via FlatTree/RecTree methods
 //   [x] pairwise_distances     — both via metric_functions
-//   [x] sample_extant          — both via extract_extant_gene_tree
+//   [x] sample_extant (gene)   — both via extract_extant_gene_tree
+//   [x] sample_extant (species) — Python SpeciesTree.sample_extant,
+//                                 R tree_sample_extant; both via extract_extant_subtree
 //   [x] sample_by_names        — both via extract_induced_subtree_by_names
 //   [x] parse_recphyloxml      — both via RecTree::from_xml_file
 //   [x] induced_transfers      — both via induced_transfers module

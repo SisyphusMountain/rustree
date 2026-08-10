@@ -1,5 +1,32 @@
 // Sampling R binding functions
 
+/// Drop the extinct lineages from a species tree, keeping the present-day species.
+///
+/// The counterpart of Python's `SpeciesTree.sample_extant()`. `sample_extant_r`
+/// below does the same job for gene trees; this one was missing, so R had no way
+/// to get the present-day species tree at all.
+///
+/// Note that `simulate_species_tree` returns the COMPLETE tree, which keeps the
+/// lineages that died out, so its leaf count exceeds the `n` you asked for
+/// whenever the extinction rate is above zero. This is what reduces it to
+/// exactly those `n` species.
+///
+/// @param tree_list A species tree list from simulate_species_tree_r
+/// @return A new species tree containing only the extant species
+/// @export
+#[extendr]
+fn tree_sample_extant_r(tree_list: List) -> Result<List> {
+    let tree = rlist_to_flattree(&tree_list)?;
+
+    let (extant_tree, _) = extract_extant_subtree(&tree).ok_or(
+        "No extant species found in tree. Either every lineage went extinct, or the tree \
+         carries no birth-death annotations, which is the case for trees read from Newick \
+         rather than simulated.",
+    )?;
+
+    Ok(flattree_to_rlist(&extant_tree))
+}
+
 /// Sample extant genes from a gene tree.
 ///
 /// @param gene_tree_list A gene tree list from simulate_dtl_r

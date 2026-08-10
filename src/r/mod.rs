@@ -26,7 +26,9 @@ use crate::dtl::{
 };
 use crate::dtl::{simulate_dtl_iter, simulate_dtl_per_species_iter};
 use crate::node::{remap_gene_tree_indices, Event, FlatTree, GeneForest, RecTree};
-use crate::sampling::{extract_induced_subtree, extract_induced_subtree_by_names};
+use crate::sampling::{
+    extract_extant_subtree, extract_induced_subtree, extract_induced_subtree_by_names,
+};
 
 // ---------------------------------------------------------------------------
 // Species tree & gene tree operations
@@ -106,6 +108,7 @@ extendr_module! {
     fn save_csv_r;
     fn save_bd_events_csv_r;
     fn gene_tree_to_svg_r;
+    fn tree_sample_extant_r;
     fn sample_extant_r;
     fn sample_leaves_r;
     fn extract_induced_subtree_by_names_r;

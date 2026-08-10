@@ -45,6 +45,19 @@ tree_num_leaves <- function(tree) {
   .Call("wrap__tree_num_leaves_r", tree)
 }
 
+#' Drop the extinct lineages from a species tree.
+#'
+#' simulate_species_tree returns the complete tree, which keeps the lineages
+#' that died out, so its leaf count is larger than the n you asked for whenever
+#' the extinction rate is above zero. This reduces it to exactly those n
+#' present-day species. The gene-tree equivalent is sample_extant().
+#'
+#' @param tree A species tree from simulate_species_tree
+#' @return A species tree containing only the extant species
+tree_sample_extant <- function(tree) {
+  .Call("wrap__tree_sample_extant_r", tree)
+}
+
 tree_leaf_names <- function(tree) {
   .Call("wrap__tree_leaf_names_r", tree)
 }
