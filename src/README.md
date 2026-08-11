@@ -2,10 +2,15 @@
 
 This directory contains the Rust library implementation. Public APIs are exposed from `lib.rs`; optional language bindings are feature-gated.
 
+For the concepts behind these modules — the two tree representations, the
+`RecTree` reconciliation model, and how the binding layers fit together — see
+[docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
+
 ## Core Types
 
-- `node/`: tree data structures (`Node`, `FlatTree`, `RecTree`, `GeneForest`), traversal helpers, and RecPhyloXML parsing.
+- `node/`: tree data structures (`Node`, `FlatTree`, `RecTree`, `GeneForest`), traversal helpers, and `Node`/`FlatTree` conversion. RecPhyloXML parsing lives in `io/` and is re-exported here.
 - `newick/`: Newick parser and serializer.
+- `topology.rs`: unrooted topology and shape keys, with hashes.
 - `error.rs`: shared `RustreeError` type.
 
 ## Simulation

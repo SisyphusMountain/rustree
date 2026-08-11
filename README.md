@@ -91,23 +91,45 @@ gene_tree_num_extant(gene_tree)
 ## Test Commands
 
 ```bash
-cargo test
-cargo check --features python
+cargo test                      # core library
+cargo test --features python    # Rust-side Python binding tests
+cargo test --features r         # Rust-side R binding tests (needs R installed)
+```
+
+The Python and R test suites are not run by Cargo:
+
+```bash
+# Python: build and install the extension first
+maturin build --release --features python-extension-module
+pip install --force-reinstall target/wheels/*.whl
+pytest tests/python/
+
+# R: build the shared library first
 cargo build --release --no-default-features --features r
-python -m pytest tests/python
 Rscript tests/r/test_species_tree.R
 ```
 
-Some tests depend on optional tools, language runtimes, or external datasets. See the relevant docs before enabling those paths.
+Some tests depend on optional tools, language runtimes, or external datasets. A few are `#[ignore]`d because they need data referenced through the `RUSTREE_WP2_DATA` environment variable.
 
 ## Documentation
+
+**Users**
 
 - [Python API reference](docs/PYTHON_API.md)
 - [Python tutorial](docs/PYTHON_TUTORIAL.md)
 - [R tutorial](docs/R_TUTORIAL.md)
 - [RecPhyloXML format](docs/RECPHYLOXML.md)
 - [ALERax integration](docs/ALERAX_INTEGRATION.md)
+- [Lineage-through-time plots](docs/LTT_PLOTS.md)
+
+**Contributors**
+
+- [Architecture](docs/ARCHITECTURE.md) -- core concepts and module map
+- [Contributing](CONTRIBUTING.md)
+- [Known issues](docs/KNOWN_ISSUES.md)
 - [Source module map](src/README.md)
+- [Performance profiling](docs/PERFORMANCE_PROFILING.md)
+- [Newick serialization performance](docs/NEWICK_SERIALIZATION_PERFORMANCE.md)
 
 ## License
 
