@@ -1,7 +1,40 @@
-// DTL (Duplication-Transfer-Loss) simulation along a species tree
-//
-// This module simulates gene tree evolution within a species tree using the DTL model.
-// Events: Speciation (S), Duplication (D), Transfer (T), Loss (L)
+//! DTL (Duplication-Transfer-Loss) simulation along a species tree.
+//!
+//! Simulates gene tree evolution inside a species tree. Node events are
+//! Speciation (S), Duplication (D), Transfer (T) and Loss (L); the result is a
+//! [`RecTree`](crate::node::RecTree) plus a log of [`DTLEvent`]s.
+//!
+//! # Models
+//!
+//! Two rate models share a single chronological Gillespie loop
+//! (`gillespie.rs`), selected by an internal `DTLMode`:
+//!
+//! - **Per-gene-copy** ([`simulate_dtl`] and friends): the total event rate
+//!   scales with the number of gene copies alive.
+//! - **Per-species** ([`simulate_dtl_per_species`] and friends, Zombi-style):
+//!   the total event rate scales with the number of alive species; a species is
+//!   drawn first, then a gene copy inside it.
+//!
+//! Each model offers a one-shot function, a batch function, and a lazy
+//! [`DtlSimIter`] that yields one gene tree at a time so batch runs never hold
+//! every tree in memory.
+//!
+//! # Rates
+//!
+//! [`DTLConfig`] carries either three scalar rates applied tree-wide or a
+//! [`BranchDTLRates`] table giving per-species-branch duplication, transfer and
+//! loss rates together with a categorical origination distribution over
+//! branches. Both are validated on construction, and everything derivable from
+//! the species tree and the rate table is precomputed once by the internal
+//! `prepare_simulation` helper rather than inside the event loop.
+//!
+//! # Known limitations
+//!
+//! The per-gene and per-species entry points still repeat their setup sequence
+//! (validate rates, generate species events, compute the time subdivision and
+//! contemporaneity, optionally precompute LCA depths, build the iterator).
+//! Consolidating those onto the existing shared helpers is outstanding work;
+//! new code should route through them rather than re-deriving a step ad hoc.
 
 mod event;
 pub(crate) mod gillespie;
