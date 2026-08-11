@@ -120,46 +120,69 @@ simulate_species_tree_ape <- function(n, lambda, mu, seed = NULL,
 }
 
 # Gene Tree Functions
+#
+# Rate arguments accept either a single number (one rate for the whole tree) or,
+# when `origination_probability` is supplied, one value per species-tree node
+# for full branch-specific rates. `origination_probability = NULL` (the default)
+# selects the single-rate model.
+
+.dtl_rate_args <- function(lambda_d, lambda_t, lambda_l, origination_probability) {
+  if (is.null(origination_probability)) origination_probability <- NA_real_
+  list(
+    lambda_d = as.double(lambda_d),
+    lambda_t = as.double(lambda_t),
+    lambda_l = as.double(lambda_l),
+    origination_probability = as.double(origination_probability)
+  )
+}
 
 simulate_dtl <- function(species_tree, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL,
-                         require_extant = FALSE, seed = NULL, replacement_transfer = NULL) {
+                         require_extant = FALSE, seed = NULL, replacement_transfer = NULL,
+                         origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
-  .Call("wrap__simulate_dtl_r", species_tree, as.double(lambda_d), as.double(lambda_t),
-        as.double(lambda_l), as.double(transfer_alpha), as.double(replacement_transfer),
-        as.logical(require_extant), as.integer(seed))
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
+  .Call("wrap__simulate_dtl_r", species_tree, r$lambda_d, r$lambda_t,
+        r$lambda_l, r$origination_probability, as.double(transfer_alpha),
+        as.double(replacement_transfer), as.logical(require_extant), as.integer(seed))
 }
 
 simulate_dtl_batch <- function(species_tree, n, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL,
-                               require_extant = FALSE, seed = NULL, replacement_transfer = NULL) {
+                               require_extant = FALSE, seed = NULL, replacement_transfer = NULL,
+                               origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
-  .Call("wrap__simulate_dtl_batch_r", species_tree, as.integer(n), as.double(lambda_d),
-        as.double(lambda_t), as.double(lambda_l), as.double(transfer_alpha),
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
+  .Call("wrap__simulate_dtl_batch_r", species_tree, as.integer(n), r$lambda_d,
+        r$lambda_t, r$lambda_l, r$origination_probability, as.double(transfer_alpha),
         as.double(replacement_transfer), as.logical(require_extant), as.integer(seed))
 }
 
 simulate_dtl_per_species <- function(species_tree, lambda_d, lambda_t, lambda_l,
                                      transfer_alpha = NULL, require_extant = FALSE,
-                                     seed = NULL, replacement_transfer = NULL) {
+                                     seed = NULL, replacement_transfer = NULL,
+                                     origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
-  .Call("wrap__simulate_dtl_per_species_r", species_tree, as.double(lambda_d),
-        as.double(lambda_t), as.double(lambda_l), as.double(transfer_alpha),
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
+  .Call("wrap__simulate_dtl_per_species_r", species_tree, r$lambda_d,
+        r$lambda_t, r$lambda_l, r$origination_probability, as.double(transfer_alpha),
         as.double(replacement_transfer), as.logical(require_extant), as.integer(seed))
 }
 
 simulate_dtl_per_species_batch <- function(species_tree, n, lambda_d, lambda_t, lambda_l,
                                            transfer_alpha = NULL, require_extant = FALSE,
-                                           seed = NULL, replacement_transfer = NULL) {
+                                           seed = NULL, replacement_transfer = NULL,
+                                           origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
   .Call("wrap__simulate_dtl_per_species_batch_r", species_tree, as.integer(n),
-        as.double(lambda_d), as.double(lambda_t), as.double(lambda_l),
+        r$lambda_d, r$lambda_t, r$lambda_l, r$origination_probability,
         as.double(transfer_alpha), as.double(replacement_transfer),
         as.logical(require_extant), as.integer(seed))
 }
@@ -169,13 +192,15 @@ simulate_dtl_ape <- function(species_tree, lambda_d, lambda_t, lambda_l,
                              seed = NULL, replacement_transfer = NULL,
                              order = c("cladewise", "postorder", "pruningwise"),
                              use_node_labels = TRUE,
-                             include_root_edge = TRUE) {
+                             include_root_edge = TRUE,
+                             origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
   order <- match.arg(order)
-  .Call("wrap__simulate_dtl_ape_r", species_tree, as.double(lambda_d),
-        as.double(lambda_t), as.double(lambda_l), as.double(transfer_alpha),
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
+  .Call("wrap__simulate_dtl_ape_r", species_tree, r$lambda_d,
+        r$lambda_t, r$lambda_l, r$origination_probability, as.double(transfer_alpha),
         as.double(replacement_transfer), as.logical(require_extant),
         as.integer(seed), order, as.logical(use_node_labels),
         as.logical(include_root_edge))
@@ -186,13 +211,15 @@ simulate_dtl_batch_ape <- function(species_tree, n, lambda_d, lambda_t, lambda_l
                                    seed = NULL, replacement_transfer = NULL,
                                    order = c("cladewise", "postorder", "pruningwise"),
                                    use_node_labels = TRUE,
-                                   include_root_edge = TRUE) {
+                                   include_root_edge = TRUE,
+                                   origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
   order <- match.arg(order)
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
   .Call("wrap__simulate_dtl_batch_ape_r", species_tree, as.integer(n),
-        as.double(lambda_d), as.double(lambda_t), as.double(lambda_l),
+        r$lambda_d, r$lambda_t, r$lambda_l, r$origination_probability,
         as.double(transfer_alpha), as.double(replacement_transfer),
         as.logical(require_extant), as.integer(seed), order,
         as.logical(use_node_labels), as.logical(include_root_edge))
@@ -204,13 +231,15 @@ simulate_dtl_per_species_ape <- function(species_tree, lambda_d, lambda_t, lambd
                                          replacement_transfer = NULL,
                                          order = c("cladewise", "postorder", "pruningwise"),
                                          use_node_labels = TRUE,
-                                         include_root_edge = TRUE) {
+                                         include_root_edge = TRUE,
+                                         origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
   order <- match.arg(order)
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
   .Call("wrap__simulate_dtl_per_species_ape_r", species_tree,
-        as.double(lambda_d), as.double(lambda_t), as.double(lambda_l),
+        r$lambda_d, r$lambda_t, r$lambda_l, r$origination_probability,
         as.double(transfer_alpha), as.double(replacement_transfer),
         as.logical(require_extant), as.integer(seed), order,
         as.logical(use_node_labels), as.logical(include_root_edge))
@@ -222,14 +251,16 @@ simulate_dtl_per_species_batch_ape <- function(species_tree, n, lambda_d, lambda
                                                replacement_transfer = NULL,
                                                order = c("cladewise", "postorder", "pruningwise"),
                                                use_node_labels = TRUE,
-                                               include_root_edge = TRUE) {
+                                               include_root_edge = TRUE,
+                                               origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
   order <- match.arg(order)
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
   .Call("wrap__simulate_dtl_per_species_batch_ape_r", species_tree,
-        as.integer(n), as.double(lambda_d), as.double(lambda_t),
-        as.double(lambda_l), as.double(transfer_alpha),
+        as.integer(n), r$lambda_d, r$lambda_t, r$lambda_l,
+        r$origination_probability, as.double(transfer_alpha),
         as.double(replacement_transfer), as.logical(require_extant),
         as.integer(seed), order, as.logical(use_node_labels),
         as.logical(include_root_edge))
@@ -352,31 +383,38 @@ save_pairwise_distances_csv <- function(tree, filepath, distance_type = "metric"
 }
 
 # Streaming Functions (memory-efficient batch output)
+#
+# Rate arguments follow the same convention as the simulate_dtl* functions:
+# supply `origination_probability` to use full branch-specific rate vectors.
 
-simulate_dtl_stream_xml <- function(newick, n, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL, replacement_transfer = NULL, require_extant = FALSE, seed = NULL, output_dir) {
+simulate_dtl_stream_xml <- function(newick, n, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL, replacement_transfer = NULL, require_extant = FALSE, seed = NULL, output_dir, origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
-  .Call("wrap__simulate_dtl_stream_xml_r", as.character(newick), as.integer(n), as.double(lambda_d), as.double(lambda_t), as.double(lambda_l), as.double(transfer_alpha), as.double(replacement_transfer), as.logical(require_extant), as.integer(seed), as.character(output_dir))
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
+  .Call("wrap__simulate_dtl_stream_xml_r", as.character(newick), as.integer(n), r$lambda_d, r$lambda_t, r$lambda_l, r$origination_probability, as.double(transfer_alpha), as.double(replacement_transfer), as.logical(require_extant), as.integer(seed), as.character(output_dir))
 }
 
-simulate_dtl_stream_newick <- function(newick, n, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL, replacement_transfer = NULL, require_extant = FALSE, seed = NULL, output_dir) {
+simulate_dtl_stream_newick <- function(newick, n, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL, replacement_transfer = NULL, require_extant = FALSE, seed = NULL, output_dir, origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
-  .Call("wrap__simulate_dtl_stream_newick_r", as.character(newick), as.integer(n), as.double(lambda_d), as.double(lambda_t), as.double(lambda_l), as.double(transfer_alpha), as.double(replacement_transfer), as.logical(require_extant), as.integer(seed), as.character(output_dir))
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
+  .Call("wrap__simulate_dtl_stream_newick_r", as.character(newick), as.integer(n), r$lambda_d, r$lambda_t, r$lambda_l, r$origination_probability, as.double(transfer_alpha), as.double(replacement_transfer), as.logical(require_extant), as.integer(seed), as.character(output_dir))
 }
 
-simulate_dtl_per_species_stream_xml <- function(newick, n, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL, replacement_transfer = NULL, require_extant = FALSE, seed = NULL, output_dir) {
+simulate_dtl_per_species_stream_xml <- function(newick, n, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL, replacement_transfer = NULL, require_extant = FALSE, seed = NULL, output_dir, origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
-  .Call("wrap__simulate_dtl_per_species_stream_xml_r", as.character(newick), as.integer(n), as.double(lambda_d), as.double(lambda_t), as.double(lambda_l), as.double(transfer_alpha), as.double(replacement_transfer), as.logical(require_extant), as.integer(seed), as.character(output_dir))
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
+  .Call("wrap__simulate_dtl_per_species_stream_xml_r", as.character(newick), as.integer(n), r$lambda_d, r$lambda_t, r$lambda_l, r$origination_probability, as.double(transfer_alpha), as.double(replacement_transfer), as.logical(require_extant), as.integer(seed), as.character(output_dir))
 }
 
-simulate_dtl_per_species_stream_newick <- function(newick, n, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL, replacement_transfer = NULL, require_extant = FALSE, seed = NULL, output_dir) {
+simulate_dtl_per_species_stream_newick <- function(newick, n, lambda_d, lambda_t, lambda_l, transfer_alpha = NULL, replacement_transfer = NULL, require_extant = FALSE, seed = NULL, output_dir, origination_probability = NULL) {
   if (is.null(seed)) seed <- NA_integer_
   if (is.null(transfer_alpha)) transfer_alpha <- NA_real_
   if (is.null(replacement_transfer)) replacement_transfer <- NA_real_
-  .Call("wrap__simulate_dtl_per_species_stream_newick_r", as.character(newick), as.integer(n), as.double(lambda_d), as.double(lambda_t), as.double(lambda_l), as.double(transfer_alpha), as.double(replacement_transfer), as.logical(require_extant), as.integer(seed), as.character(output_dir))
+  r <- .dtl_rate_args(lambda_d, lambda_t, lambda_l, origination_probability)
+  .Call("wrap__simulate_dtl_per_species_stream_newick_r", as.character(newick), as.integer(n), r$lambda_d, r$lambda_t, r$lambda_l, r$origination_probability, as.double(transfer_alpha), as.double(replacement_transfer), as.logical(require_extant), as.integer(seed), as.character(output_dir))
 }

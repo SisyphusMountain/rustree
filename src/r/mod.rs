@@ -87,20 +87,12 @@ extendr_module! {
     fn gene_tree_to_xml_r;
     fn simulate_dtl_r;
     fn simulate_dtl_batch_r;
-    fn simulate_dtl_with_branch_rates_r;
-    fn simulate_dtl_batch_with_branch_rates_r;
     fn simulate_dtl_per_species_r;
     fn simulate_dtl_per_species_batch_r;
-    fn simulate_dtl_per_species_with_branch_rates_r;
-    fn simulate_dtl_per_species_batch_with_branch_rates_r;
     fn simulate_dtl_ape_r;
     fn simulate_dtl_batch_ape_r;
-    fn simulate_dtl_ape_with_branch_rates_r;
-    fn simulate_dtl_batch_ape_with_branch_rates_r;
     fn simulate_dtl_per_species_ape_r;
     fn simulate_dtl_per_species_batch_ape_r;
-    fn simulate_dtl_per_species_ape_with_branch_rates_r;
-    fn simulate_dtl_per_species_batch_ape_with_branch_rates_r;
     fn save_newick_r;
     fn save_xml_r;
     fn save_csv_r;
@@ -115,12 +107,8 @@ extendr_module! {
     fn induced_transfers_r;
     fn simulate_dtl_stream_xml_r;
     fn simulate_dtl_stream_newick_r;
-    fn simulate_dtl_stream_xml_with_branch_rates_r;
-    fn simulate_dtl_stream_newick_with_branch_rates_r;
     fn simulate_dtl_per_species_stream_xml_r;
     fn simulate_dtl_per_species_stream_newick_r;
-    fn simulate_dtl_per_species_stream_xml_with_branch_rates_r;
-    fn simulate_dtl_per_species_stream_newick_with_branch_rates_r;
 }
 
 // ---------------------------------------------------------------------------
@@ -495,8 +483,8 @@ mod tests {
     fn dtl_stream_negative_rate_rejected() {
         test! {
             let result = simulate_dtl_stream_xml_r(
-                "(A:1,B:1);", 1, -0.1, 0.1, 0.1,
-                Robj::from(()), Robj::from(()), false,
+                "(A:1,B:1);", 1, vec![-0.1], vec![0.1], vec![0.1],
+                Robj::from(()), Robj::from(()), Robj::from(()), false,
                 Robj::from(42_i32), "/tmp/rustree_test_should_not_exist",
             );
             assert!(result.is_err());
@@ -509,8 +497,8 @@ mod tests {
     fn dtl_stream_zero_n_rejected() {
         test! {
             let result = simulate_dtl_stream_xml_r(
-                "(A:1,B:1);", 0, 0.1, 0.1, 0.1,
-                Robj::from(()), Robj::from(()), false,
+                "(A:1,B:1);", 0, vec![0.1], vec![0.1], vec![0.1],
+                Robj::from(()), Robj::from(()), Robj::from(()), false,
                 Robj::from(42_i32), "/tmp/rustree_test_should_not_exist",
             );
             assert!(result.is_err());
@@ -523,8 +511,8 @@ mod tests {
     fn dtl_stream_negative_n_rejected() {
         test! {
             let result = simulate_dtl_stream_xml_r(
-                "(A:1,B:1);", -5, 0.1, 0.1, 0.1,
-                Robj::from(()), Robj::from(()), false,
+                "(A:1,B:1);", -5, vec![0.1], vec![0.1], vec![0.1],
+                Robj::from(()), Robj::from(()), Robj::from(()), false,
                 Robj::from(42_i32), "/tmp/rustree_test_should_not_exist",
             );
             assert!(result.is_err());

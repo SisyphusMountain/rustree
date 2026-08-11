@@ -60,3 +60,336 @@ fn make_branch_rates(
     )
     .map_err(|e| Error::Other(e.to_string()))
 }
+
+/// Which rate model a DTL call selected.
+///
+/// The choice is driven entirely by `origination_probability`: leaving it
+/// `NULL` (the default) selects `Uniform`, supplying it selects `PerBranch`.
+enum RDtlRates {
+    /// One rate for the whole tree; each rate argument is a single number.
+    Uniform {
+        lambda_d: f64,
+        lambda_t: f64,
+        lambda_l: f64,
+    },
+    /// One rate per species-tree node; each rate argument is a full vector.
+    PerBranch(crate::dtl::BranchDTLRates),
+}
+
+/// The argument bundle shared by every R DTL entry point.
+///
+/// Building this performs all rate validation, so the entry points themselves
+/// only have to pick an output format.
+struct RDtlRequest {
+    rates: RDtlRates,
+    alpha: Option<f64>,
+    repl: Option<f64>,
+    require_extant: bool,
+}
+
+impl RDtlRequest {
+    /// Validate and bundle the rate arguments common to every DTL entry point.
+    ///
+    /// `origination_probability` is the switch between the uniform-rate and the
+    /// per-branch-rate model; see [`RDtlRates`].
+    fn new(
+        lambda_d: Vec<f64>,
+        lambda_t: Vec<f64>,
+        lambda_l: Vec<f64>,
+        origination_probability: &Robj,
+        transfer_alpha: &Robj,
+        replacement_transfer: &Robj,
+        require_extant: bool,
+    ) -> Result<Self> {
+        let rates = if origination_probability.is_null() || origination_probability.is_na() {
+            let lambda_d = single_rate("lambda_d", &lambda_d)?;
+            let lambda_t = single_rate("lambda_t", &lambda_t)?;
+            let lambda_l = single_rate("lambda_l", &lambda_l)?;
+            crate::bindings_common::validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
+            RDtlRates::Uniform {
+                lambda_d,
+                lambda_t,
+                lambda_l,
+            }
+        } else {
+            let origination = origination_probability
+                .as_real_vector()
+                .ok_or("origination_probability must be a numeric vector")?;
+            RDtlRates::PerBranch(make_branch_rates(
+                lambda_d,
+                lambda_t,
+                lambda_l,
+                origination,
+            )?)
+        };
+
+        Ok(Self {
+            rates,
+            alpha: extract_alpha(transfer_alpha)?,
+            repl: extract_replacement(replacement_transfer)?,
+            require_extant,
+        })
+    }
+
+    /// Simulate a single gene tree.
+    fn simulate_one(
+        &self,
+        species_tree: &FlatTree,
+        per_species: bool,
+        rng: &mut StdRng,
+    ) -> Result<(RecTree, Vec<crate::dtl::DTLEvent>)> {
+        let origin_species = species_tree.root;
+        match (&self.rates, per_species) {
+            (
+                RDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                false,
+            ) => simulate_dtl(
+                species_tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                self.alpha,
+                self.repl,
+                self.require_extant,
+                rng,
+            ),
+            (
+                RDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                true,
+            ) => simulate_dtl_per_species(
+                species_tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                self.alpha,
+                self.repl,
+                self.require_extant,
+                rng,
+            ),
+            (RDtlRates::PerBranch(branch_rates), false) => {
+                crate::dtl::simulate_dtl_with_branch_rates(
+                    species_tree,
+                    branch_rates.clone(),
+                    self.alpha,
+                    self.repl,
+                    self.require_extant,
+                    rng,
+                )
+            }
+            (RDtlRates::PerBranch(branch_rates), true) => {
+                crate::dtl::simulate_dtl_per_species_with_branch_rates(
+                    species_tree,
+                    branch_rates.clone(),
+                    self.alpha,
+                    self.repl,
+                    self.require_extant,
+                    rng,
+                )
+            }
+        }
+        .map_err(|e| Error::Other(e.to_string()))
+    }
+
+    /// Simulate `n` gene trees, sharing pre-computed data across the batch.
+    #[allow(clippy::type_complexity)]
+    fn simulate_many(
+        &self,
+        species_tree: &FlatTree,
+        per_species: bool,
+        n: usize,
+        rng: &mut StdRng,
+    ) -> Result<(Vec<RecTree>, Vec<Vec<crate::dtl::DTLEvent>>)> {
+        let origin_species = species_tree.root;
+        match (&self.rates, per_species) {
+            (
+                RDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                false,
+            ) => simulate_dtl_batch(
+                species_tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                self.alpha,
+                self.repl,
+                n,
+                self.require_extant,
+                rng,
+            ),
+            (
+                RDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                true,
+            ) => simulate_dtl_per_species_batch(
+                species_tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                self.alpha,
+                self.repl,
+                n,
+                self.require_extant,
+                rng,
+            ),
+            (RDtlRates::PerBranch(branch_rates), false) => {
+                crate::dtl::simulate_dtl_batch_with_branch_rates(
+                    species_tree,
+                    branch_rates.clone(),
+                    self.alpha,
+                    self.repl,
+                    n,
+                    self.require_extant,
+                    rng,
+                )
+            }
+            (RDtlRates::PerBranch(branch_rates), true) => {
+                crate::dtl::simulate_dtl_per_species_batch_with_branch_rates(
+                    species_tree,
+                    branch_rates.clone(),
+                    self.alpha,
+                    self.repl,
+                    n,
+                    self.require_extant,
+                    rng,
+                )
+            }
+        }
+        .map_err(|e| Error::Other(e.to_string()))
+    }
+
+    /// Build a lazy iterator that yields `n` gene trees one at a time.
+    fn stream<'a>(
+        &self,
+        species_tree: &FlatTree,
+        per_species: bool,
+        n: usize,
+        rng: &'a mut StdRng,
+    ) -> Result<crate::dtl::DtlSimIter<'a, StdRng>> {
+        let origin_species = species_tree.root;
+        match (&self.rates, per_species) {
+            (
+                RDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                false,
+            ) => simulate_dtl_iter(
+                species_tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                self.alpha,
+                self.repl,
+                n,
+                self.require_extant,
+                rng,
+            ),
+            (
+                RDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                true,
+            ) => simulate_dtl_per_species_iter(
+                species_tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                self.alpha,
+                self.repl,
+                n,
+                self.require_extant,
+                rng,
+            ),
+            (RDtlRates::PerBranch(branch_rates), false) => {
+                crate::dtl::simulate_dtl_iter_with_branch_rates(
+                    species_tree,
+                    branch_rates.clone(),
+                    self.alpha,
+                    self.repl,
+                    n,
+                    self.require_extant,
+                    rng,
+                )
+            }
+            (RDtlRates::PerBranch(branch_rates), true) => {
+                crate::dtl::simulate_dtl_per_species_iter_with_branch_rates(
+                    species_tree,
+                    branch_rates.clone(),
+                    self.alpha,
+                    self.repl,
+                    n,
+                    self.require_extant,
+                    rng,
+                )
+            }
+        }
+        .map_err(|e| Error::Other(e.to_string()))
+    }
+}
+
+/// Helper: unwrap a length-1 numeric argument used as a whole-tree rate.
+fn single_rate(name: &str, values: &[f64]) -> Result<f64> {
+    match values {
+        [value] => Ok(*value),
+        _ => Err(format!(
+            "{} must be a single number ({} values supplied); \
+             pass origination_probability to use per-branch rate vectors",
+            name,
+            values.len()
+        )
+        .into()),
+    }
+}
+
+/// Helper: render one simulated gene tree as the R list the bindings return.
+fn gene_tree_to_rlist(
+    species_tree: &FlatTree,
+    rec_tree: &RecTree,
+    events: &[crate::dtl::DTLEvent],
+) -> Result<List> {
+    let gt_list = rectree_to_rlist(
+        species_tree,
+        &rec_tree.gene_tree,
+        &rec_tree.node_mapping,
+        &rec_tree.event_mapping,
+    )?;
+    gt_list.set_attrib("dtl_events", dtl_events_to_rlist(events, species_tree))?;
+    Ok(gt_list)
+}
+
+/// Helper: render a batch of simulated gene trees as a list of R lists.
+fn gene_trees_to_rlist(
+    species_tree: &FlatTree,
+    rec_trees: &[RecTree],
+    all_events: &[Vec<crate::dtl::DTLEvent>],
+) -> Result<List> {
+    let gene_tree_lists: Vec<List> = rec_trees
+        .iter()
+        .zip(all_events.iter())
+        .map(|(rec_tree, events)| gene_tree_to_rlist(species_tree, rec_tree, events))
+        .collect::<Result<Vec<List>>>()?;
+    Ok(List::from_values(gene_tree_lists))
+}
