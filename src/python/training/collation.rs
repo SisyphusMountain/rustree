@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::bd::simulate_bd_tree_bwd;
 use crate::dtl::simulate_dtl_per_species;
+use crate::error::RustreeError;
 use crate::node::{remap_gene_tree_indices, Event, RecTree};
 use crate::sampling::extract_extant_subtree;
 use crate::sampling::extract_induced_subtree;
@@ -293,16 +294,21 @@ pub fn build_otf_batch(
     // Python object interaction.  Releasing the GIL here lets other Python
     // threads (prefetcher producers, GPU transfer thread) run concurrently.
     let sample_order_owned = sample_order.to_owned();
-    let result_or_err = py.allow_threads(move || -> Result<_, String> {
+    let result_or_err = py.allow_threads(move || -> Result<_, RustreeError> {
         let sample_order: &str = &sample_order_owned;
 
         // 1. Simulate species tree
         let mut sp_rng = StdRng::seed_from_u64(sp_seed);
-        let (mut sp_tree_raw, _) = simulate_bd_tree_bwd(n_sp, lambda_birth, mu_death, &mut sp_rng)?;
+        // `simulate_bd_tree_bwd` still returns `Result<_, String>`; wrap it at
+        // this boundary until src/simulation/bd/simulation.rs is migrated.
+        let (mut sp_tree_raw, _) = simulate_bd_tree_bwd(n_sp, lambda_birth, mu_death, &mut sp_rng)
+            .map_err(RustreeError::from_string_error)?;
         sp_tree_raw.assign_depths();
         let sp_tree_raw_arc = Arc::new(sp_tree_raw);
         let (extant_sp, _) = extract_extant_subtree(&sp_tree_raw_arc).ok_or_else(|| {
-            "build_otf_batch: failed to extract extant species subtree".to_string()
+            RustreeError::Tree(
+                "build_otf_batch: failed to extract extant species subtree".to_string(),
+            )
         })?;
         let extant_sp_arc = Arc::new(extant_sp);
         let n_sp_nodes = extant_sp_arc.nodes.len();
@@ -384,10 +390,10 @@ pub fn build_otf_batch(
                         new_event_mapping,
                     ));
                 }
-                Err(format!(
+                Err(RustreeError::Simulation(format!(
                     "build_otf_batch: gene tree slot {} failed after {} retries",
                     i, max_retries
-                ))
+                )))
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -792,7 +798,7 @@ pub fn build_inference_batch(
     let n_sp_nodes = base.species_names.len();
     let sample_order_owned = sample_order.to_owned();
 
-    let result_or_err = py.allow_threads(move || -> Result<_, String> {
+    let result_or_err = py.allow_threads(move || -> Result<_, RustreeError> {
         let sample_order: &str = &sample_order_owned;
 
         // Build species tensors (single copy)
