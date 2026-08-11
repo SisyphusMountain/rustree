@@ -11,9 +11,7 @@ use crate::dtl::{count_extant_genes, DTLConfig};
 use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};
 use crate::simulation::dtl::gillespie::{simulate_dtl_gillespie, DTLMode};
-use crate::simulation::dtl::stream::{
-    simulate_dtl_gillespie_prepared, PreparedDtlRuntime, MAX_EXTANT_ATTEMPTS,
-};
+use crate::simulation::dtl::stream::{PreparedDtlRuntime, MAX_EXTANT_ATTEMPTS};
 
 use super::forest::PyGeneForest;
 use super::gene_tree::PyGeneTree;
@@ -90,33 +88,18 @@ impl PyDtlSimIter {
 
         let mut attempts = 0;
         loop {
-            let lca_ref = self.lca_depths.as_deref();
-            let result = if self.config.uses_branch_rates() {
-                simulate_dtl_gillespie_prepared(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &self.runtime,
-                    &mut self.rng,
-                )
-            } else {
-                simulate_dtl_gillespie(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &mut self.rng,
-                )
-            };
+            let result = simulate_dtl_gillespie(
+                self.mode,
+                &self.species_arc,
+                &self.species_events,
+                &self.depths,
+                &self.contemporaneity,
+                self.lca_depths.as_deref(),
+                self.origin_species,
+                &self.config,
+                &self.runtime,
+                &mut self.rng,
+            );
 
             match result {
                 Ok((mut rec_tree, events)) => {
