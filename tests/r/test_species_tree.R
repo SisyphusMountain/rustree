@@ -41,6 +41,59 @@ assert_length <- function(vec, expected_len, msg = "") {
   }
 }
 
+# ---------------------------------------------------------------------------
+# Leaf-count vocabulary.
+#
+# simulate_species_tree(n, ...) simulates a birth-death tree with exactly `n`
+# EXTANT species (Stadler 2011 backward algorithm, src/simulation/bd/
+# simulation.rs).  Lineages that went extinct before the present are kept in
+# the tree as terminal nodes tagged bd_event == "Extinction".
+#
+# tree_num_leaves() is purely topological: it counts every node with no
+# children, i.e. extant + extinct terminals.  So tree_num_leaves() >= n, with
+# equality only when the simulation happened to draw zero extinctions.  For
+# example simulate_species_tree(30, 1.0, 0.3, seed = 42) yields 49 terminal
+# nodes = 30 extant + 19 extinct (and 97 nodes total = 2 * 49 - 1).
+#
+# This matches the Python binding: SpeciesTree.num_leaves() uses the same
+# topological filter, and tests/python/test_species_tree.py asserts
+# `num_leaves() >= n` for exactly this reason.
+#
+# There is no R helper that returns the extant count, so tests read the
+# bd_event column directly.  (Python has SpeciesTree.sample_extant(); the R
+# surface does not expose an equivalent -- see the report.)
+# ---------------------------------------------------------------------------
+num_extant_leaves <- function(tree) {
+  if (is.null(tree$bd_event)) {
+    stop("tree has no bd_event column; extant count is undefined for it")
+  }
+  sum(tree$bd_event == "Leaf", na.rm = TRUE)
+}
+
+num_extinct_leaves <- function(tree) {
+  if (is.null(tree$bd_event)) {
+    stop("tree has no bd_event column; extinct count is undefined for it")
+  }
+  sum(tree$bd_event == "Extinction", na.rm = TRUE)
+}
+
+# Every simulated tree must satisfy these, for any seed and any rates.
+assert_bd_tree_invariants <- function(tree, n) {
+  extant <- num_extant_leaves(tree)
+  extinct <- num_extinct_leaves(tree)
+  terminals <- tree_num_leaves(tree)
+  total <- length(tree$name)
+
+  assert_equal(extant, n, "simulation must produce exactly n extant species")
+  assert_equal(terminals, as.integer(extant + extinct),
+               "tree_num_leaves() must count extant + extinct terminals")
+  assert_true(terminals >= n, "terminal nodes cannot be fewer than extant species")
+  # The backward process only ever creates binary internal nodes, so the tree
+  # is strictly bifurcating: total nodes == 2 * terminals - 1.
+  assert_equal(total, as.integer(2 * terminals - 1),
+               "simulated tree must be strictly bifurcating")
+}
+
 # Create temp directory for file tests
 temp_dir <- tempdir()
 
@@ -52,21 +105,31 @@ cat("=== Species Tree Function Tests ===\n\n")
 cat("--- simulate_species_tree tests ---\n")
 
 run_test("simulate_species_tree: basic n=5", {
-  tree <- simulate_species_tree(5L, 1.0, 0.3)
-  num_leaves <- tree_num_leaves(tree)
-  assert_equal(num_leaves, 5L)
+  tree <- simulate_species_tree(5L, 1.0, 0.3, seed = 1001L)
+  assert_bd_tree_invariants(tree, 5L)
 })
 
 run_test("simulate_species_tree: n=20", {
-  tree <- simulate_species_tree(20L, 1.0, 0.3)
-  num_leaves <- tree_num_leaves(tree)
-  assert_equal(num_leaves, 20L)
+  tree <- simulate_species_tree(20L, 1.0, 0.3, seed = 1002L)
+  assert_bd_tree_invariants(tree, 20L)
 })
 
 run_test("simulate_species_tree: n=100", {
-  tree <- simulate_species_tree(100L, 1.0, 0.3)
-  num_leaves <- tree_num_leaves(tree)
-  assert_equal(num_leaves, 100L)
+  tree <- simulate_species_tree(100L, 1.0, 0.3, seed = 1003L)
+  assert_bd_tree_invariants(tree, 100L)
+})
+
+run_test("simulate_species_tree: extinct lineages are retained in the tree", {
+  # With mu/lambda = 0.3 and n = 30 the process is essentially certain to draw
+  # at least one extinction, so tree_num_leaves() must exceed n.  This is the
+  # assertion that pins the extant-vs-terminal distinction: if tree_num_leaves()
+  # were ever changed to count extant species only, this test fails.
+  tree <- simulate_species_tree(30L, 1.0, 0.3, seed = 42L)
+  assert_bd_tree_invariants(tree, 30L)
+  assert_true(num_extinct_leaves(tree) > 0,
+              "a 30-species birth-death tree should contain extinct lineages")
+  assert_true(tree_num_leaves(tree) > 30L,
+              "tree_num_leaves() must include extinct terminals, so it exceeds n")
 })
 
 run_test("simulate_species_tree: reproducibility with same seed", {
@@ -100,8 +163,8 @@ run_test("simulate_species_tree: tree has expected structure", {
 run_test("simulate_species_tree: different lambda/mu rates", {
   tree1 <- simulate_species_tree(10L, 2.0, 0.5, seed = 42L)
   tree2 <- simulate_species_tree(10L, 1.0, 0.1, seed = 42L)
-  assert_equal(tree_num_leaves(tree1), 10L)
-  assert_equal(tree_num_leaves(tree2), 10L)
+  assert_bd_tree_invariants(tree1, 10L)
+  assert_bd_tree_invariants(tree2, 10L)
 })
 
 run_test("simulate_species_tree: error on invalid n", {
@@ -249,12 +312,12 @@ cat("\n--- tree_num_leaves tests ---\n")
 
 run_test("tree_num_leaves: simulated tree n=5", {
   tree <- simulate_species_tree(5L, 1.0, 0.3, seed = 42L)
-  assert_equal(tree_num_leaves(tree), 5L)
+  assert_bd_tree_invariants(tree, 5L)
 })
 
 run_test("tree_num_leaves: simulated tree n=50", {
   tree <- simulate_species_tree(50L, 1.0, 0.3, seed = 42L)
-  assert_equal(tree_num_leaves(tree), 50L)
+  assert_bd_tree_invariants(tree, 50L)
 })
 
 run_test("tree_num_leaves: parsed tree 2 leaves", {
@@ -298,11 +361,20 @@ run_test("tree_leaf_names: parsed tree with 4 leaves", {
 run_test("tree_leaf_names: simulated tree has numeric names", {
   tree <- simulate_species_tree(5L, 1.0, 0.3, seed = 42L)
   leaf_names <- tree_leaf_names(tree)
-  assert_length(leaf_names, 5)
+  # tree_leaf_names() lists every terminal node, extinct ones included, so its
+  # length tracks tree_num_leaves(), not n.
+  assert_length(leaf_names, tree_num_leaves(tree))
+  assert_true(length(leaf_names) >= 5, "at least the 5 extant species must be listed")
   # Simulated trees have numeric names starting from 0
   for (name in leaf_names) {
     assert_true(!is.na(as.numeric(name)), paste("Leaf name should be numeric:", name))
   }
+  # Names 0..n-1 are the extant species (handle_initial_nodes creates them first).
+  extant_names <- tree$name[which(tree$bd_event == "Leaf")]
+  assert_true(all(as.character(0:4) %in% extant_names),
+              "extant species must be named 0..n-1")
+  assert_true(all(extant_names %in% leaf_names),
+              "every extant species must appear in tree_leaf_names()")
 })
 
 run_test("tree_leaf_names: count matches tree_num_leaves", {
@@ -410,14 +482,22 @@ run_test("save_bd_events_csv: event types are valid", {
   }
 })
 
-run_test("save_bd_events_csv: leaf events match leaf count", {
+run_test("save_bd_events_csv: leaf events match extant species count", {
   tree <- simulate_species_tree(10L, 1.0, 0.3, seed = 42L)
   filepath <- file.path(temp_dir, "test_events5.csv")
   save_bd_events_csv(tree, filepath)
 
   df <- read.csv(filepath)
+  # "Leaf" events are the extant species only; extinct terminals get their own
+  # "Extinction" event.  Together they account for every terminal node.
   leaf_events <- sum(df$event_type == "Leaf")
-  assert_equal(leaf_events, tree_num_leaves(tree))
+  extinction_events <- sum(df$event_type == "Extinction")
+  assert_equal(leaf_events, 10L)
+  assert_equal(leaf_events, num_extant_leaves(tree))
+  assert_equal(extinction_events, num_extinct_leaves(tree))
+  assert_equal(as.integer(leaf_events + extinction_events), tree_num_leaves(tree))
+  assert_equal(sum(df$event_type == "Speciation"),
+               as.integer(tree_num_leaves(tree) - 1L))
 })
 
 run_test("save_bd_events_csv: times are numeric", {
@@ -492,33 +572,40 @@ cat("\n--- Edge case tests ---\n")
 
 run_test("edge case: single leaf tree simulation", {
   tree <- simulate_species_tree(1L, 1.0, 0.3, seed = 42L)
-  assert_equal(tree_num_leaves(tree), 1L)
+  assert_bd_tree_invariants(tree, 1L)
 })
 
 run_test("edge case: large tree n=200", {
   tree <- simulate_species_tree(200L, 1.0, 0.3, seed = 42L)
-  assert_equal(tree_num_leaves(tree), 200L)
+  assert_bd_tree_invariants(tree, 200L)
 })
 
 run_test("edge case: low extinction rate (mu near 0)", {
   tree <- simulate_species_tree(10L, 1.0, 0.001, seed = 42L)
-  assert_equal(tree_num_leaves(tree), 10L)
+  assert_bd_tree_invariants(tree, 10L)
+  # mu/lambda = 0.001: extinctions are possible but very rare, so the terminal
+  # count should stay at (or barely above) the extant count.
+  assert_true(tree_num_leaves(tree) <= 15L,
+              "near-zero extinction should yield almost no extinct terminals")
 })
 
 run_test("edge case: high speciation rate", {
   tree <- simulate_species_tree(10L, 10.0, 1.0, seed = 42L)
-  assert_equal(tree_num_leaves(tree), 10L)
+  assert_bd_tree_invariants(tree, 10L)
 })
 
 run_test("edge case: tree structure consistency", {
   tree <- simulate_species_tree(10L, 1.0, 0.3, seed = 42L)
-  # For a binary tree with n leaves, there should be n-1 internal nodes
-  # Total nodes = 2n - 1 (for a fully binary tree without extinctions)
-  # But with extinctions, we may have more nodes
+  # The backward birth-death process only creates binary internal nodes, so the
+  # tree is strictly bifurcating over ALL terminal nodes (extant and extinct):
+  # total == 2 * terminals - 1 exactly, not merely >=.
   total_nodes <- length(tree$name)
   num_leaves <- tree_num_leaves(tree)
-  assert_true(total_nodes >= 2 * num_leaves - 1,
-              "Total nodes should be at least 2n-1 for n leaves")
+  assert_equal(total_nodes, as.integer(2 * num_leaves - 1),
+               "Total nodes should be exactly 2L-1 for L terminal nodes")
+  assert_equal(as.integer(sum(tree$bd_event == "Speciation", na.rm = TRUE)),
+               as.integer(num_leaves - 1L),
+               "Internal nodes should all be Speciation events")
 })
 
 run_test("edge case: branch lengths are non-negative", {
