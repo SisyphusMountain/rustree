@@ -2,6 +2,7 @@
 // The functions in this repo act on the branch lengths
 // and depths of nodes in phylogenetic trees.
 
+use crate::error::RustreeError;
 use crate::node::{FlatTree, Node, TraversalOrder};
 use std::str::FromStr;
 
@@ -15,16 +16,16 @@ pub enum DistanceType {
 }
 
 impl FromStr for DistanceType {
-    type Err = String;
+    type Err = RustreeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "topological" => Ok(DistanceType::Topological),
             "metric" => Ok(DistanceType::Metric),
-            _ => Err(format!(
+            _ => Err(RustreeError::Validation(format!(
                 "Unknown distance type '{}'. Valid values: topological, metric",
                 s
-            )),
+            ))),
         }
     }
 }
@@ -88,10 +89,12 @@ impl LcaTable {
     }
 
     /// Build an LCA lookup table for the given tree.
-    pub fn try_new(tree: &FlatTree) -> Result<Self, String> {
+    pub fn try_new(tree: &FlatTree) -> Result<Self, RustreeError> {
         let n = tree.nodes.len();
         if n == 0 {
-            return Err("Cannot build LCA table for empty tree".to_string());
+            return Err(RustreeError::Tree(
+                "Cannot build LCA table for empty tree".to_string(),
+            ));
         }
 
         let (euler, euler_depth, first) = Self::euler_tour(tree);
@@ -303,10 +306,12 @@ impl Node {
     }
 
     /// Updates branch lengths from assigned depths.
-    pub fn try_depths_to_lengths(&mut self, parent_depth: f64) -> Result<(), String> {
+    pub fn try_depths_to_lengths(&mut self, parent_depth: f64) -> Result<(), RustreeError> {
         let depth = self.depth.ok_or_else(|| {
-            "depths must be assigned before calling depths_to_lengths() - call assign_depths() first"
-                .to_string()
+            RustreeError::Tree(
+                "depths must be assigned before calling depths_to_lengths() - call assign_depths() first"
+                    .to_string(),
+            )
         })?;
         self.length = depth - parent_depth;
 
@@ -340,19 +345,17 @@ impl FlatTree {
         let root_length = self.nodes[root_index].length;
         self.nodes[root_index].depth = Some(root_length);
 
-        let mut stack = vec![root_index];
+        // The stack carries each node's depth alongside its index, so this traversal
+        // never has to re-read (and unwrap) a depth it has just written.
+        let mut stack = vec![(root_index, root_length)];
 
-        while let Some(node_index) = stack.pop() {
-            let current_depth = self.nodes[node_index].depth.expect(
-                "depths must be assigned before calling this function - call assign_depths() first",
-            );
-
+        while let Some((node_index, current_depth)) = stack.pop() {
             // Process left child
             if let Some(left_index) = self.nodes[node_index].left_child {
                 let left_length = self.nodes[left_index].length;
                 let left_depth = current_depth + left_length;
                 self.nodes[left_index].depth = Some(left_depth);
-                stack.push(left_index);
+                stack.push((left_index, left_depth));
             }
 
             // Process right child
@@ -360,7 +363,7 @@ impl FlatTree {
                 let right_length = self.nodes[right_index].length;
                 let right_depth = current_depth + right_length;
                 self.nodes[right_index].depth = Some(right_depth);
-                stack.push(right_index);
+                stack.push((right_index, right_depth));
             }
         }
     }
@@ -413,13 +416,13 @@ impl FlatTree {
     }
 
     /// Computes time interval durations, returning an error if depths are missing.
-    pub fn try_make_intervals(&self) -> Result<Vec<f64>, String> {
+    pub fn try_make_intervals(&self) -> Result<Vec<f64>, RustreeError> {
         let depths = self.make_subdivision();
         if depths.is_empty() {
-            return Err(
+            return Err(RustreeError::Tree(
                 "no assigned depths found. Call assign_depths() before computing intervals."
                     .to_string(),
-            );
+            ));
         }
         let mut intervals: Vec<f64> = Vec::with_capacity(depths.len());
         intervals.push(0.0);
@@ -520,21 +523,21 @@ impl FlatTree {
     }
 
     /// Builds contemporaneity intervals, returning an error if depths are missing.
-    pub fn try_find_contemporaneity(&self, depths: &[f64]) -> Result<Vec<Vec<usize>>, String> {
+    pub fn try_find_contemporaneity(
+        &self,
+        depths: &[f64],
+    ) -> Result<Vec<Vec<usize>>, RustreeError> {
         if depths.is_empty() {
-            return Err(
+            return Err(RustreeError::Tree(
                 "depth subdivision is empty. Call assign_depths() before finding contemporaneity."
                     .to_string(),
-            );
+            ));
         }
 
         let mut contemporaneity: Vec<Vec<usize>> = vec![Vec::new(); depths.len()];
         for (i, node) in self.nodes.iter().enumerate() {
             let node_depth = node.depth.ok_or_else(|| {
-                format!(
-                    "Node {} has no assigned depth. Call assign_depths() before finding contemporaneity.",
-                    i
-                )
+                RustreeError::missing_depth("find_contemporaneity", i, node.name.clone())
             })?;
             let start_time = node_depth - node.length;
             let end_time = node_depth;
@@ -573,19 +576,19 @@ impl FlatTree {
     ///
     /// # Returns
     /// The index of the lowest common ancestor.
-    pub fn find_lca(&self, node_a: usize, node_b: usize) -> Result<usize, String> {
+    pub fn find_lca(&self, node_a: usize, node_b: usize) -> Result<usize, RustreeError> {
         let n = self.nodes.len();
         if node_a >= n {
-            return Err(format!(
+            return Err(RustreeError::Index(format!(
                 "node_a index {} is out of bounds (tree has {} nodes)",
                 node_a, n
-            ));
+            )));
         }
         if node_b >= n {
-            return Err(format!(
+            return Err(RustreeError::Index(format!(
                 "node_b index {} is out of bounds (tree has {} nodes)",
                 node_b, n
-            ));
+            )));
         }
 
         // Collect ancestors of node_a (including itself)
@@ -605,10 +608,10 @@ impl FlatTree {
             current = self.nodes[idx].parent;
         }
 
-        Err(format!(
+        Err(RustreeError::Tree(format!(
             "No common ancestor found for nodes {} and {}",
             node_a, node_b
-        ))
+        )))
     }
 
     /// Precomputes a matrix of LCA depths for all node pairs.
@@ -621,19 +624,27 @@ impl FlatTree {
     ///
     /// # Returns
     /// A symmetric matrix where `result[i][j]` = depth of LCA(i, j).
+    ///
+    /// NOTE: this is the last function in this module still returning
+    /// `Result<_, String>`. It cannot be migrated to `RustreeError` in isolation
+    /// because `src/simulation/dtl/utils.rs` wraps its error with
+    /// `.map_err(RustreeError::Simulation)`, which only accepts a `String`.
+    /// Migrating this signature requires deleting that one `.map_err` line.
     pub fn precompute_lca_depths(&self) -> Result<Vec<Vec<f64>>, String> {
         let n = self.nodes.len();
-        let lca_table = LcaTable::try_new(self)?;
+        let lca_table = LcaTable::try_new(self).map_err(|e| e.to_string())?;
         let mut lca_depths = vec![vec![0.0; n]; n];
 
         for (i, row) in lca_depths.iter_mut().enumerate() {
             for (j, cell) in row.iter_mut().enumerate().skip(i) {
                 let lca = lca_table.lca(i, j);
                 let depth = self.nodes[lca].depth.ok_or_else(|| {
-                    format!(
-                        "Node {} has no assigned depth. Call assign_depths() before computing distances.",
-                        lca
+                    RustreeError::missing_depth(
+                        "precompute_lca_depths",
+                        lca,
+                        self.nodes[lca].name.clone(),
                     )
+                    .to_string()
                 })?;
                 *cell = depth;
             }
@@ -658,15 +669,19 @@ impl FlatTree {
     ///
     /// # Returns
     /// A vector of node indices representing the path from node to ancestor (inclusive)
-    fn path_to_ancestor(&self, node_idx: usize, ancestor_idx: usize) -> Result<Vec<usize>, String> {
+    fn path_to_ancestor(
+        &self,
+        node_idx: usize,
+        ancestor_idx: usize,
+    ) -> Result<Vec<usize>, RustreeError> {
         let mut path = vec![node_idx];
         let mut current = node_idx;
         while current != ancestor_idx {
             current = self.nodes[current].parent.ok_or_else(|| {
-                format!(
+                RustreeError::Tree(format!(
                     "Broken parent chain from node {} to ancestor {}",
                     node_idx, ancestor_idx
-                )
+                ))
             })?;
             path.push(current);
         }
@@ -687,7 +702,7 @@ impl FlatTree {
         node_a: usize,
         node_b: usize,
         distance_type: DistanceType,
-    ) -> Result<f64, String> {
+    ) -> Result<f64, RustreeError> {
         if node_a == node_b {
             return Ok(0.0);
         }
@@ -712,7 +727,10 @@ impl FlatTree {
                 while current != lca {
                     distance += self.nodes[current].length;
                     current = self.nodes[current].parent.ok_or_else(|| {
-                        format!("Broken parent chain from node {} to LCA {}", node_a, lca)
+                        RustreeError::Tree(format!(
+                            "Broken parent chain from node {} to LCA {}",
+                            node_a, lca
+                        ))
                     })?;
                 }
 
@@ -721,7 +739,10 @@ impl FlatTree {
                 while current != lca {
                     distance += self.nodes[current].length;
                     current = self.nodes[current].parent.ok_or_else(|| {
-                        format!("Broken parent chain from node {} to LCA {}", node_b, lca)
+                        RustreeError::Tree(format!(
+                            "Broken parent chain from node {} to LCA {}",
+                            node_b, lca
+                        ))
                     })?;
                 }
 
@@ -750,7 +771,7 @@ impl FlatTree {
         &self,
         distance_type: DistanceType,
         leaves_only: bool,
-    ) -> Result<Vec<PairwiseDistance<'_>>, String> {
+    ) -> Result<Vec<PairwiseDistance<'_>>, RustreeError> {
         let indices: Vec<usize> = if leaves_only {
             // Get only leaf node indices
             self.nodes
@@ -765,7 +786,9 @@ impl FlatTree {
         };
 
         let n = indices.len();
-        let mut distances = Vec::with_capacity(n * (n - 1) / 2);
+        // `n` can legitimately be 0 (empty tree, or `leaves_only` on a tree with no
+        // leaves), so guard the pair count against usize underflow.
+        let mut distances = Vec::with_capacity(n * n.saturating_sub(1) / 2);
 
         for (pos_i, &i) in indices.iter().enumerate() {
             for &j in &indices[pos_i + 1..] {
@@ -791,7 +814,7 @@ impl FlatTree {
     pub fn pairwise_distance_matrix(
         &self,
         distance_type: DistanceType,
-    ) -> Result<Vec<Vec<f64>>, String> {
+    ) -> Result<Vec<Vec<f64>>, RustreeError> {
         let n = self.nodes.len();
         let mut matrix = vec![vec![0.0; n]; n];
 
@@ -970,7 +993,7 @@ mod tests {
         let tree = nodes.pop().unwrap().to_flat_tree();
 
         let err = tree.try_find_contemporaneity(&[0.0, 1.0]).unwrap_err();
-        assert!(err.contains("no assigned depth"));
+        assert!(err.to_string().contains("no assigned depth"));
     }
 
     #[test]
@@ -978,7 +1001,7 @@ mod tests {
         let tree = make_tree("(A:1,B:1):0;");
 
         let err = tree.try_find_contemporaneity(&[]).unwrap_err();
-        assert!(err.contains("depth subdivision is empty"));
+        assert!(err.to_string().contains("depth subdivision is empty"));
     }
 
     #[test]
@@ -1008,7 +1031,7 @@ mod tests {
         };
 
         let err = tree.path_to_ancestor(0, 1).unwrap_err();
-        assert!(err.contains("Broken parent chain"));
+        assert!(err.to_string().contains("Broken parent chain"));
     }
 
     // ================================================================

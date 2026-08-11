@@ -1,3 +1,4 @@
+use crate::error::RustreeError;
 use crate::node::gene_forest::GeneForest;
 use crate::node::{map_by_topology, FlatTree, RecTree};
 /// ALERax integration module for gene tree reconciliation
@@ -142,19 +143,19 @@ pub struct AleRaxForestResult {
 }
 
 /// Check if ALERax is installed and accessible
-fn check_alerax_installed(alerax_path: &str) -> Result<(), String> {
+fn check_alerax_installed(alerax_path: &str) -> Result<(), RustreeError> {
     // ALERax doesn't support --version, so just try to run it with --help
     // If it fails to execute at all, we know it's not installed
     Command::new(alerax_path)
         .arg("--help")
         .output()
         .map_err(|_| {
-            format!(
+            RustreeError::ExternalTool(format!(
                 "ALERax not found at '{}'. Please install ALERax:
   conda install -c bioconda alerax
   or download from: https://github.com/BenoitMorel/AleRax",
                 alerax_path
-            )
+            ))
         })?;
     Ok(())
 }
@@ -168,10 +169,12 @@ fn extract_species_from_gene_name(gene_name: &str) -> String {
 pub fn validate_inputs(
     species_tree: &FlatTree,
     gene_trees: &[(String, String)], // (family_name, newick_string)
-) -> Result<(), String> {
+) -> Result<(), RustreeError> {
     // Check species tree is valid
     if species_tree.nodes.is_empty() {
-        return Err("Species tree is empty".to_string());
+        return Err(RustreeError::Validation(
+            "Species tree is empty".to_string(),
+        ));
     }
 
     let species_leaf_names: HashSet<String> = species_tree
@@ -182,7 +185,9 @@ pub fn validate_inputs(
         .collect();
 
     if species_leaf_names.is_empty() {
-        return Err("Species tree has no leaves".to_string());
+        return Err(RustreeError::Validation(
+            "Species tree has no leaves".to_string(),
+        ));
     }
 
     validate_gene_tree_inputs(&species_leaf_names, gene_trees)?;
@@ -193,7 +198,7 @@ pub fn validate_inputs(
 fn validate_gene_tree_inputs(
     species_leaf_names: &HashSet<String>,
     gene_trees: &[(String, String)],
-) -> Result<(), String> {
+) -> Result<(), RustreeError> {
     for (family_name, newick) in gene_trees {
         inspect_gene_tree_for_alerax(species_leaf_names, family_name, newick)?;
     }
@@ -204,18 +209,22 @@ fn inspect_gene_tree_for_alerax(
     species_leaf_names: &HashSet<String>,
     family_name: &str,
     newick: &str,
-) -> Result<Option<SkippedAleRaxFamily>, String> {
+) -> Result<Option<SkippedAleRaxFamily>, RustreeError> {
     let parseable_newick = if newick.trim().ends_with(';') {
         newick.trim().to_string()
     } else {
         format!("{};", newick.trim())
     };
-    let mut nodes = crate::newick::parse_newick(&parseable_newick)
-        .map_err(|e| format!("Failed to parse gene tree '{}': {}", family_name, e))?;
+    let mut nodes = crate::newick::parse_newick(&parseable_newick).map_err(|e| {
+        RustreeError::Parse(format!(
+            "Failed to parse gene tree '{}': {}",
+            family_name, e
+        ))
+    })?;
 
-    let root = nodes
-        .pop()
-        .ok_or_else(|| format!("Gene tree for family '{}' is empty", family_name))?;
+    let root = nodes.pop().ok_or_else(|| {
+        RustreeError::Parse(format!("Gene tree for family '{}' is empty", family_name))
+    })?;
 
     let gene_tree = root.to_flat_tree();
 
@@ -238,10 +247,10 @@ fn inspect_gene_tree_for_alerax(
     unmapped.sort();
 
     if !unmapped.is_empty() {
-        return Err(format!(
+        return Err(RustreeError::Validation(format!(
             "Gene tree '{}' has leaves not in species tree: {:?}",
             family_name, unmapped
-        ));
+        )));
     }
 
     if leaf_count < MIN_ALERAX_LEAVES || species_count < MIN_ALERAX_LEAVES {
@@ -278,9 +287,11 @@ fn inspect_gene_tree_for_alerax(
 pub fn partition_gene_trees_for_alerax(
     species_tree: &FlatTree,
     gene_trees: &[(String, String)],
-) -> Result<AleRaxGeneTreePartition, String> {
+) -> Result<AleRaxGeneTreePartition, RustreeError> {
     if species_tree.nodes.is_empty() {
-        return Err("Species tree is empty".to_string());
+        return Err(RustreeError::Validation(
+            "Species tree is empty".to_string(),
+        ));
     }
 
     let species_leaf_names: HashSet<String> = species_tree
@@ -291,7 +302,9 @@ pub fn partition_gene_trees_for_alerax(
         .collect();
 
     if species_leaf_names.is_empty() {
-        return Err("Species tree has no leaves".to_string());
+        return Err(RustreeError::Validation(
+            "Species tree has no leaves".to_string(),
+        ));
     }
 
     let mut eligible = Vec::new();
@@ -334,7 +347,10 @@ fn create_families_file(families: &[GeneFamily]) -> String {
 }
 
 /// Prepare ALERax input files
-fn prepare_alerax_input(config: &AleRaxConfig, species_tree_newick: &str) -> Result<(), String> {
+fn prepare_alerax_input(
+    config: &AleRaxConfig,
+    species_tree_newick: &str,
+) -> Result<(), RustreeError> {
     // Write species tree to file (ensure it ends with semicolon)
     let species_newick = if species_tree_newick.trim().ends_with(';') {
         species_tree_newick.to_string()
@@ -342,8 +358,9 @@ fn prepare_alerax_input(config: &AleRaxConfig, species_tree_newick: &str) -> Res
         format!("{};", species_tree_newick.trim())
     };
 
-    fs::write(&config.species_tree_path, species_newick)
-        .map_err(|e| format!("Failed to write species tree file: {}", e))?;
+    fs::write(&config.species_tree_path, species_newick).map_err(|e| {
+        RustreeError::ExternalTool(format!("Failed to write species tree file: {}", e))
+    })?;
 
     // Write each gene tree to file (ensure they end with semicolon)
     for family in &config.families {
@@ -354,17 +371,17 @@ fn prepare_alerax_input(config: &AleRaxConfig, species_tree_newick: &str) -> Res
         };
 
         fs::write(&family.gene_tree_path, gene_newick).map_err(|e| {
-            format!(
+            RustreeError::ExternalTool(format!(
                 "Failed to write gene tree for family '{}': {}",
                 family.name, e
-            )
+            ))
         })?;
     }
 
     // Create families.txt file
     let families_txt = create_families_file(&config.families);
     fs::write(&config.families_file_path, families_txt)
-        .map_err(|e| format!("Failed to write families file: {}", e))?;
+        .map_err(|e| RustreeError::ExternalTool(format!("Failed to write families file: {}", e)))?;
 
     Ok(())
 }
@@ -393,48 +410,57 @@ fn build_alerax_command(config: &AleRaxConfig) -> Command {
 }
 
 /// Parse ALERax rates file (D L T)
-fn parse_rates_file(path: &Path) -> Result<(f64, f64, f64), String> {
-    let content =
-        fs::read_to_string(path).map_err(|e| format!("Failed to read rates file: {}", e))?;
+fn parse_rates_file(path: &Path) -> Result<(f64, f64, f64), RustreeError> {
+    let content = fs::read_to_string(path)
+        .map_err(|e| RustreeError::ExternalTool(format!("Failed to read rates file: {}", e)))?;
 
     let lines: Vec<&str> = content.lines().collect();
     if lines.len() < 2 {
-        return Err("Invalid rates file format (expected at least 2 lines)".to_string());
+        return Err(RustreeError::Parse(
+            "Invalid rates file format (expected at least 2 lines)".to_string(),
+        ));
     }
 
     // Line 1: "D L T"
     // Line 2: "0.098 1e-10 0.066"
     let values: Vec<&str> = lines[1].split_whitespace().collect();
     if values.len() != 3 {
-        return Err(format!("Expected 3 rate values, found {}", values.len()));
+        return Err(RustreeError::Parse(format!(
+            "Expected 3 rate values, found {}",
+            values.len()
+        )));
     }
 
-    let d = values[0]
-        .parse()
-        .map_err(|_| format!("Failed to parse duplication rate: {}", values[0]))?;
+    let d = values[0].parse().map_err(|_| {
+        RustreeError::Parse(format!("Failed to parse duplication rate: {}", values[0]))
+    })?;
     let l = values[1]
         .parse()
-        .map_err(|_| format!("Failed to parse loss rate: {}", values[1]))?;
-    let t = values[2]
-        .parse()
-        .map_err(|_| format!("Failed to parse transfer rate: {}", values[2]))?;
+        .map_err(|_| RustreeError::Parse(format!("Failed to parse loss rate: {}", values[1])))?;
+    let t = values[2].parse().map_err(|_| {
+        RustreeError::Parse(format!("Failed to parse transfer rate: {}", values[2]))
+    })?;
 
     Ok((d, l, t))
 }
 
 /// Parse ALERax per-family likelihoods file
-fn parse_likelihoods_file(path: &Path) -> Result<HashMap<String, f64>, String> {
-    let content =
-        fs::read_to_string(path).map_err(|e| format!("Failed to read likelihoods file: {}", e))?;
+fn parse_likelihoods_file(path: &Path) -> Result<HashMap<String, f64>, RustreeError> {
+    let content = fs::read_to_string(path).map_err(|e| {
+        RustreeError::ExternalTool(format!("Failed to read likelihoods file: {}", e))
+    })?;
 
     let mut likelihoods = HashMap::new();
     for line in content.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() == 2 {
             let family_name = parts[0].to_string();
-            let likelihood = parts[1]
-                .parse()
-                .map_err(|_| format!("Failed to parse likelihood for family {}", family_name))?;
+            let likelihood = parts[1].parse().map_err(|_| {
+                RustreeError::Parse(format!(
+                    "Failed to parse likelihood for family {}",
+                    family_name
+                ))
+            })?;
             likelihoods.insert(family_name, likelihood);
         }
     }
@@ -443,9 +469,10 @@ fn parse_likelihoods_file(path: &Path) -> Result<HashMap<String, f64>, String> {
 }
 
 /// Parse ALERax eventCounts file for a single sample
-fn parse_event_counts_file(path: &Path) -> Result<EventCounts, String> {
-    let content =
-        fs::read_to_string(path).map_err(|e| format!("Failed to read eventCounts file: {}", e))?;
+fn parse_event_counts_file(path: &Path) -> Result<EventCounts, RustreeError> {
+    let content = fs::read_to_string(path).map_err(|e| {
+        RustreeError::ExternalTool(format!("Failed to read eventCounts file: {}", e))
+    })?;
 
     let mut counts = EventCounts::default();
 
@@ -453,10 +480,9 @@ fn parse_event_counts_file(path: &Path) -> Result<EventCounts, String> {
         let parts: Vec<&str> = line.split(':').collect();
         if parts.len() == 2 {
             let event_type = parts[0].trim();
-            let count: f64 = parts[1]
-                .trim()
-                .parse()
-                .map_err(|_| format!("Failed to parse count for {}", event_type))?;
+            let count: f64 = parts[1].trim().parse().map_err(|_| {
+                RustreeError::Parse(format!("Failed to parse count for {}", event_type))
+            })?;
 
             match event_type {
                 "S" => counts.speciations = count,
@@ -476,9 +502,11 @@ fn parse_event_counts_file(path: &Path) -> Result<EventCounts, String> {
 }
 
 /// Parse ALERax transfers file for a single sample
-fn parse_transfers_file(path: &Path) -> Result<HashMap<String, HashMap<String, f64>>, String> {
-    let content =
-        fs::read_to_string(path).map_err(|e| format!("Failed to read transfers file: {}", e))?;
+fn parse_transfers_file(
+    path: &Path,
+) -> Result<HashMap<String, HashMap<String, f64>>, RustreeError> {
+    let content = fs::read_to_string(path)
+        .map_err(|e| RustreeError::ExternalTool(format!("Failed to read transfers file: {}", e)))?;
 
     let mut transfers: HashMap<String, HashMap<String, f64>> = HashMap::new();
 
@@ -492,9 +520,9 @@ fn parse_transfers_file(path: &Path) -> Result<HashMap<String, HashMap<String, f
         if parts.len() == 3 {
             let source = parts[0].to_string();
             let destination = parts[1].to_string();
-            let count: f64 = parts[2]
-                .parse()
-                .map_err(|_| format!("Failed to parse transfer count in line: {}", line))?;
+            let count: f64 = parts[2].parse().map_err(|_| {
+                RustreeError::Parse(format!("Failed to parse transfer count in line: {}", line))
+            })?;
 
             transfers
                 .entry(source)
@@ -544,7 +572,7 @@ fn aggregate_statistics(
     family_name: &str,
     num_samples: usize,
     reconciled_trees: &[RecTree],
-) -> Result<ReconciliationStatistics, String> {
+) -> Result<ReconciliationStatistics, RustreeError> {
     let reconciliation_dir = output_dir.join("reconciliations").join("all");
 
     // Aggregate event counts across samples
@@ -659,7 +687,7 @@ fn parse_alerax_results(
     output_dir: &Path,
     families: &[GeneFamily],
     num_samples: usize,
-) -> Result<HashMap<String, AleRaxFamilyResult>, String> {
+) -> Result<HashMap<String, AleRaxFamilyResult>, RustreeError> {
     let mut results = HashMap::new();
 
     // Parse likelihoods file once
@@ -687,26 +715,33 @@ fn parse_alerax_results(
             }
 
             // Use existing RecTree::from_xml_file to parse
-            let rec_tree = RecTree::from_xml_file(xml_path.to_str().unwrap()).map_err(|e| {
-                format!(
+            let xml_path_str = xml_path.to_str().ok_or_else(|| {
+                RustreeError::ExternalTool(format!(
+                    "ALERax sample path for family '{}' sample {} is not valid UTF-8: {}",
+                    family.name,
+                    sample_idx,
+                    xml_path.display()
+                ))
+            })?;
+            let rec_tree = RecTree::from_xml_file(xml_path_str).map_err(|e| {
+                RustreeError::Parse(format!(
                     "Failed to parse RecPhyloXML for family '{}' sample {}: {}",
                     family.name, sample_idx, e
-                )
+                ))
             })?;
             reconciled_trees.push(rec_tree);
         }
 
         if reconciled_trees.is_empty() {
-            return Err(format!(
+            return Err(RustreeError::ExternalTool(format!(
                 "No reconciliation samples found for family '{}'",
                 family.name
-            ));
+            )));
         }
 
-        let likelihood = likelihoods
-            .get(&family.name)
-            .copied()
-            .ok_or_else(|| format!("No likelihood found for family '{}'", family.name))?;
+        let likelihood = likelihoods.get(&family.name).copied().ok_or_else(|| {
+            RustreeError::Parse(format!("No likelihood found for family '{}'", family.name))
+        })?;
 
         // Compute summary statistics
         let statistics =
@@ -733,17 +768,22 @@ fn parse_alerax_results(
 pub fn run_alerax(
     config: AleRaxConfig,
     species_tree_newick: &str,
-) -> Result<HashMap<String, AleRaxFamilyResult>, String> {
+) -> Result<HashMap<String, AleRaxFamilyResult>, RustreeError> {
     let parseable_species_newick = if species_tree_newick.trim().ends_with(';') {
         species_tree_newick.trim().to_string()
     } else {
         format!("{};", species_tree_newick.trim())
     };
-    let mut species_nodes = crate::newick::parse_newick(&parseable_species_newick)
-        .map_err(|e| format!("Failed to parse species tree for ALERax validation: {}", e))?;
+    let mut species_nodes =
+        crate::newick::parse_newick(&parseable_species_newick).map_err(|e| {
+            RustreeError::Parse(format!(
+                "Failed to parse species tree for ALERax validation: {}",
+                e
+            ))
+        })?;
     let species_root = species_nodes
         .pop()
-        .ok_or_else(|| "Species tree is empty".to_string())?;
+        .ok_or_else(|| RustreeError::Validation("Species tree is empty".to_string()))?;
     let species_tree = species_root.to_flat_tree();
 
     let family_inputs: Vec<(String, String)> = config
@@ -811,39 +851,39 @@ pub fn run_alerax(
 
     let output = cmd
         .output()
-        .map_err(|e| format!("Failed to execute ALERax: {}", e))?;
+        .map_err(|e| RustreeError::ExternalTool(format!("Failed to execute ALERax: {}", e)))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     if !output.status.success() {
-        return Err(format!(
+        return Err(RustreeError::ExternalTool(format!(
             "ALERax failed with exit code {:?}:\nStderr:\n{}\nStdout:\n{}",
             output.status.code(),
             stderr,
             stdout
-        ));
+        )));
     }
 
     // Check if output directory was created
     if !config.output_dir.exists() {
-        return Err(format!(
+        return Err(RustreeError::ExternalTool(format!(
             "ALERax completed but output directory does not exist: {}\nStdout:\n{}\nStderr:\n{}",
             config.output_dir.display(),
             stdout,
             stderr
-        ));
+        )));
     }
 
     // Parse results
     parse_alerax_results(&config.output_dir, &config.families, config.num_samples).map_err(|e| {
-        format!(
+        RustreeError::ExternalTool(format!(
             "{}.\n\nALERax output directory: {}\nStdout:\n{}\nStderr:\n{}",
             e,
             config.output_dir.display(),
             stdout,
             stderr
-        )
+        ))
     })
 }
 
@@ -851,22 +891,25 @@ pub fn run_alerax(
 ///
 /// Format: CSV with header
 /// `species_label, speciations, duplications, losses, transfers, presence, origination, copies, singletons, transfers_to`
-fn parse_species_event_counts_file(path: &Path) -> Result<Vec<SpeciesEventRow>, String> {
+fn parse_species_event_counts_file(path: &Path) -> Result<Vec<SpeciesEventRow>, RustreeError> {
     let content = fs::read_to_string(path).map_err(|e| {
-        format!(
+        RustreeError::ExternalTool(format!(
             "Failed to read species event counts file '{}': {}",
             path.display(),
             e
-        )
+        ))
     })?;
 
     let mut rows = Vec::new();
     let mut lines = content.lines();
 
     // Skip header line
-    let _header = lines
-        .next()
-        .ok_or_else(|| format!("Empty species event counts file: {}", path.display()))?;
+    let _header = lines.next().ok_or_else(|| {
+        RustreeError::Parse(format!(
+            "Empty species event counts file: {}",
+            path.display()
+        ))
+    })?;
 
     for line in lines {
         let line = line.trim();
@@ -876,42 +919,42 @@ fn parse_species_event_counts_file(path: &Path) -> Result<Vec<SpeciesEventRow>, 
 
         let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
         if parts.len() < 10 {
-            return Err(format!(
+            return Err(RustreeError::Parse(format!(
                 "Expected 10 columns in species event counts, got {}: {}",
                 parts.len(),
                 line
-            ));
+            )));
         }
 
         rows.push(SpeciesEventRow {
             species_label: parts[0].to_string(),
-            speciations: parts[1]
-                .parse()
-                .map_err(|_| format!("Bad speciations value: '{}'", parts[1]))?,
-            duplications: parts[2]
-                .parse()
-                .map_err(|_| format!("Bad duplications value: '{}'", parts[2]))?,
+            speciations: parts[1].parse().map_err(|_| {
+                RustreeError::Parse(format!("Bad speciations value: '{}'", parts[1]))
+            })?,
+            duplications: parts[2].parse().map_err(|_| {
+                RustreeError::Parse(format!("Bad duplications value: '{}'", parts[2]))
+            })?,
             losses: parts[3]
                 .parse()
-                .map_err(|_| format!("Bad losses value: '{}'", parts[3]))?,
+                .map_err(|_| RustreeError::Parse(format!("Bad losses value: '{}'", parts[3])))?,
             transfers: parts[4]
                 .parse()
-                .map_err(|_| format!("Bad transfers value: '{}'", parts[4]))?,
+                .map_err(|_| RustreeError::Parse(format!("Bad transfers value: '{}'", parts[4])))?,
             presence: parts[5]
                 .parse()
-                .map_err(|_| format!("Bad presence value: '{}'", parts[5]))?,
-            origination: parts[6]
-                .parse()
-                .map_err(|_| format!("Bad origination value: '{}'", parts[6]))?,
+                .map_err(|_| RustreeError::Parse(format!("Bad presence value: '{}'", parts[5])))?,
+            origination: parts[6].parse().map_err(|_| {
+                RustreeError::Parse(format!("Bad origination value: '{}'", parts[6]))
+            })?,
             copies: parts[7]
                 .parse()
-                .map_err(|_| format!("Bad copies value: '{}'", parts[7]))?,
-            singletons: parts[8]
-                .parse()
-                .map_err(|_| format!("Bad singletons value: '{}'", parts[8]))?,
-            transfers_to: parts[9]
-                .parse()
-                .map_err(|_| format!("Bad transfers_to value: '{}'", parts[9]))?,
+                .map_err(|_| RustreeError::Parse(format!("Bad copies value: '{}'", parts[7])))?,
+            singletons: parts[8].parse().map_err(|_| {
+                RustreeError::Parse(format!("Bad singletons value: '{}'", parts[8]))
+            })?,
+            transfers_to: parts[9].parse().map_err(|_| {
+                RustreeError::Parse(format!("Bad transfers_to value: '{}'", parts[9]))
+            })?,
         });
     }
 
@@ -921,9 +964,14 @@ fn parse_species_event_counts_file(path: &Path) -> Result<Vec<SpeciesEventRow>, 
 /// Parse ALERax totalTransfers.txt or meanTransfers.txt.
 ///
 /// Format: space-separated `source destination count`
-fn parse_transfer_rows_file(path: &Path) -> Result<Vec<TransferRow>, String> {
-    let content = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read transfers file '{}': {}", path.display(), e))?;
+fn parse_transfer_rows_file(path: &Path) -> Result<Vec<TransferRow>, RustreeError> {
+    let content = fs::read_to_string(path).map_err(|e| {
+        RustreeError::ExternalTool(format!(
+            "Failed to read transfers file '{}': {}",
+            path.display(),
+            e
+        ))
+    })?;
 
     let mut rows = Vec::new();
     for line in content.lines() {
@@ -941,11 +989,11 @@ fn parse_transfer_rows_file(path: &Path) -> Result<Vec<TransferRow>, String> {
             source: parts[0].to_string(),
             destination: parts[1].to_string(),
             count: parts[2].parse().map_err(|_| {
-                format!(
+                RustreeError::Parse(format!(
                     "Bad transfer count '{}' in file {}",
                     parts[2],
                     path.display()
-                )
+                ))
             })?,
         });
     }
@@ -957,7 +1005,10 @@ fn parse_transfer_rows_file(path: &Path) -> Result<Vec<TransferRow>, String> {
 ///
 /// Streams ALERax stderr to the terminal in real-time so the user can see progress.
 /// Captures both stdout and stderr for error reporting.
-fn run_alerax_streaming(config: &AleRaxConfig, species_tree_newick: &str) -> Result<(), String> {
+fn run_alerax_streaming(
+    config: &AleRaxConfig,
+    species_tree_newick: &str,
+) -> Result<(), RustreeError> {
     check_alerax_installed(&config.alerax_path)?;
     prepare_alerax_input(config, species_tree_newick)?;
 
@@ -970,13 +1021,13 @@ fn run_alerax_streaming(config: &AleRaxConfig, species_tree_newick: &str) -> Res
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to spawn ALERax: {}", e))?;
+        .map_err(|e| RustreeError::ExternalTool(format!("Failed to spawn ALERax: {}", e)))?;
 
     // Read stderr in a thread — print each line in real-time AND capture
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| "Failed to capture ALERax stderr".to_string())?;
+        .ok_or_else(|| RustreeError::ExternalTool("Failed to capture ALERax stderr".to_string()))?;
     let stderr_handle = std::thread::spawn(move || {
         let reader = BufReader::new(stderr);
         let mut captured = String::new();
@@ -997,7 +1048,7 @@ fn run_alerax_streaming(config: &AleRaxConfig, species_tree_newick: &str) -> Res
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| "Failed to capture ALERax stdout".to_string())?;
+        .ok_or_else(|| RustreeError::ExternalTool("Failed to capture ALERax stdout".to_string()))?;
     let stdout_handle = std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
         let mut captured = String::new();
@@ -1015,31 +1066,31 @@ fn run_alerax_streaming(config: &AleRaxConfig, species_tree_newick: &str) -> Res
 
     let status = child
         .wait()
-        .map_err(|e| format!("Failed to wait for ALERax: {}", e))?;
+        .map_err(|e| RustreeError::ExternalTool(format!("Failed to wait for ALERax: {}", e)))?;
 
-    let stderr_output = stderr_handle
-        .join()
-        .map_err(|_| "Failed to join stderr reader thread".to_string())?;
-    let stdout_output = stdout_handle
-        .join()
-        .map_err(|_| "Failed to join stdout reader thread".to_string())?;
+    let stderr_output = stderr_handle.join().map_err(|_| {
+        RustreeError::ExternalTool("Failed to join stderr reader thread".to_string())
+    })?;
+    let stdout_output = stdout_handle.join().map_err(|_| {
+        RustreeError::ExternalTool("Failed to join stdout reader thread".to_string())
+    })?;
 
     if !status.success() {
-        return Err(format!(
+        return Err(RustreeError::ExternalTool(format!(
             "ALERax failed with exit code {:?}:\nStderr:\n{}\nStdout:\n{}",
             status.code(),
             stderr_output,
             stdout_output
-        ));
+        )));
     }
 
     if !config.output_dir.exists() {
-        return Err(format!(
+        return Err(RustreeError::ExternalTool(format!(
             "ALERax completed but output directory does not exist: {}\nStdout:\n{}\nStderr:\n{}",
             config.output_dir.display(),
             stdout_output,
             stderr_output
-        ));
+        )));
     }
 
     Ok(())
@@ -1086,34 +1137,39 @@ pub fn reconcile_forest(
     seed: Option<u64>,
     alerax_path: &str,
     keep_output: bool,
-) -> Result<AleRaxForestResult, String> {
+) -> Result<AleRaxForestResult, RustreeError> {
     if forest.is_empty() {
-        return Err("GeneForest has no gene trees to reconcile".to_string());
+        return Err(RustreeError::Validation(
+            "GeneForest has no gene trees to reconcile".to_string(),
+        ));
     }
 
     let original_species_tree = forest.species_tree();
-    let species_newick = original_species_tree
-        .to_newick()
-        .map_err(|e| format!("Failed to serialize species tree: {}", e))?;
+    let species_newick = original_species_tree.to_newick().map_err(|e| {
+        RustreeError::ExternalTool(format!("Failed to serialize species tree: {}", e))
+    })?;
 
     // Create output directory
     let (output_path, _temp_dir) = match output_dir {
         Some(dir) => {
-            fs::create_dir_all(&dir)
-                .map_err(|e| format!("Failed to create output directory: {}", e))?;
+            fs::create_dir_all(&dir).map_err(|e| {
+                RustreeError::ExternalTool(format!("Failed to create output directory: {}", e))
+            })?;
             (dir, None)
         }
         None => {
-            let temp_dir = tempfile::TempDir::new()
-                .map_err(|e| format!("Failed to create temp directory: {}", e))?;
+            let temp_dir = tempfile::TempDir::new().map_err(|e| {
+                RustreeError::ExternalTool(format!("Failed to create temp directory: {}", e))
+            })?;
             let path = temp_dir.path().to_path_buf();
             (path, Some(temp_dir))
         }
     };
 
     let input_dir = output_path.join("input");
-    fs::create_dir_all(&input_dir)
-        .map_err(|e| format!("Failed to create input directory: {}", e))?;
+    fs::create_dir_all(&input_dir).map_err(|e| {
+        RustreeError::ExternalTool(format!("Failed to create input directory: {}", e))
+    })?;
 
     let species_tree_path = input_dir.join("species_tree.newick");
     let families_file_path = input_dir.join("families.txt");
@@ -1122,10 +1178,9 @@ pub fn reconcile_forest(
     let mut families = Vec::new();
     for (idx, rec_tree) in forest.iter().enumerate() {
         let family_name = format!("family_{}", idx);
-        let gene_newick = rec_tree
-            .gene_tree
-            .to_newick()
-            .map_err(|e| format!("Failed to serialize gene tree {}: {}", idx, e))?;
+        let gene_newick = rec_tree.gene_tree.to_newick().map_err(|e| {
+            RustreeError::ExternalTool(format!("Failed to serialize gene tree {}: {}", idx, e))
+        })?;
         let gene_tree_path = input_dir.join(format!("{}.newick", family_name));
 
         families.push(GeneFamily {
@@ -1234,12 +1289,17 @@ pub fn reconcile_forest(
     let first_family_name = &families[0].name;
     let first_family_result = family_results
         .get(first_family_name)
-        .ok_or_else(|| "No results for first family".to_string())?;
+        .ok_or_else(|| RustreeError::ExternalTool("No results for first family".to_string()))?;
     let alerax_species_tree = &first_family_result.reconciled_trees[0].species_tree;
 
     // Build topology mapping: alerax_idx -> original_idx
-    let topo_mapping = map_by_topology(original_species_tree, alerax_species_tree)
-        .map_err(|e| format!("Failed to build topology mapping for auto-rename: {}", e))?;
+    let topo_mapping =
+        map_by_topology(original_species_tree, alerax_species_tree).map_err(|e| {
+            RustreeError::ExternalTool(format!(
+                "Failed to build topology mapping for auto-rename: {}",
+                e
+            ))
+        })?;
 
     // Build name mapping: alerax_name -> original_name
     let mut alerax_to_original: HashMap<String, String> = HashMap::new();
@@ -1450,7 +1510,9 @@ mod tests {
             "((A_0:1,B_0:1):1,(C_0:1,X_0:1):1)g:0;".to_string(),
         )];
 
-        let err = partition_gene_trees_for_alerax(&species_tree, &gene_trees).unwrap_err();
+        let err = partition_gene_trees_for_alerax(&species_tree, &gene_trees)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("bad"));
         assert!(err.contains("X"));
     }

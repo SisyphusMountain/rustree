@@ -6,6 +6,7 @@
 //! - Batch reconciliation with ALERax
 //! - Batch export to Newick/XML/CSV
 
+use crate::error::RustreeError;
 use crate::node::rectree::Event;
 use crate::node::{FlatTree, RecTree};
 use crate::sampling::{extract_induced_subtree, extract_induced_subtree_by_names};
@@ -111,10 +112,10 @@ impl GeneForest {
     /// Prunes the species tree to keep only the specified leaves, then
     /// filters each gene tree to keep only genes mapping to the remaining
     /// species. Returns a new `GeneForest` with the pruned trees.
-    pub fn sample_leaves(&self, names: &[String]) -> Result<Self, String> {
+    pub fn sample_leaves(&self, names: &[String]) -> Result<Self, RustreeError> {
         let (sampled_species_tree, species_old_to_new) =
             extract_induced_subtree_by_names(&self.species_tree, names)
-                .ok_or_else(|| "Failed to sample species tree".to_string())?;
+                .ok_or_else(|| RustreeError::Tree("Failed to sample species tree".to_string()))?;
 
         if self.gene_trees.is_empty() {
             return Ok(GeneForest::new(sampled_species_tree));
@@ -148,7 +149,10 @@ impl GeneForest {
     ///
     /// This is a convenience wrapper around `sample_leaves` that
     /// accepts a `FlatTree` instead of a list of leaf names.
-    pub fn prune_to_species_tree(&self, target_species_tree: &FlatTree) -> Result<Self, String> {
+    pub fn prune_to_species_tree(
+        &self,
+        target_species_tree: &FlatTree,
+    ) -> Result<Self, RustreeError> {
         let leaf_names: Vec<String> = target_species_tree
             .nodes
             .iter()
@@ -156,7 +160,9 @@ impl GeneForest {
             .map(|n| n.name.clone())
             .collect();
         if leaf_names.is_empty() {
-            return Err("Target species tree has no leaves".to_string());
+            return Err(RustreeError::Tree(
+                "Target species tree has no leaves".to_string(),
+            ));
         }
         self.sample_leaves(&leaf_names)
     }
@@ -165,7 +171,7 @@ impl GeneForest {
     ///
     /// For each gene tree, keeps only leaf nodes whose event is `Event::Leaf`
     /// (i.e., extant genes). Gene trees with zero extant leaves are dropped.
-    pub fn sample_extant(&self) -> Result<Self, String> {
+    pub fn sample_extant(&self) -> Result<Self, RustreeError> {
         let shared_species = Arc::clone(&self.species_tree);
         let mut sampled_trees = Vec::with_capacity(self.gene_trees.len());
 
@@ -189,8 +195,9 @@ impl GeneForest {
             }
 
             let (sampled_gene_tree, gene_old_to_new) =
-                extract_induced_subtree(&rt.gene_tree, &extant_indices)
-                    .ok_or_else(|| "Failed to extract extant gene subtree".to_string())?;
+                extract_induced_subtree(&rt.gene_tree, &extant_indices).ok_or_else(|| {
+                    RustreeError::Tree("Failed to extract extant gene subtree".to_string())
+                })?;
 
             // Identity species mapping (species tree is unchanged)
             let identity: Vec<Option<usize>> =
@@ -236,22 +243,26 @@ fn sample_single_gene_tree(
     species_leaf_names: &HashSet<&str>,
     species_old_to_new: &[Option<usize>],
     shared_species: &Arc<FlatTree>,
-) -> Result<RecTree, String> {
+) -> Result<RecTree, RustreeError> {
     let gene_leaves_to_keep = find_gene_leaves_for_species(rt, species_leaf_names);
 
     if gene_leaves_to_keep.is_empty() {
         if rt.node_mapping.iter().all(|m| m.is_none()) {
-            return Err("No gene tree leaves map to the sampled species".to_string());
+            return Err(RustreeError::Validation(
+                "No gene tree leaves map to the sampled species".to_string(),
+            ));
         } else {
-            return Err("No gene tree leaves map to the sampled species, \
+            return Err(RustreeError::Validation(
+                "No gene tree leaves map to the sampled species, \
                  but some leaves were mapped to species"
-                .to_string());
+                    .to_string(),
+            ));
         }
     }
 
     let (sampled_gene_tree, gene_old_to_new) =
         extract_induced_subtree(&rt.gene_tree, &gene_leaves_to_keep)
-            .ok_or_else(|| "Failed to extract gene subtree".to_string())?;
+            .ok_or_else(|| RustreeError::Tree("Failed to extract gene subtree".to_string()))?;
 
     let (new_node_mapping, new_event_mapping) = remap_gene_tree_indices(
         &sampled_gene_tree,
@@ -302,7 +313,7 @@ pub fn remap_gene_tree_indices(
     old_node_mapping: &[Option<usize>],
     old_event_mapping: &[Event],
     species_old_to_new: &[Option<usize>],
-) -> Result<(Vec<Option<usize>>, Vec<Event>), String> {
+) -> Result<(Vec<Option<usize>>, Vec<Event>), RustreeError> {
     let n = sampled_gene_tree.nodes.len();
 
     // Invert gene_old_to_new: for each new index, find the original index
@@ -317,13 +328,38 @@ pub fn remap_gene_tree_indices(
     let mut new_event_mapping = vec![Event::Leaf; n];
 
     for new_idx in 0..n {
-        let old_idx = gene_new_to_old[new_idx]
-            .ok_or_else(|| format!("New gene node {} has no original mapping", new_idx))?;
+        let old_idx = gene_new_to_old[new_idx].ok_or_else(|| {
+            RustreeError::Index(format!("New gene node {} has no original mapping", new_idx))
+        })?;
 
-        new_event_mapping[new_idx] = old_event_mapping[old_idx].clone();
+        new_event_mapping[new_idx] = old_event_mapping
+            .get(old_idx)
+            .ok_or_else(|| {
+                RustreeError::Index(format!(
+                    "Original gene node {} is out of bounds for the event mapping ({} entries)",
+                    old_idx,
+                    old_event_mapping.len()
+                ))
+            })?
+            .clone();
 
-        if let Some(old_species_idx) = old_node_mapping[old_idx] {
-            if let Some(new_species_idx) = species_old_to_new[old_species_idx] {
+        let old_species = *old_node_mapping.get(old_idx).ok_or_else(|| {
+            RustreeError::Index(format!(
+                "Original gene node {} is out of bounds for the node mapping ({} entries)",
+                old_idx,
+                old_node_mapping.len()
+            ))
+        })?;
+
+        if let Some(old_species_idx) = old_species {
+            let new_species_idx = *species_old_to_new.get(old_species_idx).ok_or_else(|| {
+                RustreeError::Index(format!(
+                    "Species index {} is out of bounds for the species remapping ({} entries)",
+                    old_species_idx,
+                    species_old_to_new.len()
+                ))
+            })?;
+            if let Some(new_species_idx) = new_species_idx {
                 new_node_mapping[new_idx] = Some(new_species_idx);
             }
         }

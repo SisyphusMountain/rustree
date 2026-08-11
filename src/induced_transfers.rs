@@ -42,15 +42,15 @@ pub enum InducedTransferAlgorithm {
 }
 
 impl InducedTransferAlgorithm {
-    pub fn parse_mode(mode: &str) -> Result<Self, String> {
+    pub fn parse_mode(mode: &str) -> Result<Self, RustreeError> {
         match mode.to_ascii_lowercase().as_str() {
             "projection" => Ok(Self::Projection),
             "damien" | "damien_style" | "damien-style" => Ok(Self::DamienStyle),
             "induced_tr" | "induced-tr" | "inducedtr" => Ok(Self::InducedTr),
-            other => Err(format!(
+            other => Err(RustreeError::Validation(format!(
                 "Unknown mode '{}'. Expected 'projection', 'damien', or 'induced_tr'",
                 other
-            )),
+            ))),
         }
     }
 }
@@ -677,10 +677,7 @@ fn species_lca_for_gene_leaves(
 
     for species_idx in species_iter {
         let species_idx = species_idx?;
-        lca = rec_tree
-            .species_tree
-            .find_lca(lca, species_idx)
-            .map_err(RustreeError::Tree)?;
+        lca = rec_tree.species_tree.find_lca(lca, species_idx)?;
     }
 
     Ok(lca)
@@ -1374,9 +1371,7 @@ mod tests {
             .next()
             .ok_or_else(|| RustreeError::Tree("empty Y_e(a_e) set".to_string()))??;
         for mapped_leaf in y_a_iter {
-            induced_donor = base_y_tree
-                .find_lca(induced_donor, mapped_leaf?)
-                .map_err(RustreeError::Tree)?;
+            induced_donor = base_y_tree.find_lca(induced_donor, mapped_leaf?)?;
         }
         let bottom_path = canonical_topology_with_graft(
             &base_y_tree,

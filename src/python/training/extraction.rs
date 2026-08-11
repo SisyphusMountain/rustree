@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 use std::fs;
 
+use crate::error::RustreeError;
 use crate::node::{Event, RecTree};
 use crate::python::PyGeneTree;
 
@@ -25,7 +26,7 @@ pub(super) struct RustBaseSample {
 }
 
 /// Extract base sample data from a RecTree (no Python boundary).
-pub(super) fn extract_base_sample_internal(rt: &RecTree) -> Result<RustBaseSample, String> {
+pub(super) fn extract_base_sample_internal(rt: &RecTree) -> Result<RustBaseSample, RustreeError> {
     use crate::node::TraversalOrder;
 
     let sp_tree = &*rt.species_tree;
@@ -93,14 +94,15 @@ pub(super) fn extract_base_sample_internal(rt: &RecTree) -> Result<RustBaseSampl
     let mut true_events: HashMap<String, i32> = HashMap::new();
     for &idx in &g_preorder {
         let g_name = g_tree.nodes[idx].name.clone();
-        let sp_idx = rt.node_mapping[idx]
-            .ok_or_else(|| format!("Gene node '{}' has no species mapping", g_name))?;
+        let sp_idx = rt.node_mapping[idx].ok_or_else(|| {
+            RustreeError::Validation(format!("Gene node '{}' has no species mapping", g_name))
+        })?;
         let sp_name = sp_tree.nodes[sp_idx].name.clone();
         if !sp_name_set.contains(sp_name.as_str()) {
-            return Err(format!(
+            return Err(RustreeError::Validation(format!(
                 "Gene node '{}' maps to unknown species '{}'",
                 g_name, sp_name
-            ));
+            )));
         }
         true_states.insert(g_name.clone(), sp_name);
         let event_idx: i32 = match &rt.event_mapping[idx] {

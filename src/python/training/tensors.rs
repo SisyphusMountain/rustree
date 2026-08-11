@@ -5,6 +5,8 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+
+use crate::error::RustreeError;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use std::collections::HashMap;
@@ -36,7 +38,7 @@ pub(super) fn build_task_tensors_internal(
     force_mask_last_added: bool,
     predict_root_position: bool,
     sample_order: &str,
-) -> Result<TaskTensors, String> {
+) -> Result<TaskTensors, RustreeError> {
     use rand::seq::SliceRandom;
     use rand::Rng;
     use std::collections::{HashSet, VecDeque};
@@ -216,6 +218,7 @@ pub(super) fn build_task_tensors_internal(
 
         while added_order.len() < nb_sampled && !frontier_idx.is_empty() {
             let pick = if let Some(ref dist) = leaf_dist {
+                // safe: the enclosing `while` guarantees frontier_idx is non-empty.
                 let min_d = frontier_idx.iter().map(|&v| dist[v]).min().unwrap();
                 let closest: Vec<usize> = frontier_idx
                     .iter()
@@ -223,6 +226,8 @@ pub(super) fn build_task_tensors_internal(
                     .filter(|(_, &v)| dist[v] == min_d)
                     .map(|(i, _)| i)
                     .collect();
+                // safe: min_d is the minimum over frontier_idx, so at least one
+                // element compares equal to it and `closest` is non-empty.
                 *closest.choose(rng).unwrap()
             } else {
                 rng.gen_range(0..frontier_idx.len())
@@ -279,12 +284,12 @@ pub(super) fn build_task_tensors_internal(
     let mut mask_label_node = vec![0u8; n_gene];
 
     for (i, name) in g_names.iter().enumerate() {
-        let sp_name = true_states
-            .get(name)
-            .ok_or_else(|| format!("Gene node '{}' not in true_states", name))?;
-        let sp_id = sp_name_to_id
-            .get(sp_name.as_str())
-            .ok_or_else(|| format!("Species '{}' not found in sp_name_to_id", sp_name))?;
+        let sp_name = true_states.get(name).ok_or_else(|| {
+            RustreeError::Validation(format!("Gene node '{}' not in true_states", name))
+        })?;
+        let sp_id = sp_name_to_id.get(sp_name.as_str()).ok_or_else(|| {
+            RustreeError::Validation(format!("Species '{}' not found in sp_name_to_id", sp_name))
+        })?;
         g_true_sp[i] = *sp_id;
 
         if selected.contains(name) {
@@ -294,9 +299,9 @@ pub(super) fn build_task_tensors_internal(
         if leaf_set.contains(name.as_str()) {
             event_true[i] = 3;
         } else {
-            event_true[i] = *true_events
-                .get(name)
-                .ok_or_else(|| format!("Gene node '{}' not in true_events", name))?;
+            event_true[i] = *true_events.get(name).ok_or_else(|| {
+                RustreeError::Validation(format!("Gene node '{}' not in true_events", name))
+            })?;
         }
 
         event_input[i] = if selected.contains(name) {
@@ -608,6 +613,7 @@ pub fn build_training_tensors(
 
         while added_order.len() < nb_sampled && !frontier_idx.is_empty() {
             let pick = if let Some(ref dist) = leaf_dist {
+                // safe: the enclosing `while` guarantees frontier_idx is non-empty.
                 let min_d = frontier_idx.iter().map(|&v| dist[v]).min().unwrap();
                 let closest: Vec<usize> = frontier_idx
                     .iter()
@@ -615,6 +621,8 @@ pub fn build_training_tensors(
                     .filter(|(_, &v)| dist[v] == min_d)
                     .map(|(i, _)| i)
                     .collect();
+                // safe: min_d is the minimum over frontier_idx, so at least one
+                // element compares equal to it and `closest` is non-empty.
                 *closest.choose(&mut rng).unwrap()
             } else {
                 rng.gen_range(0..frontier_idx.len())
