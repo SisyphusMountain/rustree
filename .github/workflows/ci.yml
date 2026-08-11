@@ -51,8 +51,15 @@ jobs:
       - name: Test
         run: cargo test ${{ matrix.features }}
 
+      # --all-targets so tests, benches and examples are linted too; without it
+      # the #[cfg(test)] modules are never seen by clippy.
+      #
+      # -A clippy::type_complexity: pre-existing lib warning at
+      # src/external/alerax.rs:278 (the Result<(Vec<(String, String)>,
+      # Vec<SkippedAleRaxFamily>), _> return type).  Drop this allow once that
+      # signature gets a type alias.
       - name: Clippy
-        run: cargo clippy ${{ matrix.features }} -- -D warnings
+        run: cargo clippy --all-targets ${{ matrix.features }} -- -D warnings -A clippy::type_complexity
 
       - name: Doc check
         if: matrix.name != 'python'
@@ -83,3 +90,75 @@ jobs:
 
       - name: Run tests
         run: pytest tests/python/
+
+      # rustree.pyi is hand-maintained; this diffs it against the API the
+      # freshly installed wheel actually exposes.
+      - name: Check rustree.pyi against the built module
+        run: python scripts/check_pyi_stubs.py
+
+  r-tests:
+    name: R tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      # tests/r/test_ape_conversion.R cross-checks against ape when it is
+      # available and skips that case otherwise; RSPM serves a Linux binary so
+      # this is a few seconds, not a source build.
+      - name: Install ape
+        run: Rscript -e 'install.packages("ape")'
+
+      - name: Set R library path
+        run: echo "LD_LIBRARY_PATH=$(R RHOME)/lib" >> $GITHUB_ENV
+
+      # The R bindings are not an R package: the suites dyn.load() this
+      # artifact and source() R/rustree.R.  See R/README.md.
+      - name: Build rustree shared library
+        run: cargo build --release --no-default-features --features r
+
+      # Plain R scripts, no testthat.  The runner supplies the harness they
+      # lack: per-suite process isolation, exit status derived from their
+      # pass/fail counters, and a wall-clock budget.
+      - name: Run R test suites
+        run: Rscript scripts/run_r_tests.R
+
+  msrv:
+    # Lower bound on the toolchain, verified by building rather than asserted.
+    # 1.87 is the floor today: f64::next_up() (src/simulation/dtl/utils.rs)
+    # needs 1.86 and usize::is_multiple_of() (tests) needs 1.87.  1.82 fails.
+    # Mirror this number into Cargo.toml's `rust-version` when convenient.
+    name: MSRV (1.87)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.87.0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check (default features)
+        run: cargo check --locked --all-targets
+
+      - name: Check (python)
+        run: cargo check --locked --all-targets --features python
+
+  audit:
+    name: Security audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Advisories only: `licenses`, `bans` and `sources` would need a
+      # deny.toml, which this repo does not have yet.  The action downloads a
+      # prebuilt cargo-deny, so this costs seconds rather than a build.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
