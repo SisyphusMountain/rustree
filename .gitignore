@@ -36,6 +36,11 @@ ex.R
 package.json
 package-lock.json
 
+# Artifacts produced by running the examples from the repo root
+/rustree_ape_example.pdf
+/test_dtl_events.csv
+/test_dtl_output.xml
+
 # Test data (generated outputs live under testdata/)
 testdata/*
 !testdata/induced_tr/
@@ -47,3 +52,7 @@ tests/python/__pycache__
 
 # Misc
 .pytest_cache/
+
+# Local scratch files at the repo root (not part of the project)
+/snippet.R
+/request
