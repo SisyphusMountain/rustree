@@ -2,8 +2,24 @@
 # Comprehensive test suite for gene tree simulation functions
 
 # Load the library
-repo_root <- normalizePath(file.path(dirname(sys.frame(1)$ofile), "..", ".."))
-dyn.load(file.path(repo_root, "target", "release", "librustree.so"))
+# Run with: Rscript tests/r/test_gene_tree.R
+args <- commandArgs(trailingOnly = FALSE)
+file_arg <- grep("^--file=", args, value = TRUE)
+script_path <- if (length(file_arg) > 0L) {
+  normalizePath(sub("^--file=", "", file_arg[[1L]]))
+} else {
+  normalizePath("tests/r/test_gene_tree.R")
+}
+repo_root <- normalizePath(file.path(dirname(script_path), "..", ".."))
+lib_candidates <- unique(file.path(
+  repo_root, "target", "release",
+  paste0("librustree", c(.Platform$dynlib.ext, ".dylib", ".so", ".dll"))
+))
+lib_candidates <- lib_candidates[file.exists(lib_candidates)]
+if (length(lib_candidates) == 0L) {
+  stop("No release rustree shared library found; run `cargo build --release --no-default-features --features r`")
+}
+dyn.load(lib_candidates[[1L]])
 source(file.path(repo_root, "R", "rustree.R"))
 
 # ==============================================================================

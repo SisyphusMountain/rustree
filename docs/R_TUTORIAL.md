@@ -900,7 +900,7 @@ boxplot(results,
 
 | Function | Description | Returns |
 |----------|-------------|---------|
-| `simulate_dtl(sp_tree, lambda_d, lambda_t, lambda_l, transfer_alpha, require_extant, seed, replacement_transfer)` | Simulate gene tree (per-copy) | `list` |
+| `simulate_dtl(sp_tree, lambda_d, lambda_t, lambda_l, transfer_alpha, require_extant, seed, replacement_transfer, origination_probability)` | Simulate gene tree (per-copy) | `list` |
 | `simulate_dtl_batch(sp_tree, n, ...)` | Simulate batch (per-copy) | `list of lists` |
 | `simulate_dtl_ape(sp_tree, ...)` | Simulate directly to ape `phylo` (no reconciliation metadata) | `phylo` |
 | `simulate_dtl_batch_ape(sp_tree, n, ...)` | Simulate directly to ape `multiPhylo` (no reconciliation metadata) | `multiPhylo` |
@@ -913,6 +913,31 @@ boxplot(results,
 | `as_ape_phylo(gt)` / `gene_tree_to_ape(gt)` | Convert directly to ape `phylo` | `phylo` |
 | `as_ape_multiPhylo(gene_trees)` / `gene_trees_to_ape(gene_trees)` | Convert a tree list to ape `multiPhylo` | `multiPhylo` |
 | `gene_tree_to_xml(gt)` | Convert to RecPhyloXML | `character` |
+
+#### Branch-specific rates
+
+Every `simulate_dtl*` function (including the streaming ones) takes the same
+optional `origination_probability` argument. Leave it `NULL` — the default — and
+`lambda_d`, `lambda_t` and `lambda_l` are single numbers applied to the whole
+tree. Supply it, and all four become vectors with one value per species-tree
+node, giving full branch-specific rates. Node indices identify branches; the
+root node index is the root stem branch.
+
+```r
+n_nodes <- length(sp_tree$name)
+
+gene_tree <- simulate_dtl(
+  sp_tree,
+  lambda_d = rep(0.25, n_nodes),
+  lambda_t = rep(0.15, n_nodes),
+  lambda_l = rep(0.20, n_nodes),
+  origination_probability = rep(1 / n_nodes, n_nodes),
+  seed = 123L
+)
+```
+
+`origination_probability` must sum to 1; it is the distribution over branches
+from which each gene family originates.
 
 ### Analysis Functions
 
