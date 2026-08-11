@@ -36,7 +36,7 @@ module was not built or not installed into the environment running pytest.
 | --- | --- |
 | `test_species_tree.py` | Birth-death species tree simulation, Newick round-trips, tree properties |
 | `test_species_tree_extant.py` | Extant-only species tree construction |
-| `test_gene_tree.py` | DTL gene tree simulation, gene tree properties, XML/CSV export |
+| `test_gene_tree.py` | DTL gene tree simulation, gene tree properties, XML/CSV export, `from_reconciliation()` |
 | `test_tree_sampling.py` | `sample_by_names()` / induced subtrees: leaf sets, topology preservation, error handling, nested sampling |
 | `test_sample_extant_species.py` | Sampling extant species subsets |
 | `test_bd_events.py` | `save_bd_events_csv()` and `get_bd_events()` |

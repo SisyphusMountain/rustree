@@ -24,8 +24,7 @@ Checked constructors exist but are not what the code actually calls.
   return `Result<_, RustreeError>`. The panicking `RecTree::new` /
   `RecTree::with_dtl_events` (which `.expect("invalid RecTree mappings")`) are
   still used by `src/comparison.rs`, `src/python/gene_tree.rs`,
-  `src/python/training/collation.rs`, `src/node/gene_forest.rs`, and
-  `src/induced_transfers.rs`.
+  `src/node/gene_forest.rs`, and `src/induced_transfers.rs`.
 - `LcaTable::try_new` exists in `src/metric_functions.rs`; `LcaTable::new` still
   `.expect(...)`s on an empty tree.
 
@@ -221,9 +220,8 @@ and parallel runs can collide. `tempfile::tempdir()` is the fix.
   identity-rename defaults in `src/python/alerax.rs` and
   `src/external/alerax.rs`, where a silent default can look like real data.
 - **`.unwrap()` in production code** (~10 sites, concentrated in
-  `src/python/gene_tree.rs`, `src/python/training/tensors.rs`, and
-  `src/external/alerax.rs`). Each is guarded by a local invariant
-  (pre-seeded `HashMap` key, non-empty collection, valid path).
+  `src/python/gene_tree.rs` and `src/external/alerax.rs`). Each is guarded by a
+  local invariant (pre-seeded `HashMap` key, non-empty collection, valid path).
 - **O(n²) pairwise outputs.** `pairwise_distances` and the LCA maps are
   inherently quadratic in *output* size, independent of algorithmic efficiency.
   Large trees need either a documented warning or a streaming alternative.

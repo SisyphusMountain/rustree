@@ -6,6 +6,8 @@ Tests cover:
 - SpeciesTree.simulate_dtl_batch() for batch simulations
 - GeneTree methods: num_extant, count_events, extant_gene_names, to_newick,
   sample_extant, sample_by_names, to_xml, save_xml, to_csv, save_newick
+- rustree.from_reconciliation(): building a reconciled gene tree from two
+  Newick strings plus node->species / node->event annotation dicts
 """
 
 import sys
@@ -13,7 +15,6 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "target", "release"))
 import rustree
 import tempfile
-import numpy as np
 
 # Create a shared species tree for all tests
 SP_TREE = rustree.simulate_species_tree(30, 1.0, 0.3, seed=42)
@@ -771,15 +772,87 @@ def test_rf_distance_error_on_mismatched_leaf_sets():
         assert "identical leaf labels" in str(e)
 
 
-def test_compute_gcn_norm_invalid_shape():
-    """Test compute_gcn_norm rejects arrays that are not shape (2, E)."""
-    bad_edge_index = np.array([[0, 1, 2]], dtype=np.int32)
+# =============================================================================
+# Tests for rustree.from_reconciliation()
+#
+# A balanced 4-leaf species tree (7 nodes) and a gene tree matching it exactly.
+# =============================================================================
 
-    try:
-        rustree.compute_gcn_norm(bad_edge_index, 3)
-        assert False, "compute_gcn_norm should reject non-(2, E) arrays"
-    except ValueError as e:
-        assert "shape (2, E)" in str(e)
+FR_SP_NEWICK = "((A:1,B:1)AB:1,(C:1,D:1)CD:1)root:0;"
+FR_G_NEWICK = "((a1:1,b1:1)n1:1,(c1:1,d1:1)n2:1)groot:0;"
+FR_NODE_SPECIES = {
+    "a1": "A",
+    "b1": "B",
+    "c1": "C",
+    "d1": "D",
+    "n1": "AB",
+    "n2": "CD",
+    "groot": "root",
+}
+FR_NODE_EVENTS = {"a1": 3, "b1": 3, "c1": 3, "d1": 3, "n1": 0, "n2": 0, "groot": 0}
+
+
+def make_reconciled(g_newick=FR_G_NEWICK, node_species=None, node_events=None):
+    """Build a reconciled gene tree from the fixed 4-leaf species tree."""
+    return rustree.from_reconciliation(
+        FR_SP_NEWICK,
+        g_newick,
+        FR_NODE_SPECIES if node_species is None else node_species,
+        FR_NODE_EVENTS if node_events is None else node_events,
+    )
+
+
+def test_from_reconciliation_builds_tree():
+    """Test from_reconciliation returns a tree carrying every annotated node."""
+    gt = make_reconciled()
+    assert gt.num_nodes() == 7, "should build all 7 gene nodes"
+    nw = gt.to_newick()
+    for name in FR_NODE_SPECIES:
+        assert name in nw, f"gene node {name} missing from Newick"
+    counts = gt.count_events()
+    assert counts["leaves"] == 4, "four leaf events expected"
+    assert counts["speciations"] == 3, "three speciation events expected"
+
+
+def test_from_reconciliation_accepts_keyword_arguments():
+    """Test the parameter names the examples rely on are part of the API."""
+    gt = rustree.from_reconciliation(
+        sp_newick=FR_SP_NEWICK,
+        g_newick=FR_G_NEWICK,
+        node_species=FR_NODE_SPECIES,
+        node_events=FR_NODE_EVENTS,
+    )
+    assert gt.num_nodes() == 7, "keyword call should build the same tree"
+
+
+def test_from_reconciliation_defaults_missing_events():
+    """Nodes absent from node_events default to Leaf (no children) / Speciation."""
+    gt = make_reconciled(node_events={})
+    counts = gt.count_events()
+    assert counts["leaves"] == 4, "childless nodes should default to Leaf"
+    assert counts["speciations"] == 3, "internal nodes should default to Speciation"
+    assert counts["duplications"] == 0 and counts["transfers"] == 0
+    assert counts["losses"] == 0
+
+
+def test_from_reconciliation_all_event_codes_accepted():
+    """Test every documented event code 0..4 is accepted and applied."""
+    expected = {
+        0: "speciations",
+        1: "duplications",
+        2: "transfers",
+        3: "leaves",
+        4: "losses",
+    }
+    for code, key in expected.items():
+        ev = dict(FR_NODE_EVENTS)
+        ev["n1"] = code
+        gt = make_reconciled(node_events=ev)
+        assert gt.num_nodes() == 7, f"event code {code} should be accepted"
+        # n1 moved from Speciation to `key`; the other two speciations remain.
+        base = 2 if code != 0 else 3
+        assert gt.count_events()[key] >= 1, f"event code {code} not applied"
+        assert gt.count_events()["speciations"] == base, f"event code {code} mis-applied"
 
 
 def test_from_reconciliation_invalid_event_code():
@@ -794,6 +867,80 @@ def test_from_reconciliation_invalid_event_code():
         assert False, "from_reconciliation should reject invalid event codes"
     except ValueError as e:
         assert "Invalid event code 99" in str(e)
+
+
+def test_from_reconciliation_unknown_species():
+    """A gene node mapped to a species absent from the species tree is rejected."""
+    ns = dict(FR_NODE_SPECIES)
+    ns["a1"] = "NOT_A_SPECIES"
+    try:
+        make_reconciled(node_species=ns)
+        assert False, "from_reconciliation should reject unknown species"
+    except ValueError as e:
+        assert "NOT_A_SPECIES" in str(e)
+        assert "not found in species tree" in str(e)
+
+
+def test_from_reconciliation_bad_newick():
+    """Test unparseable Newick is rejected for either tree."""
+    try:
+        rustree.from_reconciliation(
+            FR_SP_NEWICK, "(((", FR_NODE_SPECIES, FR_NODE_EVENTS
+        )
+        assert False, "from_reconciliation should reject a bad gene Newick"
+    except ValueError as e:
+        assert "gene Newick" in str(e)
+
+    try:
+        rustree.from_reconciliation(
+            "(((", FR_G_NEWICK, FR_NODE_SPECIES, FR_NODE_EVENTS
+        )
+        assert False, "from_reconciliation should reject a bad species Newick"
+    except ValueError as e:
+        assert "species Newick" in str(e)
+
+
+def test_from_reconciliation_missing_species_mapping_allowed():
+    """Unmapped gene nodes are allowed: the mapping stays unknown."""
+    ns = dict(FR_NODE_SPECIES)
+    del ns["a1"]
+    gt = make_reconciled(node_species=ns)
+    assert gt.num_nodes() == 7, "a partial species map should still build"
+    # The unmapped node has no speciesLocation to emit in RecPhyloXML.
+    xml = gt.to_xml()
+    assert "a1" in xml, "unmapped gene node should still appear in the XML"
+
+
+def test_from_reconciliation_single_leaf_gene_tree():
+    """Test a one-node gene tree builds without panicking."""
+    gt = rustree.from_reconciliation(
+        FR_SP_NEWICK,
+        "g1:1;",
+        {"g1": "A"},
+        {"g1": 3},
+    )
+    assert gt.num_nodes() == 1, "single-leaf gene tree should have one node"
+    assert gt.count_events()["leaves"] == 1, "the single node should be a Leaf"
+
+
+def test_from_reconciliation_is_deterministic():
+    """Two calls with identical input give byte-identical Newick and mappings."""
+    first = make_reconciled()
+    for _ in range(5):
+        again = make_reconciled()
+        assert first.to_newick() == again.to_newick(), "Newick must be stable"
+        assert first.to_xml() == again.to_xml(), "reconciliation mappings must be stable"
+        assert first.count_events() == again.count_events(), "event counts must be stable"
+
+
+def test_from_reconciliation_ignores_unused_annotation_keys():
+    """Annotation keys naming no gene node are ignored, not validated."""
+    ns = dict(FR_NODE_SPECIES)
+    ns["ghost"] = "NOT_A_SPECIES"
+    ev = dict(FR_NODE_EVENTS)
+    ev["ghost"] = 99
+    gt = make_reconciled(node_species=ns, node_events=ev)
+    assert gt.num_nodes() == 7, "extra annotation keys should not add nodes"
 
 
 # =============================================================================

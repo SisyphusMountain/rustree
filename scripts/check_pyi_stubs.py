@@ -47,6 +47,12 @@ from pathlib import Path
 # either the class should be registered or the stub entry dropped.
 KNOWN_STUB_ONLY_CLASSES = {"PyInducedTransfer"}
 
+# Module-level *type aliases* declared in the stub purely so its own annotations
+# can refer to them.  They are a static-typing construct with no counterpart in
+# the compiled module, so the stub-only direction must not flag them: there is
+# nothing for the Rust side to add.  This is not drift and needs no follow-up.
+STUB_TYPE_ALIASES = {"RateArg"}
+
 # Drift that already existed when this check was introduced.  rustree.pyi is
 # owned by another workstream, so these are recorded rather than fixed here:
 # each one is a real method on the compiled class that the stub never declares,
@@ -252,6 +258,8 @@ def main() -> int:
             missing.append(f"{qualified} missing from stub")
 
     for name in sorted(stub_names):
+        if name in STUB_TYPE_ALIASES:
+            continue
         if name not in runtime_names and name not in runtime_classes:
             stub_only.append(f"function/constant {name!r} declared in stub only")
 
