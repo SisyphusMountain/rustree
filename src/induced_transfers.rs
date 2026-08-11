@@ -1297,7 +1297,7 @@ mod tests {
     ) -> String {
         if idx == graft_at {
             let base = canonical_topology(tree, idx);
-            let mut parts = vec![base, graft_subtree.to_string()];
+            let mut parts = [base, graft_subtree.to_string()];
             parts.sort();
             return format!("({})", parts.join(","));
         }
@@ -1398,7 +1398,9 @@ mod tests {
         let mut keep_indices: HashSet<usize> = all_leaves
             .iter()
             .enumerate()
-            .filter(|(pos, _)| (pos + tree_idx) % stride == 0 || (pos + 2 * tree_idx) % 5 == 0)
+            .filter(|(pos, _)| {
+                (pos + tree_idx).is_multiple_of(stride) || (pos + 2 * tree_idx).is_multiple_of(5)
+            })
             .map(|(_, leaf)| *leaf)
             .collect();
 
@@ -1547,10 +1549,8 @@ mod tests {
             )
             .unwrap();
 
-            for (history_idx, (mut rec_tree, events)) in rec_trees
-                .into_iter()
-                .zip(event_lists.into_iter())
-                .enumerate()
+            for (history_idx, (mut rec_tree, events)) in
+                rec_trees.into_iter().zip(event_lists).enumerate()
             {
                 rec_tree.dtl_events = Some(events.clone());
                 let transfers =
