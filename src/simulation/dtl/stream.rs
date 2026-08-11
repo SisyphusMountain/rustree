@@ -14,7 +14,7 @@ use std::sync::Arc;
 use super::event::DTLEvent;
 use super::gillespie::{simulate_dtl_gillespie, DTLMode};
 use super::utils::count_extant_genes;
-pub(crate) use super::utils::{simulate_dtl_gillespie_prepared, PreparedDtlRuntime};
+pub(crate) use super::utils::PreparedDtlRuntime;
 use super::DTLConfig;
 
 pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
@@ -166,33 +166,18 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
         let mut attempts = 0;
 
         loop {
-            let lca_ref = self.lca_depths.as_deref();
-            let result = if self.config.uses_branch_rates() {
-                simulate_dtl_gillespie_prepared(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &self.runtime,
-                    &mut *self.rng,
-                )
-            } else {
-                simulate_dtl_gillespie(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &mut *self.rng,
-                )
-            };
+            let result = simulate_dtl_gillespie(
+                self.mode,
+                &self.species_arc,
+                &self.species_events,
+                &self.depths,
+                &self.contemporaneity,
+                self.lca_depths.as_deref(),
+                self.origin_species,
+                &self.config,
+                &self.runtime,
+                &mut *self.rng,
+            );
 
             match result {
                 Ok((rec_tree, events)) => {
