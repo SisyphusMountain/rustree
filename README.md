@@ -109,7 +109,7 @@ cargo build --release --no-default-features --features r
 Rscript tests/r/test_species_tree.R
 ```
 
-Some tests depend on optional tools, language runtimes, or external datasets. A few are `#[ignore]`d because they need data referenced through the `RUSTREE_WP2_DATA` environment variable.
+Some tests depend on optional tools, language runtimes, or external datasets. Tests marked `#[ignore]` are either long-running benchmarks (run them with `-- --ignored --nocapture`) or need external WP2 data, located through the `RUSTREE_WP2_DATA` environment variable.
 
 ## Documentation
 
