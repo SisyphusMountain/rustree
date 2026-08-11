@@ -52,7 +52,3 @@ harness = false
 
 [profile.release]
 debug = true  # Include debug symbols for profiling
-
-[[test]]
-name = "sampling_tests"
-path = "tests/sampling_tests.rs"

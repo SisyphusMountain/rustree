@@ -1,14 +1,11 @@
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use rustree::bd::simulate_bd_tree_bwd;
 use rustree::dtl::{
-    count_extant_genes, simulate_dtl, simulate_dtl_batch, simulate_dtl_batch_with_branch_rates,
-    simulate_dtl_per_species_with_branch_rates, simulate_dtl_with_branch_rates, BranchDTLRates,
-    DTLEvent,
+    count_extant_genes, simulate_dtl, simulate_dtl_per_species_with_branch_rates,
+    simulate_dtl_with_branch_rates, BranchDTLRates, DTLEvent,
 };
 use rustree::{parse_newick, Event, FlatTree, RecTree};
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 fn branch_test_tree() -> FlatTree {
     let mut nodes = parse_newick("((A:1.0,B:1.0)AB:1.0,C:2.0)root:0.0;").unwrap();
@@ -270,65 +267,4 @@ fn per_species_branch_rates_use_local_rates_on_occupied_branch() {
     .unwrap();
 
     assert_single_loss_on(&rec_tree, &events, origin_species);
-}
-
-#[test]
-#[ignore = "timing smoke benchmark; run explicitly"]
-fn scalar_vs_branch_rate_full_tables_smoke_benchmark() {
-    let mut tree_rng = StdRng::seed_from_u64(505);
-    let (mut tree, _) = simulate_bd_tree_bwd(20, 1.0, 0.0, &mut tree_rng).unwrap();
-    tree.assign_depths();
-
-    let root = tree.root;
-    let (lambda_d, lambda_t, lambda_l) = (0.05, 0.02, 0.02);
-    let batch_size = 10usize;
-    let reps = 20usize;
-
-    let mut scalar_rng = StdRng::seed_from_u64(606);
-    let scalar_start = Instant::now();
-    for _ in 0..reps {
-        simulate_dtl_batch(
-            &tree,
-            root,
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            None,
-            None,
-            batch_size,
-            false,
-            &mut scalar_rng,
-        )
-        .unwrap();
-    }
-    let scalar_elapsed = scalar_start.elapsed();
-
-    let branch_rates = expanded_branch_rates(&tree, root, lambda_d, lambda_t, lambda_l);
-    let mut branch_rng = StdRng::seed_from_u64(606);
-    let branch_start = Instant::now();
-    for _ in 0..reps {
-        simulate_dtl_batch_with_branch_rates(
-            &tree,
-            branch_rates.clone(),
-            None,
-            None,
-            batch_size,
-            false,
-            &mut branch_rng,
-        )
-        .unwrap();
-    }
-    let branch_elapsed = branch_start.elapsed();
-
-    println!(
-        "scalar_batch_total={:?} branch_rate_full_batch_total={:?} reps={} batch_size={} species_nodes={}",
-        scalar_elapsed,
-        branch_elapsed,
-        reps,
-        batch_size,
-        tree.nodes.len()
-    );
-
-    assert!(scalar_elapsed.as_nanos() > 0);
-    assert!(branch_elapsed.as_nanos() > 0);
 }

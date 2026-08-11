@@ -1,3 +1,16 @@
+# ============================================================================
+# rustree R example: converting rustree trees to `ape` phylo objects
+#
+# Covers the two routes into `ape`:
+#   1. simulate with rustree, then convert (as_ape_phylo / gene_tree_to_ape /
+#      gene_trees_to_ape)
+#   2. the *_ape shortcuts, which skip the intermediate rustree object and are
+#      the fastest path when an ape phylo is all you need
+#
+# Run with:  Rscript examples/ape_conversion.R
+# Writes rustree_ape_example.pdf into the current working directory.
+# ============================================================================
+
 library(ape)
 
 args <- commandArgs(trailingOnly = FALSE)
@@ -7,7 +20,8 @@ script_dir <- if (length(file_arg) > 0L) {
 } else {
   getwd()
 }
-repo_root <- normalizePath(script_dir)
+# This script lives in examples/, so the repo root is one level up.
+repo_root <- normalizePath(file.path(script_dir, ".."))
 
 lib_candidates <- file.path(
   repo_root, "target", "release",
@@ -36,3 +50,4 @@ gt_many2 <- simulate_dtl_batch_ape(sp_tree, 100L, 0.5, 0.2, 0.3, seed = 123L)
 pdf(file.path("./", "rustree_ape_example.pdf"))
 plot(sp_phylo)
 plot(gt_many[[1]])
+dev.off()
