@@ -194,7 +194,9 @@ fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(training::build_otf_batch, m)?)?;
     m.add_function(wrap_pyfunction!(training::compute_gcn_norm, m)?)?;
     m.add_function(wrap_pyfunction!(training::build_inference_batch, m)?)?;
-    m.add_function(wrap_pyfunction!(training::from_reconciliation, m)?)?;
+
+    // Reconciled tree construction
+    m.add_function(wrap_pyfunction!(gene_tree::from_reconciliation, m)?)?;
 
     // Reconciliation comparison
     m.add_function(wrap_pyfunction!(
