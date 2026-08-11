@@ -7,7 +7,11 @@ and ML/training tensor construction -- all implemented in Rust via PyO3.
 
 from __future__ import annotations
 
-from typing import Dict, Iterator, List, Optional, Tuple, Union
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple, Union
+
+#: A DTL rate argument: one number for the whole tree, or one value per
+#: species-tree node when ``origination_probability`` is supplied.
+RateArg = Union[float, Sequence[float]]
 
 import numpy as np
 import numpy.typing as npt
@@ -632,20 +636,23 @@ class PySpeciesTree:
 
     def simulate_dtl(
         self,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> PyGeneTree:
         """Simulate a gene tree along this species tree using the DTL model.
 
         Args:
-            lambda_d: Duplication rate per unit time.
-            lambda_t: Transfer rate per unit time.
-            lambda_l: Loss rate per unit time.
+            lambda_d: Duplication rate per unit time. A single number, or one
+                value per species-tree node when ``origination_probability``
+                is supplied.
+            lambda_t: Transfer rate per unit time, same shape as ``lambda_d``.
+            lambda_l: Loss rate per unit time, same shape as ``lambda_d``.
             transfer_alpha: Distance decay for assortative transfers
                 (None = uniform).
             replacement_transfer: Probability of replacement transfer
@@ -653,6 +660,10 @@ class PySpeciesTree:
             require_extant: If True, retry until a tree with extant genes
                 is produced.
             seed: Random seed for reproducibility.
+            origination_probability: None for a single whole-tree rate, or one
+                value per species-tree node to use full branch-specific rates.
+                Node indices identify branches; the root node index is the root
+                stem branch. Must sum to 1.
 
         Returns:
             A PyGeneTree containing the simulated gene tree.
@@ -665,13 +676,14 @@ class PySpeciesTree:
     def simulate_dtl_batch(
         self,
         n: int,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> GeneForest:
         """Simulate multiple gene trees efficiently with shared pre-computed data.
 
@@ -679,13 +691,15 @@ class PySpeciesTree:
 
         Args:
             n: Number of gene trees to simulate.
-            lambda_d: Duplication rate per unit time.
+            lambda_d: Duplication rate per unit time (see ``simulate_dtl``).
             lambda_t: Transfer rate per unit time.
             lambda_l: Loss rate per unit time.
             transfer_alpha: Distance decay for assortative transfers.
             replacement_transfer: Probability of replacement transfer.
             require_extant: If True, only include trees with extant genes.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A GeneForest containing the simulated gene trees.
@@ -697,13 +711,14 @@ class PySpeciesTree:
 
     def simulate_dtl_per_species(
         self,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> PyGeneTree:
         """Simulate a gene tree using the Zombi-style per-species DTL model.
 
@@ -711,7 +726,8 @@ class PySpeciesTree:
         *species* with gene copies, NOT the number of gene copies.
 
         Args:
-            lambda_d: Duplication rate per species per unit time.
+            lambda_d: Duplication rate per species per unit time (see
+                ``simulate_dtl`` for the accepted shapes).
             lambda_t: Transfer rate per species per unit time.
             lambda_l: Loss rate per species per unit time.
             transfer_alpha: Distance decay for assortative transfers.
@@ -719,6 +735,8 @@ class PySpeciesTree:
             require_extant: If True, retry until at least one extant gene
                 exists.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A PyGeneTree containing the simulated gene tree.
@@ -731,13 +749,14 @@ class PySpeciesTree:
     def simulate_dtl_per_species_batch(
         self,
         n: int,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> GeneForest:
         """Simulate multiple gene trees using the Zombi-style per-species DTL model.
 
@@ -752,6 +771,8 @@ class PySpeciesTree:
             replacement_transfer: Probability of replacement transfer.
             require_extant: If True, only include trees with extant genes.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A GeneForest containing the simulated gene trees.
@@ -763,14 +784,15 @@ class PySpeciesTree:
 
     def simulate_dtl_iter(
         self,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> PyDtlSimIter:
         """Create a lazy iterator that generates gene trees one at a time (per-gene-copy model).
 
@@ -778,7 +800,7 @@ class PySpeciesTree:
         PyGeneTree.  Only one gene tree lives in memory at a time.
 
         Args:
-            lambda_d: Duplication rate per unit time.
+            lambda_d: Duplication rate per unit time (see ``simulate_dtl``).
             lambda_t: Transfer rate per unit time.
             lambda_l: Loss rate per unit time.
             transfer_alpha: Distance decay for assortative transfers.
@@ -787,6 +809,8 @@ class PySpeciesTree:
             require_extant: If True, retry until a tree with extant genes
                 is produced.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A PyDtlSimIter that implements the Python iterator protocol.
@@ -798,14 +822,15 @@ class PySpeciesTree:
 
     def simulate_dtl_per_species_iter(
         self,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> PyDtlSimIter:
         """Create a lazy iterator that generates gene trees one at a time (per-species model).
 
@@ -822,6 +847,8 @@ class PySpeciesTree:
             require_extant: If True, retry until a tree with extant genes
                 is produced.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A PyDtlSimIter that implements the Python iterator protocol.
@@ -831,92 +858,101 @@ class PySpeciesTree:
         """
         ...
 
+    # ------------------------------------------------------------------
+    # Deprecated ``*_with_branch_rates`` aliases.
+    #
+    # Branch rates are no longer a separate family of methods: pass
+    # ``origination_probability`` to any ``simulate_dtl*`` method instead.
+    # These forward unchanged, emit a DeprecationWarning, and will be
+    # removed in a future release.
+    # ------------------------------------------------------------------
+
     def simulate_dtl_with_branch_rates(
         self,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
+        lambda_d: Sequence[float],
+        lambda_t: Sequence[float],
+        lambda_l: Sequence[float],
+        origination_probability: Sequence[float],
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
     ) -> PyGeneTree:
-        """Simulate a DTL gene tree with full branch-specific rates."""
+        """Deprecated: use ``simulate_dtl(..., origination_probability=...)``."""
         ...
 
     def simulate_dtl_batch_with_branch_rates(
         self,
         n: int,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
+        lambda_d: Sequence[float],
+        lambda_t: Sequence[float],
+        lambda_l: Sequence[float],
+        origination_probability: Sequence[float],
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
     ) -> GeneForest:
-        """Simulate a DTL batch with full branch-specific rates."""
+        """Deprecated: use ``simulate_dtl_batch(..., origination_probability=...)``."""
         ...
 
     def simulate_dtl_iter_with_branch_rates(
         self,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
+        lambda_d: Sequence[float],
+        lambda_t: Sequence[float],
+        lambda_l: Sequence[float],
+        origination_probability: Sequence[float],
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
     ) -> PyDtlSimIter:
-        """Create a lazy per-gene DTL iterator with full branch-specific rates."""
+        """Deprecated: use ``simulate_dtl_iter(..., origination_probability=...)``."""
         ...
 
     def simulate_dtl_per_species_with_branch_rates(
         self,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
+        lambda_d: Sequence[float],
+        lambda_t: Sequence[float],
+        lambda_l: Sequence[float],
+        origination_probability: Sequence[float],
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
     ) -> PyGeneTree:
-        """Simulate a per-species DTL gene tree with full branch-specific rates."""
+        """Deprecated: use ``simulate_dtl_per_species(..., origination_probability=...)``."""
         ...
 
     def simulate_dtl_per_species_batch_with_branch_rates(
         self,
         n: int,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
+        lambda_d: Sequence[float],
+        lambda_t: Sequence[float],
+        lambda_l: Sequence[float],
+        origination_probability: Sequence[float],
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
     ) -> GeneForest:
-        """Simulate a per-species DTL batch with full branch-specific rates."""
+        """Deprecated: use ``simulate_dtl_per_species_batch(..., origination_probability=...)``."""
         ...
 
     def simulate_dtl_per_species_iter_with_branch_rates(
         self,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
+        lambda_d: Sequence[float],
+        lambda_t: Sequence[float],
+        lambda_l: Sequence[float],
+        origination_probability: Sequence[float],
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
     ) -> PyDtlSimIter:
-        """Create a lazy per-species DTL iterator with full branch-specific rates."""
+        """Deprecated: use ``simulate_dtl_per_species_iter(..., origination_probability=...)``."""
         ...
 
     def pairwise_distances(

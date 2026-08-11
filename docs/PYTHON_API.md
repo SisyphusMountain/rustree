@@ -235,13 +235,14 @@ Simulate a gene tree along this species tree using the **per-gene-copy** DTL mod
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `lambda_d` | `float` | Duplication rate per gene copy per unit time |
-| `lambda_t` | `float` | Transfer rate per gene copy per unit time |
-| `lambda_l` | `float` | Loss rate per gene copy per unit time |
+| `lambda_d` | `float` or `Sequence[float]` | Duplication rate per gene copy per unit time. One number, or one value per species-tree node when `origination_probability` is supplied |
+| `lambda_t` | `float` or `Sequence[float]` | Transfer rate per gene copy per unit time, same shape as `lambda_d` |
+| `lambda_l` | `float` or `Sequence[float]` | Loss rate per gene copy per unit time, same shape as `lambda_d` |
 | `transfer_alpha` | `float`, optional | Distance decay parameter for assortative transfers. `None` = uniform random recipient (default). Higher values = prefer closer species. |
 | `replacement_transfer` | `float`, optional | Probability that a transfer replaces the recipient gene (0.0-1.0). `None` or `0.0` = additive transfers only. `1.0` = all transfers are replacements. |
 | `require_extant` | `bool` | If `True`, retry simulation until at least one gene survives to present (default: `False`) |
 | `seed` | `int`, optional | Random seed |
+| `origination_probability` | `Sequence[float]`, optional | `None` (default) for a single whole-tree rate. Supply one value per species-tree node to use full branch-specific rates — see [Branch-specific DTL rates](#branch-specific-dtl-rates) |
 
 **Returns:** `PyGeneTree`
 
@@ -545,7 +546,10 @@ When `replacement_transfer` is set (0.0 to 1.0), each transfer has a probability
 
 ## Branch-specific DTL rates
 
-Branch-specific DTL simulation is available with the `*_with_branch_rates` methods on `SpeciesTree`:
+Branch rates are not a separate family of methods. Every `simulate_dtl*` method
+takes an optional `origination_probability`: leave it `None` (the default) and
+the rate arguments are single numbers applied to the whole tree; supply it and
+all four become vectors with one value per species-tree node.
 
 ```python
 n = species_tree.num_nodes()
@@ -555,11 +559,26 @@ lambda_l = [0.05] * n
 origination_probability = [0.0] * n
 origination_probability[species_tree.root_index()] = 1.0
 
-gene_tree = species_tree.simulate_dtl_with_branch_rates(
-    lambda_d, lambda_t, lambda_l, origination_probability, seed=42
+gene_tree = species_tree.simulate_dtl(
+    lambda_d, lambda_t, lambda_l,
+    origination_probability=origination_probability,
+    seed=42,
 )
 ```
 
 Each vector must contain exactly one value per species-tree node. Node indices identify branches; the root node index represents the root stem branch. `origination_probability` is a categorical distribution and must sum to `1.0`, so each simulated family has one sampled origin branch.
 
-Batch, iterator, and per-species variants are also available as `simulate_dtl_batch_with_branch_rates`, `simulate_dtl_iter_with_branch_rates`, `simulate_dtl_per_species_with_branch_rates`, `simulate_dtl_per_species_batch_with_branch_rates`, and `simulate_dtl_per_species_iter_with_branch_rates`.
+The same argument works on `simulate_dtl_batch`, `simulate_dtl_iter`,
+`simulate_dtl_per_species`, `simulate_dtl_per_species_batch` and
+`simulate_dtl_per_species_iter`.
+
+### Deprecated `*_with_branch_rates` methods
+
+`simulate_dtl_with_branch_rates`, `simulate_dtl_batch_with_branch_rates`,
+`simulate_dtl_iter_with_branch_rates`,
+`simulate_dtl_per_species_with_branch_rates`,
+`simulate_dtl_per_species_batch_with_branch_rates` and
+`simulate_dtl_per_species_iter_with_branch_rates` still work and return
+identical results, but they emit a `DeprecationWarning` and will be removed in
+a future release. Replace each call with the corresponding `simulate_dtl*`
+method and pass `origination_probability` as a keyword argument.

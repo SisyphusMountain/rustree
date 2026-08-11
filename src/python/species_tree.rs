@@ -2,6 +2,7 @@
 //! PySpeciesTree, PySpeciesNode, and PySpeciesTreeIter for Python bindings.
 
 use pyo3::exceptions::PyValueError;
+use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -36,11 +37,331 @@ fn make_branch_rates(
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+/// Which rate model a DTL call selected.
+///
+/// `origination_probability` is the switch: leaving it `None` (the default)
+/// selects `Uniform` and each rate argument must be a single number; supplying
+/// it selects `PerBranch` and each rate argument must be a sequence with one
+/// value per species-tree node.
+enum PyDtlRates {
+    Uniform {
+        lambda_d: f64,
+        lambda_t: f64,
+        lambda_l: f64,
+    },
+    PerBranch(BranchDTLRates),
+}
+
+/// The argument bundle shared by every `simulate_dtl*` method.
+///
+/// Building one performs all rate validation, so the methods themselves only
+/// have to choose a simulation mode and an output shape.
+struct PyDtlRequest {
+    rates: PyDtlRates,
+    transfer_alpha: Option<f64>,
+    replacement_transfer: Option<f64>,
+    require_extant: bool,
+}
+
+impl PyDtlRequest {
+    fn new(
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
+        origination_probability: Option<Vec<f64>>,
+        transfer_alpha: Option<f64>,
+        replacement_transfer: Option<f64>,
+        require_extant: bool,
+    ) -> PyResult<Self> {
+        let rates = match origination_probability {
+            None => {
+                let lambda_d = scalar_rate("lambda_d", lambda_d)?;
+                let lambda_t = scalar_rate("lambda_t", lambda_t)?;
+                let lambda_l = scalar_rate("lambda_l", lambda_l)?;
+                validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
+                PyDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                }
+            }
+            Some(origination_probability) => PyDtlRates::PerBranch(make_branch_rates(
+                vector_rate("lambda_d", lambda_d)?,
+                vector_rate("lambda_t", lambda_t)?,
+                vector_rate("lambda_l", lambda_l)?,
+                origination_probability,
+            )?),
+        };
+        validate_replacement_transfer(replacement_transfer)?;
+
+        Ok(Self {
+            rates,
+            transfer_alpha,
+            replacement_transfer,
+            require_extant,
+        })
+    }
+
+    /// Build the equivalent `DTLConfig`, used by the streaming iterators.
+    fn to_config(&self) -> PyResult<DTLConfig> {
+        match &self.rates {
+            PyDtlRates::Uniform {
+                lambda_d,
+                lambda_t,
+                lambda_l,
+            } => DTLConfig::new(
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                self.transfer_alpha,
+                self.replacement_transfer,
+            ),
+            PyDtlRates::PerBranch(branch_rates) => DTLConfig::with_branch_rates(
+                branch_rates.clone(),
+                self.transfer_alpha,
+                self.replacement_transfer,
+            ),
+        }
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+}
+
+/// A rate argument used as a single whole-tree value.
+fn scalar_rate(name: &str, value: &Bound<'_, PyAny>) -> PyResult<f64> {
+    value.extract::<f64>().map_err(|_| {
+        PyValueError::new_err(format!(
+            "{} must be a number; pass origination_probability to use \
+             per-branch rate sequences",
+            name
+        ))
+    })
+}
+
+/// A rate argument used as one value per species-tree node.
+fn vector_rate(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    value.extract::<Vec<f64>>().map_err(|_| {
+        PyValueError::new_err(format!(
+            "{} must be a sequence with one value per species-tree node when \
+             origination_probability is supplied",
+            name
+        ))
+    })
+}
+
+/// Emit the `DeprecationWarning` shared by the `*_with_branch_rates` aliases.
+fn warn_branch_rates_deprecated(py: Python<'_>, message: &std::ffi::CStr) -> PyResult<()> {
+    let category = py.get_type::<pyo3::exceptions::PyDeprecationWarning>();
+    PyErr::warn(py, category.as_any(), message, 2)
+}
+
 /// A species tree simulated under the birth-death process.
 #[pyclass]
 #[derive(Clone)]
 pub struct PySpeciesTree {
     pub(crate) tree: Arc<FlatTree>,
+}
+
+/// Shared DTL simulation bodies (not exposed to Python).
+///
+/// These dispatch over {uniform, per-branch} rates × {per-gene, per-species}
+/// mode, which is the whole reason the `simulate_dtl*` methods no longer need
+/// one variant per combination.
+impl PySpeciesTree {
+    fn run_single(
+        &self,
+        request: &PyDtlRequest,
+        mode: DTLMode,
+        seed: Option<u64>,
+    ) -> PyResult<PyGeneTree> {
+        let mut rng = init_rng(seed);
+        let origin_species = self.tree.root;
+
+        let (mut rec_tree, events) = match (&request.rates, mode) {
+            (
+                PyDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                DTLMode::PerGene,
+            ) => simulate_dtl(
+                &self.tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                request.transfer_alpha,
+                request.replacement_transfer,
+                request.require_extant,
+                &mut rng,
+            ),
+            (
+                PyDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                DTLMode::PerSpecies,
+            ) => simulate_dtl_per_species(
+                &self.tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                request.transfer_alpha,
+                request.replacement_transfer,
+                request.require_extant,
+                &mut rng,
+            ),
+            (PyDtlRates::PerBranch(branch_rates), DTLMode::PerGene) => {
+                crate::dtl::simulate_dtl_with_branch_rates(
+                    &self.tree,
+                    branch_rates.clone(),
+                    request.transfer_alpha,
+                    request.replacement_transfer,
+                    request.require_extant,
+                    &mut rng,
+                )
+            }
+            (PyDtlRates::PerBranch(branch_rates), DTLMode::PerSpecies) => {
+                crate::dtl::simulate_dtl_per_species_with_branch_rates(
+                    &self.tree,
+                    branch_rates.clone(),
+                    request.transfer_alpha,
+                    request.replacement_transfer,
+                    request.require_extant,
+                    &mut rng,
+                )
+            }
+        }
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+        rec_tree.species_tree = Arc::clone(&self.tree);
+        rec_tree.dtl_events = Some(events);
+        Ok(PyGeneTree { rec_tree })
+    }
+
+    fn run_batch(
+        &self,
+        request: &PyDtlRequest,
+        mode: DTLMode,
+        n: usize,
+        seed: Option<u64>,
+    ) -> PyResult<PyGeneForest> {
+        let mut rng = init_rng(seed);
+        let origin_species = self.tree.root;
+
+        let (rec_trees, all_events) = match (&request.rates, mode) {
+            (
+                PyDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                DTLMode::PerGene,
+            ) => simulate_dtl_batch(
+                &self.tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                request.transfer_alpha,
+                request.replacement_transfer,
+                n,
+                request.require_extant,
+                &mut rng,
+            ),
+            (
+                PyDtlRates::Uniform {
+                    lambda_d,
+                    lambda_t,
+                    lambda_l,
+                },
+                DTLMode::PerSpecies,
+            ) => simulate_dtl_per_species_batch(
+                &self.tree,
+                origin_species,
+                *lambda_d,
+                *lambda_t,
+                *lambda_l,
+                request.transfer_alpha,
+                request.replacement_transfer,
+                n,
+                request.require_extant,
+                &mut rng,
+            ),
+            (PyDtlRates::PerBranch(branch_rates), DTLMode::PerGene) => {
+                crate::dtl::simulate_dtl_batch_with_branch_rates(
+                    &self.tree,
+                    branch_rates.clone(),
+                    request.transfer_alpha,
+                    request.replacement_transfer,
+                    n,
+                    request.require_extant,
+                    &mut rng,
+                )
+            }
+            (PyDtlRates::PerBranch(branch_rates), DTLMode::PerSpecies) => {
+                crate::dtl::simulate_dtl_per_species_batch_with_branch_rates(
+                    &self.tree,
+                    branch_rates.clone(),
+                    request.transfer_alpha,
+                    request.replacement_transfer,
+                    n,
+                    request.require_extant,
+                    &mut rng,
+                )
+            }
+        }
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+        let gene_trees: Vec<RecTree> = rec_trees
+            .into_iter()
+            .zip(all_events)
+            .map(|(mut rec_tree, events)| {
+                rec_tree.species_tree = Arc::clone(&self.tree);
+                rec_tree.dtl_events = Some(events);
+                rec_tree
+            })
+            .collect();
+
+        Ok(PyGeneForest {
+            forest: crate::node::gene_forest::GeneForest::from_rec_trees(
+                Arc::clone(&self.tree),
+                gene_trees,
+            ),
+        })
+    }
+
+    fn run_iter(
+        &self,
+        request: &PyDtlRequest,
+        mode: DTLMode,
+        n: usize,
+        seed: Option<u64>,
+    ) -> PyResult<PyDtlSimIter> {
+        let origin_species = self.tree.root;
+        let config = request.to_config()?;
+        let prepared = prepare_simulation(&self.tree, origin_species, &config)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let rng = init_rng(seed);
+
+        Ok(PyDtlSimIter {
+            species_arc: prepared.species_tree,
+            species_events: prepared.species_events,
+            depths: prepared.depths,
+            contemporaneity: prepared.contemporaneity,
+            lca_depths: prepared.lca_depths,
+            runtime: prepared.runtime,
+            origin_species,
+            config,
+            n_simulations: n,
+            require_extant: request.require_extant,
+            mode,
+            rng,
+            completed: 0,
+        })
+    }
 }
 
 #[pymethods]
@@ -624,478 +945,360 @@ impl PySpeciesTree {
     }
 
     /// Simulate a gene tree along this species tree using the DTL model.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    ///
+    /// Rates are single numbers by default. Pass ``origination_probability`` to
+    /// switch to full branch-specific rates, in which case every rate argument
+    /// must be a sequence with one value per species-tree node.
+    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None, origination_probability=None))]
     fn simulate_dtl(
         &self,
-        lambda_d: f64,
-        lambda_t: f64,
-        lambda_l: f64,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
         require_extant: bool,
         seed: Option<u64>,
+        origination_probability: Option<Vec<f64>>,
     ) -> PyResult<PyGeneTree> {
-        validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
-        validate_replacement_transfer(replacement_transfer)?;
-        let mut rng = init_rng(seed);
-        let origin_species = self.tree.root;
-        let (mut rec_tree, events) = simulate_dtl(
-            &self.tree,
-            origin_species,
+        let request = PyDtlRequest::new(
             lambda_d,
             lambda_t,
             lambda_l,
+            origination_probability,
             transfer_alpha,
             replacement_transfer,
             require_extant,
-            &mut rng,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        rec_tree.species_tree = Arc::clone(&self.tree);
-        rec_tree.dtl_events = Some(events);
-        Ok(PyGeneTree { rec_tree })
+        )?;
+        self.run_single(&request, DTLMode::PerGene, seed)
     }
 
     /// Simulate multiple gene trees efficiently with shared pre-computed data.
-    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    ///
+    /// See ``simulate_dtl`` for the rate argument conventions.
+    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None, origination_probability=None))]
     fn simulate_dtl_batch(
         &self,
         n: usize,
-        lambda_d: f64,
-        lambda_t: f64,
-        lambda_l: f64,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
         require_extant: bool,
         seed: Option<u64>,
+        origination_probability: Option<Vec<f64>>,
     ) -> PyResult<PyGeneForest> {
-        validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
-        validate_replacement_transfer(replacement_transfer)?;
-        let mut rng = init_rng(seed);
-
-        let origin_species = self.tree.root;
-        let (rec_trees, all_events) = simulate_dtl_batch(
-            &self.tree,
-            origin_species,
+        let request = PyDtlRequest::new(
             lambda_d,
             lambda_t,
             lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-            n,
-            require_extant,
-            &mut rng,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        let gene_trees: Vec<RecTree> = rec_trees
-            .into_iter()
-            .zip(all_events)
-            .map(|(mut rec_tree, events)| {
-                rec_tree.species_tree = Arc::clone(&self.tree);
-                rec_tree.dtl_events = Some(events);
-                rec_tree
-            })
-            .collect();
-
-        Ok(PyGeneForest {
-            forest: crate::node::gene_forest::GeneForest::from_rec_trees(
-                Arc::clone(&self.tree),
-                gene_trees,
-            ),
-        })
-    }
-
-    /// Simulate a gene tree using full branch-specific DTL rates and origination probabilities.
-    ///
-    /// Each vector must contain exactly one value per species-tree node. Node indices identify
-    /// branches; the root node index represents the root stem branch.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
-    fn simulate_dtl_with_branch_rates(
-        &self,
-        lambda_d: Vec<f64>,
-        lambda_t: Vec<f64>,
-        lambda_l: Vec<f64>,
-        origination_probability: Vec<f64>,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyGeneTree> {
-        validate_replacement_transfer(replacement_transfer)?;
-        let branch_rates =
-            make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let mut rng = init_rng(seed);
-
-        let (mut rec_tree, events) = crate::dtl::simulate_dtl_with_branch_rates(
-            &self.tree,
-            branch_rates,
+            origination_probability,
             transfer_alpha,
             replacement_transfer,
             require_extant,
-            &mut rng,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        rec_tree.species_tree = Arc::clone(&self.tree);
-        rec_tree.dtl_events = Some(events);
-        Ok(PyGeneTree { rec_tree })
-    }
-
-    /// Simulate multiple gene trees using full branch-specific DTL rates.
-    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
-    fn simulate_dtl_batch_with_branch_rates(
-        &self,
-        n: usize,
-        lambda_d: Vec<f64>,
-        lambda_t: Vec<f64>,
-        lambda_l: Vec<f64>,
-        origination_probability: Vec<f64>,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyGeneForest> {
-        validate_replacement_transfer(replacement_transfer)?;
-        let branch_rates =
-            make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let mut rng = init_rng(seed);
-
-        let (rec_trees, all_events) = crate::dtl::simulate_dtl_batch_with_branch_rates(
-            &self.tree,
-            branch_rates,
-            transfer_alpha,
-            replacement_transfer,
-            n,
-            require_extant,
-            &mut rng,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        let gene_trees: Vec<RecTree> = rec_trees
-            .into_iter()
-            .zip(all_events)
-            .map(|(mut rec_tree, events)| {
-                rec_tree.species_tree = Arc::clone(&self.tree);
-                rec_tree.dtl_events = Some(events);
-                rec_tree
-            })
-            .collect();
-
-        Ok(PyGeneForest {
-            forest: crate::node::gene_forest::GeneForest::from_rec_trees(
-                Arc::clone(&self.tree),
-                gene_trees,
-            ),
-        })
+        )?;
+        self.run_batch(&request, DTLMode::PerGene, n, seed)
     }
 
     /// Simulate a gene tree using the Zombi-style per-species DTL model.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    ///
+    /// See ``simulate_dtl`` for the rate argument conventions.
+    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None, origination_probability=None))]
     fn simulate_dtl_per_species(
         &self,
-        lambda_d: f64,
-        lambda_t: f64,
-        lambda_l: f64,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
         require_extant: bool,
         seed: Option<u64>,
+        origination_probability: Option<Vec<f64>>,
     ) -> PyResult<PyGeneTree> {
-        validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
-        validate_replacement_transfer(replacement_transfer)?;
-        let mut rng = init_rng(seed);
-        let origin_species = self.tree.root;
-        let (mut rec_tree, events) = simulate_dtl_per_species(
-            &self.tree,
-            origin_species,
+        let request = PyDtlRequest::new(
             lambda_d,
             lambda_t,
             lambda_l,
+            origination_probability,
             transfer_alpha,
             replacement_transfer,
             require_extant,
-            &mut rng,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        rec_tree.species_tree = Arc::clone(&self.tree);
-        rec_tree.dtl_events = Some(events);
-        Ok(PyGeneTree { rec_tree })
+        )?;
+        self.run_single(&request, DTLMode::PerSpecies, seed)
     }
 
     /// Simulate multiple gene trees using the Zombi-style per-species DTL model.
-    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    ///
+    /// See ``simulate_dtl`` for the rate argument conventions.
+    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None, origination_probability=None))]
     fn simulate_dtl_per_species_batch(
         &self,
         n: usize,
-        lambda_d: f64,
-        lambda_t: f64,
-        lambda_l: f64,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
         require_extant: bool,
         seed: Option<u64>,
+        origination_probability: Option<Vec<f64>>,
     ) -> PyResult<PyGeneForest> {
-        validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
-        validate_replacement_transfer(replacement_transfer)?;
-        let mut rng = init_rng(seed);
-        let origin_species = self.tree.root;
-        let (rec_trees, all_events) = simulate_dtl_per_species_batch(
-            &self.tree,
-            origin_species,
+        let request = PyDtlRequest::new(
             lambda_d,
             lambda_t,
             lambda_l,
+            origination_probability,
             transfer_alpha,
             replacement_transfer,
-            n,
             require_extant,
-            &mut rng,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        let gene_trees: Vec<RecTree> = rec_trees
-            .into_iter()
-            .zip(all_events)
-            .map(|(mut rec_tree, events)| {
-                rec_tree.species_tree = Arc::clone(&self.tree);
-                rec_tree.dtl_events = Some(events);
-                rec_tree
-            })
-            .collect();
-
-        Ok(PyGeneForest {
-            forest: crate::node::gene_forest::GeneForest::from_rec_trees(
-                Arc::clone(&self.tree),
-                gene_trees,
-            ),
-        })
+        )?;
+        self.run_batch(&request, DTLMode::PerSpecies, n, seed)
     }
 
-    /// Simulate a gene tree using the per-species model with full branch-specific rates.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
-    fn simulate_dtl_per_species_with_branch_rates(
+    /// Create a lazy iterator that generates gene trees one at a time (per-gene-copy model).
+    ///
+    /// See ``simulate_dtl`` for the rate argument conventions.
+    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, n=1, require_extant=false, seed=None, origination_probability=None))]
+    fn simulate_dtl_iter(
         &self,
-        lambda_d: Vec<f64>,
-        lambda_t: Vec<f64>,
-        lambda_l: Vec<f64>,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
+        transfer_alpha: Option<f64>,
+        replacement_transfer: Option<f64>,
+        n: usize,
+        require_extant: bool,
+        seed: Option<u64>,
+        origination_probability: Option<Vec<f64>>,
+    ) -> PyResult<PyDtlSimIter> {
+        let request = PyDtlRequest::new(
+            lambda_d,
+            lambda_t,
+            lambda_l,
+            origination_probability,
+            transfer_alpha,
+            replacement_transfer,
+            require_extant,
+        )?;
+        self.run_iter(&request, DTLMode::PerGene, n, seed)
+    }
+
+    /// Create a lazy iterator that generates gene trees one at a time (per-species model).
+    ///
+    /// See ``simulate_dtl`` for the rate argument conventions.
+    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, n=1, require_extant=false, seed=None, origination_probability=None))]
+    fn simulate_dtl_per_species_iter(
+        &self,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
+        transfer_alpha: Option<f64>,
+        replacement_transfer: Option<f64>,
+        n: usize,
+        require_extant: bool,
+        seed: Option<u64>,
+        origination_probability: Option<Vec<f64>>,
+    ) -> PyResult<PyDtlSimIter> {
+        let request = PyDtlRequest::new(
+            lambda_d,
+            lambda_t,
+            lambda_l,
+            origination_probability,
+            transfer_alpha,
+            replacement_transfer,
+            require_extant,
+        )?;
+        self.run_iter(&request, DTLMode::PerSpecies, n, seed)
+    }
+
+    // -----------------------------------------------------------------------
+    // Deprecated `*_with_branch_rates` aliases.
+    //
+    // Branch rates are no longer a separate family of methods: pass
+    // `origination_probability` to any `simulate_dtl*` method instead. These
+    // forward unchanged and will be removed in a future release.
+    // -----------------------------------------------------------------------
+
+    /// Deprecated. Use ``simulate_dtl(..., origination_probability=...)``.
+    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    fn simulate_dtl_with_branch_rates(
+        &self,
+        py: Python<'_>,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
         origination_probability: Vec<f64>,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
         require_extant: bool,
         seed: Option<u64>,
     ) -> PyResult<PyGeneTree> {
-        validate_replacement_transfer(replacement_transfer)?;
-        let branch_rates =
-            make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let mut rng = init_rng(seed);
-
-        let (mut rec_tree, events) = crate::dtl::simulate_dtl_per_species_with_branch_rates(
-            &self.tree,
-            branch_rates,
+        warn_branch_rates_deprecated(
+            py,
+            c_str!(
+                "simulate_dtl_with_branch_rates() is deprecated; call \
+             simulate_dtl(..., origination_probability=...) instead"
+            ),
+        )?;
+        self.simulate_dtl(
+            lambda_d,
+            lambda_t,
+            lambda_l,
             transfer_alpha,
             replacement_transfer,
             require_extant,
-            &mut rng,
+            seed,
+            Some(origination_probability),
         )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        rec_tree.species_tree = Arc::clone(&self.tree);
-        rec_tree.dtl_events = Some(events);
-        Ok(PyGeneTree { rec_tree })
     }
 
-    /// Simulate multiple gene trees using the per-species model with full branch-specific rates.
+    /// Deprecated. Use ``simulate_dtl_batch(..., origination_probability=...)``.
     #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
-    fn simulate_dtl_per_species_batch_with_branch_rates(
+    fn simulate_dtl_batch_with_branch_rates(
         &self,
+        py: Python<'_>,
         n: usize,
-        lambda_d: Vec<f64>,
-        lambda_t: Vec<f64>,
-        lambda_l: Vec<f64>,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
         origination_probability: Vec<f64>,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
         require_extant: bool,
         seed: Option<u64>,
     ) -> PyResult<PyGeneForest> {
-        validate_replacement_transfer(replacement_transfer)?;
-        let branch_rates =
-            make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let mut rng = init_rng(seed);
+        warn_branch_rates_deprecated(
+            py,
+            c_str!(
+                "simulate_dtl_batch_with_branch_rates() is deprecated; call \
+             simulate_dtl_batch(..., origination_probability=...) instead"
+            ),
+        )?;
+        self.simulate_dtl_batch(
+            n,
+            lambda_d,
+            lambda_t,
+            lambda_l,
+            transfer_alpha,
+            replacement_transfer,
+            require_extant,
+            seed,
+            Some(origination_probability),
+        )
+    }
 
-        let (rec_trees, all_events) = crate::dtl::simulate_dtl_per_species_batch_with_branch_rates(
-            &self.tree,
-            branch_rates,
+    /// Deprecated. Use ``simulate_dtl_per_species(..., origination_probability=...)``.
+    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    fn simulate_dtl_per_species_with_branch_rates(
+        &self,
+        py: Python<'_>,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
+        origination_probability: Vec<f64>,
+        transfer_alpha: Option<f64>,
+        replacement_transfer: Option<f64>,
+        require_extant: bool,
+        seed: Option<u64>,
+    ) -> PyResult<PyGeneTree> {
+        warn_branch_rates_deprecated(
+            py,
+            c_str!(
+                "simulate_dtl_per_species_with_branch_rates() is deprecated; call \
+             simulate_dtl_per_species(..., origination_probability=...) instead"
+            ),
+        )?;
+        self.simulate_dtl_per_species(
+            lambda_d,
+            lambda_t,
+            lambda_l,
+            transfer_alpha,
+            replacement_transfer,
+            require_extant,
+            seed,
+            Some(origination_probability),
+        )
+    }
+
+    /// Deprecated. Use ``simulate_dtl_per_species_batch(..., origination_probability=...)``.
+    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    fn simulate_dtl_per_species_batch_with_branch_rates(
+        &self,
+        py: Python<'_>,
+        n: usize,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
+        origination_probability: Vec<f64>,
+        transfer_alpha: Option<f64>,
+        replacement_transfer: Option<f64>,
+        require_extant: bool,
+        seed: Option<u64>,
+    ) -> PyResult<PyGeneForest> {
+        warn_branch_rates_deprecated(
+            py,
+            c_str!(
+                "simulate_dtl_per_species_batch_with_branch_rates() is deprecated; call \
+             simulate_dtl_per_species_batch(..., origination_probability=...) instead"
+            ),
+        )?;
+        self.simulate_dtl_per_species_batch(
+            n,
+            lambda_d,
+            lambda_t,
+            lambda_l,
+            transfer_alpha,
+            replacement_transfer,
+            require_extant,
+            seed,
+            Some(origination_probability),
+        )
+    }
+
+    /// Deprecated. Use ``simulate_dtl_iter(..., origination_probability=...)``.
+    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, n=1, require_extant=false, seed=None))]
+    fn simulate_dtl_iter_with_branch_rates(
+        &self,
+        py: Python<'_>,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
+        origination_probability: Vec<f64>,
+        transfer_alpha: Option<f64>,
+        replacement_transfer: Option<f64>,
+        n: usize,
+        require_extant: bool,
+        seed: Option<u64>,
+    ) -> PyResult<PyDtlSimIter> {
+        warn_branch_rates_deprecated(
+            py,
+            c_str!(
+                "simulate_dtl_iter_with_branch_rates() is deprecated; call \
+             simulate_dtl_iter(..., origination_probability=...) instead"
+            ),
+        )?;
+        self.simulate_dtl_iter(
+            lambda_d,
+            lambda_t,
+            lambda_l,
             transfer_alpha,
             replacement_transfer,
             n,
             require_extant,
-            &mut rng,
+            seed,
+            Some(origination_probability),
         )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        let gene_trees: Vec<RecTree> = rec_trees
-            .into_iter()
-            .zip(all_events)
-            .map(|(mut rec_tree, events)| {
-                rec_tree.species_tree = Arc::clone(&self.tree);
-                rec_tree.dtl_events = Some(events);
-                rec_tree
-            })
-            .collect();
-
-        Ok(PyGeneForest {
-            forest: crate::node::gene_forest::GeneForest::from_rec_trees(
-                Arc::clone(&self.tree),
-                gene_trees,
-            ),
-        })
     }
 
-    /// Create a lazy iterator that generates gene trees one at a time (per-gene-copy model).
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, n=1, require_extant=false, seed=None))]
-    fn simulate_dtl_iter(
-        &self,
-        lambda_d: f64,
-        lambda_t: f64,
-        lambda_l: f64,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        n: usize,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyDtlSimIter> {
-        validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
-        validate_replacement_transfer(replacement_transfer)?;
-
-        let origin_species = self.tree.root;
-        let config = DTLConfig::new(
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(&self.tree, origin_species, &config)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let rng = init_rng(seed);
-
-        Ok(PyDtlSimIter {
-            species_arc: prepared.species_tree,
-            species_events: prepared.species_events,
-            depths: prepared.depths,
-            contemporaneity: prepared.contemporaneity,
-            lca_depths: prepared.lca_depths,
-            runtime: prepared.runtime,
-            origin_species,
-            config,
-            n_simulations: n,
-            require_extant,
-            mode: DTLMode::PerGene,
-            rng,
-            completed: 0,
-        })
-    }
-
-    /// Create a lazy per-gene-copy DTL iterator using full branch-specific rates.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, n=1, require_extant=false, seed=None))]
-    fn simulate_dtl_iter_with_branch_rates(
-        &self,
-        lambda_d: Vec<f64>,
-        lambda_t: Vec<f64>,
-        lambda_l: Vec<f64>,
-        origination_probability: Vec<f64>,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        n: usize,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyDtlSimIter> {
-        validate_replacement_transfer(replacement_transfer)?;
-        let branch_rates =
-            make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let origin_species = self.tree.root;
-        let config =
-            DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(&self.tree, origin_species, &config)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let rng = init_rng(seed);
-
-        Ok(PyDtlSimIter {
-            species_arc: prepared.species_tree,
-            species_events: prepared.species_events,
-            depths: prepared.depths,
-            contemporaneity: prepared.contemporaneity,
-            lca_depths: prepared.lca_depths,
-            runtime: prepared.runtime,
-            origin_species,
-            config,
-            n_simulations: n,
-            require_extant,
-            mode: DTLMode::PerGene,
-            rng,
-            completed: 0,
-        })
-    }
-
-    /// Create a lazy iterator that generates gene trees one at a time (per-species model).
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, n=1, require_extant=false, seed=None))]
-    fn simulate_dtl_per_species_iter(
-        &self,
-        lambda_d: f64,
-        lambda_t: f64,
-        lambda_l: f64,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        n: usize,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyDtlSimIter> {
-        validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
-        validate_replacement_transfer(replacement_transfer)?;
-
-        let origin_species = self.tree.root;
-        let config = DTLConfig::new(
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(&self.tree, origin_species, &config)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let rng = init_rng(seed);
-
-        Ok(PyDtlSimIter {
-            species_arc: prepared.species_tree,
-            species_events: prepared.species_events,
-            depths: prepared.depths,
-            contemporaneity: prepared.contemporaneity,
-            lca_depths: prepared.lca_depths,
-            runtime: prepared.runtime,
-            origin_species,
-            config,
-            n_simulations: n,
-            require_extant,
-            mode: DTLMode::PerSpecies,
-            rng,
-            completed: 0,
-        })
-    }
-
-    /// Create a lazy per-species DTL iterator using full branch-specific rates.
+    /// Deprecated. Use ``simulate_dtl_per_species_iter(..., origination_probability=...)``.
     #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, n=1, require_extant=false, seed=None))]
     fn simulate_dtl_per_species_iter_with_branch_rates(
         &self,
-        lambda_d: Vec<f64>,
-        lambda_t: Vec<f64>,
-        lambda_l: Vec<f64>,
+        py: Python<'_>,
+        lambda_d: &Bound<'_, PyAny>,
+        lambda_t: &Bound<'_, PyAny>,
+        lambda_l: &Bound<'_, PyAny>,
         origination_probability: Vec<f64>,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
@@ -1103,32 +1306,24 @@ impl PySpeciesTree {
         require_extant: bool,
         seed: Option<u64>,
     ) -> PyResult<PyDtlSimIter> {
-        validate_replacement_transfer(replacement_transfer)?;
-        let branch_rates =
-            make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let origin_species = self.tree.root;
-        let config =
-            DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(&self.tree, origin_species, &config)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let rng = init_rng(seed);
-
-        Ok(PyDtlSimIter {
-            species_arc: prepared.species_tree,
-            species_events: prepared.species_events,
-            depths: prepared.depths,
-            contemporaneity: prepared.contemporaneity,
-            lca_depths: prepared.lca_depths,
-            runtime: prepared.runtime,
-            origin_species,
-            config,
-            n_simulations: n,
+        warn_branch_rates_deprecated(
+            py,
+            c_str!(
+                "simulate_dtl_per_species_iter_with_branch_rates() is deprecated; call \
+             simulate_dtl_per_species_iter(..., origination_probability=...) instead"
+            ),
+        )?;
+        self.simulate_dtl_per_species_iter(
+            lambda_d,
+            lambda_t,
+            lambda_l,
+            transfer_alpha,
+            replacement_transfer,
+            n,
             require_extant,
-            mode: DTLMode::PerSpecies,
-            rng,
-            completed: 0,
-        })
+            seed,
+            Some(origination_probability),
+        )
     }
 
     /// Compute all pairwise distances between nodes in the species tree.
