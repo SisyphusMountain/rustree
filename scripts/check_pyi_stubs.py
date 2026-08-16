@@ -33,36 +33,12 @@ import inspect
 import sys
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
-# Known, accepted discrepancies.
-#
-# Every entry here is a real inconsistency that this script would otherwise
-# flag; it is allow-listed only because fixing it means touching code owned
-# elsewhere.  Keep the list short and always explain *why*.
-# ---------------------------------------------------------------------------
-
-# Declared in rustree.pyi but never registered with `m.add_class::<..>()` in
-# src/python/mod.rs, so `rustree.PyInducedTransfer` does not exist at runtime.
-# Instances *are* returned by PyGeneTree methods, so the stub is useful, but
-# either the class should be registered or the stub entry dropped.
-KNOWN_STUB_ONLY_CLASSES = {"PyInducedTransfer"}
-
-# Module-level *type aliases* declared in the stub purely so its own annotations
-# can refer to them.  They are a static-typing construct with no counterpart in
-# the compiled module, so the stub-only direction must not flag them: there is
-# nothing for the Rust side to add.  This is not drift and needs no follow-up.
-STUB_TYPE_ALIASES = {"RateArg"}
-
-# Drift that already existed when this check was introduced.  rustree.pyi is
-# owned by another workstream, so these are recorded rather than fixed here:
-# each one is a real method on the compiled class that the stub never declares,
-# and each entry should be deleted from this set once the stub catches up.
-KNOWN_MISSING_FROM_STUB = {
-    "PyGeneTree.find_node_index",
-    "PySpeciesTree.find_node_index",
-    "PySpeciesTree.robinson_foulds",
-    "PySpeciesTree.unrooted_robinson_foulds",
-}
+# There is deliberately no allow-list here.  Every difference this script can
+# find is either a stub that needs updating or a class that needs registering,
+# and both are cheap to fix; recording a difference instead of fixing it just
+# hides it.  Module-level *type aliases* are recognised structurally (see
+# ``is_type_alias``) rather than named individually, because they are a
+# static-typing construct with no runtime counterpart by definition.
 
 # Dunders worth diffing: they change how a type checker treats the object.
 # Everything else (__new__/__init__/__repr__/...) exists on every pyo3 class
@@ -163,6 +139,37 @@ def class_members(cls: type) -> set[str]:
 # ---------------------------------------------------------------------------
 
 
+def is_type_alias(node: ast.stmt) -> bool:
+    """Is this module-level statement a type alias rather than a runtime name?
+
+    Recognised structurally, so new aliases never need allow-listing:
+
+    * ``type X = ...``                       (PEP 695)
+    * ``X: TypeAlias = ...``                 (PEP 613)
+    * ``X = Union[A, B]`` / ``X = List[int]`` (subscripted typing form)
+    * ``X = A | B``                          (PEP 604 union)
+
+    A plain ``X: int`` declaration is *not* an alias: it declares a constant the
+    compiled module is expected to provide.
+    """
+    if isinstance(node, getattr(ast, "TypeAlias", ())):  # py3.12+, `type X = ...`
+        return True
+    if isinstance(node, ast.AnnAssign):
+        annotation = node.annotation
+        if isinstance(annotation, ast.Name) and annotation.id == "TypeAlias":
+            return True
+        if isinstance(annotation, ast.Attribute) and annotation.attr == "TypeAlias":
+            return True
+        return False
+    if isinstance(node, ast.Assign):
+        value = node.value
+        if isinstance(value, ast.Subscript):
+            return True
+        if isinstance(value, ast.BinOp) and isinstance(value.op, ast.BitOr):
+            return True
+    return False
+
+
 def stub_api(stub_path: Path) -> tuple[dict[str, set[str]], set[str]]:
     tree = ast.parse(stub_path.read_text(), filename=str(stub_path))
     classes: dict[str, set[str]] = {}
@@ -173,6 +180,8 @@ def stub_api(stub_path: Path) -> tuple[dict[str, set[str]], set[str]]:
             classes[node.name] = stub_class_members(node)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             names.add(node.name)
+        elif is_type_alias(node):
+            continue
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             names.add(node.target.id)
         elif isinstance(node, ast.Assign):
@@ -239,7 +248,6 @@ def main() -> int:
         if name not in stub_names and name not in stub_classes:
             missing.append(f"function/constant {name!r} missing from stub")
 
-    satisfied_allowlist: list[str] = []
     for cls_name in sorted(runtime_classes):
         if cls_name not in stub_classes:
             missing.append(f"class {cls_name!r} missing from stub")
@@ -248,24 +256,15 @@ def main() -> int:
         for member in sorted(runtime_classes[cls_name]):
             if member.startswith("__") and member not in CHECKED_DUNDERS:
                 continue
-            qualified = f"{cls_name}.{member}"
             if member in declared:
-                if qualified in KNOWN_MISSING_FROM_STUB:
-                    satisfied_allowlist.append(qualified)
                 continue
-            if qualified in KNOWN_MISSING_FROM_STUB:
-                continue
-            missing.append(f"{qualified} missing from stub")
+            missing.append(f"{cls_name}.{member} missing from stub")
 
     for name in sorted(stub_names):
-        if name in STUB_TYPE_ALIASES:
-            continue
         if name not in runtime_names and name not in runtime_classes:
             stub_only.append(f"function/constant {name!r} declared in stub only")
 
     for cls_name in sorted(stub_classes):
-        if cls_name in KNOWN_STUB_ONLY_CLASSES:
-            continue
         if cls_name not in runtime_classes:
             stub_only.append(f"class {cls_name!r} declared in stub only")
             continue
@@ -288,20 +287,6 @@ def main() -> int:
         label = "warning" if args.no_stub_only else "error"
         print(f"\n{len(stub_only)} item(s) in the stub only ({label}):")
         for line in stub_only:
-            print(f"  - {line}")
-
-    allow_listed = sorted(KNOWN_STUB_ONLY_CLASSES | KNOWN_MISSING_FROM_STUB)
-    if allow_listed:
-        print("\nAllow-listed known drift (tracked, not enforced):")
-        for line in allow_listed:
-            print(f"  - {line}")
-
-    if satisfied_allowlist:
-        print(
-            "\nNOTE: these allow-list entries are now declared in the stub; "
-            "delete them from KNOWN_MISSING_FROM_STUB in this script:"
-        )
-        for line in sorted(satisfied_allowlist):
             print(f"  - {line}")
 
     failed = bool(missing) or (bool(stub_only) and not args.no_stub_only)

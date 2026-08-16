@@ -766,6 +766,49 @@ class PySpeciesTree:
         """
         ...
 
+    def robinson_foulds(self, other: PySpeciesTree) -> int:
+        """Compute the Robinson-Foulds distance to another species tree.
+
+        Args:
+            other: The species tree to compare against.
+
+        Returns:
+            The number of clades present in exactly one of the two trees.
+
+        Raises:
+            ValueError: If the two trees do not share the same leaf set.
+        """
+        ...
+
+    def unrooted_robinson_foulds(self, other: PySpeciesTree) -> int:
+        """Compute the true unrooted Robinson-Foulds distance to another species tree.
+
+        Args:
+            other: The species tree to compare against.
+
+        Returns:
+            The number of unrooted splits present in exactly one of the two
+            trees.
+
+        Raises:
+            ValueError: If the two trees do not share the same leaf set.
+        """
+        ...
+
+    def find_node_index(self, name: str) -> int:
+        """Find the index of a node by its name.
+
+        Args:
+            name: The node name to look up.
+
+        Returns:
+            The index of the first node carrying that name.
+
+        Raises:
+            ValueError: If no node has that name.
+        """
+        ...
+
 class PySpeciesNode:
     """A single node from a species tree."""
 
@@ -1174,6 +1217,20 @@ class PyGeneTree:
 
         Raises:
             ValueError: If topology hashing fails.
+        """
+        ...
+
+    def find_node_index(self, name: str) -> int:
+        """Find the index of a gene node by its name.
+
+        Args:
+            name: The gene node name to look up.
+
+        Returns:
+            The index of the first gene node carrying that name.
+
+        Raises:
+            ValueError: If no gene node has that name.
         """
         ...
 
@@ -1715,10 +1772,6 @@ class PyMultiSampleComparison:
             ValueError: If index is out of range.
         """
         ...
-
-# Note: PyInducedTransfer is defined in mod.rs but not registered with
-# m.add_class, so it is only returned as part of DataFrame results.
-# Including it here for completeness in case it is exposed in the future.
 
 class PyInducedTransfer:
     """An induced transfer: a transfer event projected onto a sampled species tree."""

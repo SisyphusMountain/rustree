@@ -201,6 +201,7 @@ fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySpeciesNode>()?;
     m.add_class::<PySpeciesTreeIter>()?;
     m.add_class::<PyGeneTree>()?;
+    m.add_class::<PyInducedTransfer>()?;
     m.add_class::<PyDtlSimIter>()?;
     m.add_class::<PyEventCounts>()?;
     m.add_class::<PyReconciliationStatistics>()?;
