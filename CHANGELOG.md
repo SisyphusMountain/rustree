@@ -2,6 +2,36 @@
 
 All notable user-facing changes for the `0.1.x` release line are tracked here.
 
+## Unreleased
+
+Breaking — this is a pre-1.0 crate and the removed items were all deprecated
+shims or dead API.
+
+- Removed the 14 deprecated pre-`DTLConfig` DTL entry points (`simulate_dtl`,
+  `simulate_dtl_batch`, `simulate_dtl_iter`, their `_per_species`,
+  `_with_config` and `_with_branch_rates` variants).
+- Renamed `dtl::simulate_dtl_with_config` to `dtl::simulate_dtl`. It is the
+  only DTL entry point; `.single()`, `.collect_all()` and iteration on the
+  returned `DtlSimIter` cover the one-shot, batch and streaming shapes.
+- Removed `DTLConfig::new`, `DTLConfig::with_branch_rates` and
+  `DTLConfig::with_mode`. Use `DTLConfig::per_gene`, `per_species`,
+  `per_gene_branch_rates` or `per_species_branch_rates` plus the builder
+  methods. Added `dtl::validate_dtl_rates` and
+  `dtl::validate_replacement_transfer` for validation without building a
+  config.
+- Removed the six deprecated Python `PySpeciesTree.simulate_dtl*_with_branch_rates`
+  methods. Pass `origination_probability=` to the corresponding `simulate_dtl*`
+  method instead.
+- Registered `PyInducedTransfer` on the Python module, so `isinstance` checks
+  and type annotations against `rustree.PyInducedTransfer` now work.
+- Documented `PyGeneTree.find_node_index`, `PySpeciesTree.find_node_index`,
+  `PySpeciesTree.robinson_foulds` and `PySpeciesTree.unrooted_robinson_foulds`
+  in `rustree.pyi`; they already existed at runtime.
+- Removed dead public API: `io::recphyloxml::parse_xml_gene_annotations`
+  (and `_file`), `RustreeError::from_string_error`,
+  `robinson_foulds::true_unrooted_robinson_foulds` and
+  `external::alerax::validate_inputs`.
+
 ## 0.1.1
 
 - Added crates.io metadata, root README, MIT license file, and package exclusions for generated/local artifacts.
