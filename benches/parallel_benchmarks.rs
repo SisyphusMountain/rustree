@@ -3,7 +3,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rayon::prelude::*;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{simulate_dtl, simulate_dtl_per_species};
+use rustree::dtl::{simulate_dtl_with_config, DTLConfig};
 use rustree::FlatTree;
 
 const BATCH: usize = 1000;
@@ -33,28 +33,42 @@ fn pilot_bd_events(n: usize, lambda: f64, mu: f64) -> u64 {
 }
 
 fn pilot_dtl_events(species_tree: &FlatTree, d: f64, t: f64, l: f64) -> u64 {
-    let root = species_tree.root;
     let mut rng = StdRng::seed_from_u64(42);
     let total: usize = (0..10)
         .map(|_| {
-            simulate_dtl(species_tree, root, d, t, l, None, None, false, &mut rng)
-                .unwrap()
-                .1
-                .len()
+            simulate_dtl_with_config(
+                species_tree,
+                &DTLConfig::per_gene(d, t, l).unwrap(),
+                1,
+                false,
+                &mut rng,
+            )
+            .unwrap()
+            .single()
+            .unwrap()
+            .1
+            .len()
         })
         .sum();
     (total / 10).max(1) as u64
 }
 
 fn pilot_dtl_per_species_events(species_tree: &FlatTree, d: f64, t: f64, l: f64) -> u64 {
-    let root = species_tree.root;
     let mut rng = StdRng::seed_from_u64(42);
     let total: usize = (0..10)
         .map(|_| {
-            simulate_dtl_per_species(species_tree, root, d, t, l, None, None, false, &mut rng)
-                .unwrap()
-                .1
-                .len()
+            simulate_dtl_with_config(
+                species_tree,
+                &DTLConfig::per_species(d, t, l).unwrap(),
+                1,
+                false,
+                &mut rng,
+            )
+            .unwrap()
+            .single()
+            .unwrap()
+            .1
+            .len()
         })
         .sum();
     (total / 10).max(1) as u64
@@ -125,7 +139,6 @@ fn dtl_parallel_pergene_scaling(c: &mut Criterion) {
     let (d, t, l) = (0.5, 0.2, 0.3);
     for &n in &[10, 50, 100, 200] {
         let species_tree = make_species_tree(n, 99);
-        let root = species_tree.root;
         let avg_events = pilot_dtl_events(&species_tree, d, t, l);
         let total_events = avg_events * BATCH as u64;
         let mut group = c.benchmark_group("dtl_parallel_pergene_scaling");
@@ -135,8 +148,16 @@ fn dtl_parallel_pergene_scaling(c: &mut Criterion) {
                 (0..BATCH).into_par_iter().for_each(|i| {
                     let mut rng = StdRng::seed_from_u64(i as u64);
                     std::hint::black_box(
-                        simulate_dtl(&species_tree, root, d, t, l, None, None, false, &mut rng)
-                            .unwrap(),
+                        simulate_dtl_with_config(
+                            &species_tree,
+                            &DTLConfig::per_gene(d, t, l).unwrap(),
+                            1,
+                            false,
+                            &mut rng,
+                        )
+                        .unwrap()
+                        .single()
+                        .unwrap(),
                     );
                 });
             });
@@ -147,7 +168,6 @@ fn dtl_parallel_pergene_scaling(c: &mut Criterion) {
 
 fn dtl_parallel_vs_serial(c: &mut Criterion) {
     let species_tree = make_species_tree(100, 99);
-    let root = species_tree.root;
     let (d, t, l) = (0.5, 0.2, 0.3);
     let avg_events = pilot_dtl_events(&species_tree, d, t, l);
     let total_events = avg_events * BATCH as u64;
@@ -160,8 +180,16 @@ fn dtl_parallel_vs_serial(c: &mut Criterion) {
             for i in 0..BATCH {
                 let mut rng = StdRng::seed_from_u64(i as u64);
                 std::hint::black_box(
-                    simulate_dtl(&species_tree, root, d, t, l, None, None, false, &mut rng)
-                        .unwrap(),
+                    simulate_dtl_with_config(
+                        &species_tree,
+                        &DTLConfig::per_gene(d, t, l).unwrap(),
+                        1,
+                        false,
+                        &mut rng,
+                    )
+                    .unwrap()
+                    .single()
+                    .unwrap(),
                 );
             }
         });
@@ -172,8 +200,16 @@ fn dtl_parallel_vs_serial(c: &mut Criterion) {
             (0..BATCH).into_par_iter().for_each(|i| {
                 let mut rng = StdRng::seed_from_u64(i as u64);
                 std::hint::black_box(
-                    simulate_dtl(&species_tree, root, d, t, l, None, None, false, &mut rng)
-                        .unwrap(),
+                    simulate_dtl_with_config(
+                        &species_tree,
+                        &DTLConfig::per_gene(d, t, l).unwrap(),
+                        1,
+                        false,
+                        &mut rng,
+                    )
+                    .unwrap()
+                    .single()
+                    .unwrap(),
                 );
             });
         });
@@ -190,7 +226,6 @@ fn dtl_parallel_perspecies_scaling(c: &mut Criterion) {
     let (d, t, l) = (0.5, 0.2, 0.3);
     for &n in &[10, 50, 100, 200] {
         let species_tree = make_species_tree(n, 99);
-        let root = species_tree.root;
         let avg_events = pilot_dtl_per_species_events(&species_tree, d, t, l);
         let total_events = avg_events * BATCH as u64;
         let mut group = c.benchmark_group("dtl_parallel_perspecies_scaling");
@@ -200,17 +235,15 @@ fn dtl_parallel_perspecies_scaling(c: &mut Criterion) {
                 (0..BATCH).into_par_iter().for_each(|i| {
                     let mut rng = StdRng::seed_from_u64(i as u64);
                     std::hint::black_box(
-                        simulate_dtl_per_species(
+                        simulate_dtl_with_config(
                             &species_tree,
-                            root,
-                            d,
-                            t,
-                            l,
-                            None,
-                            None,
+                            &DTLConfig::per_species(d, t, l).unwrap(),
+                            1,
                             false,
                             &mut rng,
                         )
+                        .unwrap()
+                        .single()
                         .unwrap(),
                     );
                 });

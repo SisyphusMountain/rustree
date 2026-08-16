@@ -2,7 +2,9 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{count_events, count_extant_genes, simulate_dtl, DTLEvent};
+use rustree::dtl::{
+    count_events, count_extant_genes, simulate_dtl_with_config, DTLConfig, DTLEvent,
+};
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -56,17 +58,15 @@ fn main() {
     let phase2_start = Instant::now();
 
     while phase2_start.elapsed() < time_limit {
-        let (rec_tree, events) = simulate_dtl(
+        let (rec_tree, events) = simulate_dtl_with_config(
             &species_tree,
-            species_tree.root,
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            None,
-            None,
+            &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
+            1,
             false,
             &mut rng,
         )
+        .unwrap()
+        .single()
         .unwrap();
 
         let (s, d, t, l, _) = count_events(&rec_tree);

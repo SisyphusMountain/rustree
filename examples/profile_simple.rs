@@ -2,7 +2,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::simulate_dtl_batch;
+use rustree::dtl::{simulate_dtl_with_config, DTLConfig};
 
 fn main() {
     // Generate species tree
@@ -14,18 +14,15 @@ fn main() {
     let n_trees = 5000;
     let mut rng = StdRng::seed_from_u64(123);
 
-    let (_rec_trees, _events) = simulate_dtl_batch(
+    let (_rec_trees, _events) = simulate_dtl_with_config(
         &species_tree,
-        species_tree.root,
-        0.2,
-        0.2,
-        0.1,
-        None,
-        None,
+        &DTLConfig::per_gene(0.2, 0.2, 0.1).unwrap(),
         n_trees,
         false,
         &mut rng,
     )
+    .unwrap()
+    .collect_all()
     .unwrap();
 
     println!("Completed {} trees", n_trees);

@@ -7,7 +7,7 @@ use rand::SeedableRng;
 use rayon::prelude::*;
 
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{simulate_dtl, simulate_dtl_per_species};
+use rustree::dtl::{simulate_dtl_with_config, DTLConfig};
 use rustree::FlatTree;
 
 const N_SAMPLES: usize = 15;
@@ -132,12 +132,20 @@ fn main() {
     eprintln!("\n=== DTL Per-Gene Scaling ===");
     for &sp in &[10usize, 20, 50, 100, 200] {
         let species_tree = make_species_tree(sp, 99);
-        let root = species_tree.root;
 
         let batch = calibrate(|| {
             let mut rng = StdRng::seed_from_u64(0);
             std::hint::black_box(
-                simulate_dtl(&species_tree, root, d, t, l, None, None, false, &mut rng).unwrap(),
+                simulate_dtl_with_config(
+                    &species_tree,
+                    &DTLConfig::per_gene(d, t, l).unwrap(),
+                    1,
+                    false,
+                    &mut rng,
+                )
+                .unwrap()
+                .single()
+                .unwrap(),
             );
         });
 
@@ -147,8 +155,16 @@ fn main() {
                 let mut rng = StdRng::seed_from_u64(0);
                 for _ in 0..batch {
                     std::hint::black_box(
-                        simulate_dtl(&species_tree, root, d, t, l, None, None, false, &mut rng)
-                            .unwrap(),
+                        simulate_dtl_with_config(
+                            &species_tree,
+                            &DTLConfig::per_gene(d, t, l).unwrap(),
+                            1,
+                            false,
+                            &mut rng,
+                        )
+                        .unwrap()
+                        .single()
+                        .unwrap(),
                     );
                 }
             },
@@ -171,8 +187,16 @@ fn main() {
                 (0..par_batch).into_par_iter().for_each(|i| {
                     let mut rng = StdRng::seed_from_u64(i as u64);
                     std::hint::black_box(
-                        simulate_dtl(&species_tree, root, d, t, l, None, None, false, &mut rng)
-                            .unwrap(),
+                        simulate_dtl_with_config(
+                            &species_tree,
+                            &DTLConfig::per_gene(d, t, l).unwrap(),
+                            1,
+                            false,
+                            &mut rng,
+                        )
+                        .unwrap()
+                        .single()
+                        .unwrap(),
                     );
                 });
             },
@@ -195,13 +219,20 @@ fn main() {
     eprintln!("\n=== DTL Per-Species Scaling ===");
     for &sp in &[10usize, 20, 50, 100, 200] {
         let species_tree = make_species_tree(sp, 99);
-        let root = species_tree.root;
 
         let batch = calibrate(|| {
             let mut rng = StdRng::seed_from_u64(0);
             std::hint::black_box(
-                simulate_dtl_per_species(&species_tree, root, d, t, l, None, None, false, &mut rng)
-                    .unwrap(),
+                simulate_dtl_with_config(
+                    &species_tree,
+                    &DTLConfig::per_species(d, t, l).unwrap(),
+                    1,
+                    false,
+                    &mut rng,
+                )
+                .unwrap()
+                .single()
+                .unwrap(),
             );
         });
 
@@ -211,17 +242,15 @@ fn main() {
                 let mut rng = StdRng::seed_from_u64(0);
                 for _ in 0..batch {
                     std::hint::black_box(
-                        simulate_dtl_per_species(
+                        simulate_dtl_with_config(
                             &species_tree,
-                            root,
-                            d,
-                            t,
-                            l,
-                            None,
-                            None,
+                            &DTLConfig::per_species(d, t, l).unwrap(),
+                            1,
                             false,
                             &mut rng,
                         )
+                        .unwrap()
+                        .single()
                         .unwrap(),
                     );
                 }
@@ -245,17 +274,15 @@ fn main() {
                 (0..par_batch).into_par_iter().for_each(|i| {
                     let mut rng = StdRng::seed_from_u64(i as u64);
                     std::hint::black_box(
-                        simulate_dtl_per_species(
+                        simulate_dtl_with_config(
                             &species_tree,
-                            root,
-                            d,
-                            t,
-                            l,
-                            None,
-                            None,
+                            &DTLConfig::per_species(d, t, l).unwrap(),
+                            1,
                             false,
                             &mut rng,
                         )
+                        .unwrap()
+                        .single()
                         .unwrap(),
                     );
                 });
@@ -278,7 +305,6 @@ fn main() {
     // =================================================================
     eprintln!("\n=== DTL Batch Size Scaling (50 species) ===");
     let species_tree_batch = make_species_tree(50, 99);
-    let root_batch = species_tree_batch.root;
     let (d2, t2, l2) = (0.2, 0.2, 0.1);
 
     for &bs in &[10usize, 50, 100, 500, 1000, 5000] {
@@ -289,17 +315,15 @@ fn main() {
                 let mut rng = StdRng::seed_from_u64(0);
                 for _ in 0..bs {
                     std::hint::black_box(
-                        simulate_dtl(
+                        simulate_dtl_with_config(
                             &species_tree_batch,
-                            root_batch,
-                            d2,
-                            t2,
-                            l2,
-                            None,
-                            None,
+                            &DTLConfig::per_gene(d2, t2, l2).unwrap(),
+                            1,
                             false,
                             &mut rng,
                         )
+                        .unwrap()
+                        .single()
                         .unwrap(),
                     );
                 }
@@ -323,17 +347,15 @@ fn main() {
                 (0..bs).into_par_iter().for_each(|i| {
                     let mut rng = StdRng::seed_from_u64(i as u64);
                     std::hint::black_box(
-                        simulate_dtl(
+                        simulate_dtl_with_config(
                             &species_tree_batch,
-                            root_batch,
-                            d2,
-                            t2,
-                            l2,
-                            None,
-                            None,
+                            &DTLConfig::per_gene(d2, t2, l2).unwrap(),
+                            1,
                             false,
                             &mut rng,
                         )
+                        .unwrap()
+                        .single()
                         .unwrap(),
                     );
                 });
@@ -357,17 +379,15 @@ fn main() {
                 let mut rng = StdRng::seed_from_u64(0);
                 for _ in 0..bs {
                     std::hint::black_box(
-                        simulate_dtl_per_species(
+                        simulate_dtl_with_config(
                             &species_tree_batch,
-                            root_batch,
-                            d2,
-                            t2,
-                            l2,
-                            None,
-                            None,
+                            &DTLConfig::per_species(d2, t2, l2).unwrap(),
+                            1,
                             false,
                             &mut rng,
                         )
+                        .unwrap()
+                        .single()
                         .unwrap(),
                     );
                 }
@@ -391,17 +411,15 @@ fn main() {
                 (0..bs).into_par_iter().for_each(|i| {
                     let mut rng = StdRng::seed_from_u64(i as u64);
                     std::hint::black_box(
-                        simulate_dtl_per_species(
+                        simulate_dtl_with_config(
                             &species_tree_batch,
-                            root_batch,
-                            d2,
-                            t2,
-                            l2,
-                            None,
-                            None,
+                            &DTLConfig::per_species(d2, t2, l2).unwrap(),
+                            1,
                             false,
                             &mut rng,
                         )
+                        .unwrap()
+                        .single()
                         .unwrap(),
                     );
                 });
@@ -469,7 +487,6 @@ fn main() {
 
     // DTL per-gene
     let species_tree_ts = make_species_tree(100, 99);
-    let root_ts = species_tree_ts.root;
     for &threads in &thread_counts {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -482,17 +499,15 @@ fn main() {
                     (0..batch_ts).into_par_iter().for_each(|i| {
                         let mut rng = StdRng::seed_from_u64(i as u64);
                         std::hint::black_box(
-                            simulate_dtl(
+                            simulate_dtl_with_config(
                                 &species_tree_ts,
-                                root_ts,
-                                d,
-                                t,
-                                l,
-                                None,
-                                None,
+                                &DTLConfig::per_gene(d, t, l).unwrap(),
+                                1,
                                 false,
                                 &mut rng,
                             )
+                            .unwrap()
+                            .single()
                             .unwrap(),
                         );
                     });
@@ -524,17 +539,15 @@ fn main() {
                     (0..batch_ts).into_par_iter().for_each(|i| {
                         let mut rng = StdRng::seed_from_u64(i as u64);
                         std::hint::black_box(
-                            simulate_dtl_per_species(
+                            simulate_dtl_with_config(
                                 &species_tree_ts,
-                                root_ts,
-                                d,
-                                t,
-                                l,
-                                None,
-                                None,
+                                &DTLConfig::per_species(d, t, l).unwrap(),
+                                1,
                                 false,
                                 &mut rng,
                             )
+                            .unwrap()
+                            .single()
                             .unwrap(),
                         );
                     });

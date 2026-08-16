@@ -11,7 +11,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{count_events, count_extant_genes, simulate_dtl};
+use rustree::dtl::{count_events, count_extant_genes, simulate_dtl_with_config, DTLConfig};
 use rustree::FlatTree;
 
 fn make_species_tree(n: usize, seed: u64) -> FlatTree {
@@ -60,17 +60,15 @@ fn varying_rates() {
         let mut total_extant = 0;
 
         for _ in 0..n_reps {
-            let (rec_tree, _events) = simulate_dtl(
+            let (rec_tree, _events) = simulate_dtl_with_config(
                 &species_tree,
-                species_tree.root,
-                lambda_d,
-                lambda_t,
-                lambda_l,
-                None,
-                None,
+                &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
+                1,
                 false,
                 &mut rng,
             )
+            .unwrap()
+            .single()
             .unwrap();
 
             let (s, d, t, l, leaves) = count_events(&rec_tree);
@@ -128,17 +126,15 @@ fn transfer_intensity() {
         let mut total_leaves = 0;
 
         for _ in 0..n_reps {
-            let (rec_tree, _events) = simulate_dtl(
+            let (rec_tree, _events) = simulate_dtl_with_config(
                 &species_tree,
-                species_tree.root,
-                lambda_d,
-                lambda_t,
-                lambda_l,
-                None,
-                None,
+                &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
+                1,
                 false,
                 &mut rng,
             )
+            .unwrap()
+            .single()
             .unwrap();
 
             let (s, d, t, _l, leaves) = count_events(&rec_tree);
@@ -194,17 +190,15 @@ fn loss_impact() {
         let mut total_dtl = 0;
 
         for _ in 0..n_reps {
-            let (rec_tree, _events) = simulate_dtl(
+            let (rec_tree, _events) = simulate_dtl_with_config(
                 &species_tree,
-                species_tree.root,
-                lambda_d,
-                lambda_t,
-                lambda_l,
-                None,
-                None,
+                &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
+                1,
                 false,
                 &mut rng,
             )
+            .unwrap()
+            .single()
             .unwrap();
 
             let (_s, d, t, l, _leaves) = count_events(&rec_tree);

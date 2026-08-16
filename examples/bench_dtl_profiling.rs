@@ -2,7 +2,7 @@
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::simulate_dtl;
+use rustree::dtl::{simulate_dtl_with_config, DTLConfig};
 use std::time::Instant;
 
 fn main() {
@@ -26,17 +26,15 @@ fn main() {
     let mut total_events = 0;
 
     for _ in 0..n_trees {
-        let (rec_tree, events) = simulate_dtl(
+        let (rec_tree, events) = simulate_dtl_with_config(
             &species_tree,
-            species_tree.root,
-            0.2,
-            0.2,
-            0.1,
-            None,
-            None,
+            &DTLConfig::per_gene(0.2, 0.2, 0.1).unwrap(),
+            1,
             false,
             &mut rng,
         )
+        .unwrap()
+        .single()
         .unwrap();
         total_nodes += rec_tree.gene_tree.nodes.len();
         total_events += events.len();
