@@ -171,7 +171,7 @@ impl RDtlRequest {
         rng: &mut StdRng,
     ) -> Result<(RecTree, Vec<crate::dtl::DTLEvent>)> {
         let config = self.to_config(per_species)?;
-        simulate_dtl_with_config(species_tree, &config, 1, self.require_extant, rng)
+        simulate_dtl(species_tree, &config, 1, self.require_extant, rng)
             .and_then(|it| it.single())
             .map_err(|e| Error::Other(e.to_string()))
     }
@@ -186,7 +186,7 @@ impl RDtlRequest {
         rng: &mut StdRng,
     ) -> Result<(Vec<RecTree>, Vec<Vec<crate::dtl::DTLEvent>>)> {
         let config = self.to_config(per_species)?;
-        simulate_dtl_with_config(species_tree, &config, n, self.require_extant, rng)
+        simulate_dtl(species_tree, &config, n, self.require_extant, rng)
             .and_then(|it| it.collect_all())
             .map_err(|e| Error::Other(e.to_string()))
     }
@@ -200,7 +200,7 @@ impl RDtlRequest {
         rng: &'a mut StdRng,
     ) -> Result<crate::dtl::DtlSimIter<'a, StdRng>> {
         let config = self.to_config(per_species)?;
-        simulate_dtl_with_config(species_tree, &config, n, self.require_extant, rng)
+        simulate_dtl(species_tree, &config, n, self.require_extant, rng)
             .map_err(|e| Error::Other(e.to_string()))
     }
 }

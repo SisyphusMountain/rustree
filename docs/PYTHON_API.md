@@ -572,13 +572,3 @@ The same argument works on `simulate_dtl_batch`, `simulate_dtl_iter`,
 `simulate_dtl_per_species`, `simulate_dtl_per_species_batch` and
 `simulate_dtl_per_species_iter`.
 
-### Deprecated `*_with_branch_rates` methods
-
-`simulate_dtl_with_branch_rates`, `simulate_dtl_batch_with_branch_rates`,
-`simulate_dtl_iter_with_branch_rates`,
-`simulate_dtl_per_species_with_branch_rates`,
-`simulate_dtl_per_species_batch_with_branch_rates` and
-`simulate_dtl_per_species_iter_with_branch_rates` still work and return
-identical results, but they emit a `DeprecationWarning` and will be removed in
-a future release. Replace each call with the corresponding `simulate_dtl*`
-method and pass `origination_probability` as a keyword argument.

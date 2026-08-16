@@ -3,7 +3,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rayon::prelude::*;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{simulate_dtl_with_config, DTLConfig};
+use rustree::dtl::{simulate_dtl, DTLConfig};
 use rustree::FlatTree;
 
 const BATCH: usize = 1000;
@@ -36,7 +36,7 @@ fn pilot_dtl_events(species_tree: &FlatTree, d: f64, t: f64, l: f64) -> u64 {
     let mut rng = StdRng::seed_from_u64(42);
     let total: usize = (0..10)
         .map(|_| {
-            simulate_dtl_with_config(
+            simulate_dtl(
                 species_tree,
                 &DTLConfig::per_gene(d, t, l).unwrap(),
                 1,
@@ -57,7 +57,7 @@ fn pilot_dtl_per_species_events(species_tree: &FlatTree, d: f64, t: f64, l: f64)
     let mut rng = StdRng::seed_from_u64(42);
     let total: usize = (0..10)
         .map(|_| {
-            simulate_dtl_with_config(
+            simulate_dtl(
                 species_tree,
                 &DTLConfig::per_species(d, t, l).unwrap(),
                 1,
@@ -148,7 +148,7 @@ fn dtl_parallel_pergene_scaling(c: &mut Criterion) {
                 (0..BATCH).into_par_iter().for_each(|i| {
                     let mut rng = StdRng::seed_from_u64(i as u64);
                     std::hint::black_box(
-                        simulate_dtl_with_config(
+                        simulate_dtl(
                             &species_tree,
                             &DTLConfig::per_gene(d, t, l).unwrap(),
                             1,
@@ -180,7 +180,7 @@ fn dtl_parallel_vs_serial(c: &mut Criterion) {
             for i in 0..BATCH {
                 let mut rng = StdRng::seed_from_u64(i as u64);
                 std::hint::black_box(
-                    simulate_dtl_with_config(
+                    simulate_dtl(
                         &species_tree,
                         &DTLConfig::per_gene(d, t, l).unwrap(),
                         1,
@@ -200,7 +200,7 @@ fn dtl_parallel_vs_serial(c: &mut Criterion) {
             (0..BATCH).into_par_iter().for_each(|i| {
                 let mut rng = StdRng::seed_from_u64(i as u64);
                 std::hint::black_box(
-                    simulate_dtl_with_config(
+                    simulate_dtl(
                         &species_tree,
                         &DTLConfig::per_gene(d, t, l).unwrap(),
                         1,
@@ -235,7 +235,7 @@ fn dtl_parallel_perspecies_scaling(c: &mut Criterion) {
                 (0..BATCH).into_par_iter().for_each(|i| {
                     let mut rng = StdRng::seed_from_u64(i as u64);
                     std::hint::black_box(
-                        simulate_dtl_with_config(
+                        simulate_dtl(
                             &species_tree,
                             &DTLConfig::per_species(d, t, l).unwrap(),
                             1,

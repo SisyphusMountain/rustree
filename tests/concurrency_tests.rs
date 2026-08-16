@@ -4,7 +4,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{simulate_dtl_with_config, DTLConfig};
+use rustree::dtl::{simulate_dtl, DTLConfig};
 use std::sync::Arc;
 
 #[test]
@@ -57,7 +57,7 @@ fn test_parallel_dtl_shared_species_tree() {
             std::thread::spawn(move || {
                 let mut rng = StdRng::seed_from_u64(seed + 100);
                 // Very low rates to ensure fast completion
-                simulate_dtl_with_config(
+                simulate_dtl(
                     &sp,
                     &DTLConfig::per_gene(0.05, 0.05, 0.05).unwrap(),
                     1,

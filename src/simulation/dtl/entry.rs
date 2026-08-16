@@ -3,8 +3,7 @@
 // Everything the simulation needs beyond the species tree lives in
 // [`DTLConfig`]: the rate model (`mode`), the rates themselves (scalar or
 // per-branch), the origination species, and the transfer options. This module
-// therefore holds exactly one function; the legacy shims in `legacy.rs` all
-// funnel through it.
+// therefore holds exactly one function.
 
 use crate::error::RustreeError;
 use crate::node::FlatTree;
@@ -34,31 +33,31 @@ use super::{prepare_simulation, DTLConfig};
 /// # Examples
 ///
 /// ```no_run
-/// # use rustree::dtl::{simulate_dtl_with_config, DTLConfig};
+/// # use rustree::dtl::{simulate_dtl, DTLConfig};
 /// # use rand::SeedableRng;
 /// # let species_tree = rustree::FlatTree { nodes: vec![], root: 0 };
 /// # let mut rng = rand::rngs::StdRng::seed_from_u64(42);
 /// let config = DTLConfig::per_gene(0.2, 0.2, 0.1).unwrap();
 ///
 /// // Single tree:
-/// let (tree, events) = simulate_dtl_with_config(&species_tree, &config, 1, true, &mut rng)
+/// let (tree, events) = simulate_dtl(&species_tree, &config, 1, true, &mut rng)
 ///     .unwrap()
 ///     .single()
 ///     .unwrap();
 ///
 /// // Collect 100 trees into vectors:
-/// let (trees, events) = simulate_dtl_with_config(&species_tree, &config, 100, true, &mut rng)
+/// let (trees, events) = simulate_dtl(&species_tree, &config, 100, true, &mut rng)
 ///     .unwrap()
 ///     .collect_all()
 ///     .unwrap();
 ///
 /// // Stream 10,000 trees straight to XML files:
-/// simulate_dtl_with_config(&species_tree, &config, 10_000, true, &mut rng)
+/// simulate_dtl(&species_tree, &config, 10_000, true, &mut rng)
 ///     .unwrap()
 ///     .save_xml("output/")
 ///     .unwrap();
 /// ```
-pub fn simulate_dtl_with_config<'a, R: Rng>(
+pub fn simulate_dtl<'a, R: Rng>(
     species_tree: &FlatTree,
     config: &DTLConfig,
     n_simulations: usize,

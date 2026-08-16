@@ -6,7 +6,7 @@
 //!
 //! # Entry point
 //!
-//! [`simulate_dtl_with_config`] is the only entry point. It takes a species
+//! [`simulate_dtl`] is the only entry point. It takes a species
 //! tree, a [`DTLConfig`] and a simulation count, and returns a lazy
 //! [`DtlSimIter`]; `.single()`, `.collect_all()` and iteration cover the
 //! one-shot, batch and streaming shapes respectively.
@@ -46,7 +46,6 @@
 mod entry;
 mod event;
 pub(crate) mod gillespie;
-mod legacy;
 mod state;
 pub(crate) mod stream;
 mod utils;
@@ -54,21 +53,11 @@ mod utils;
 // Re-export main types and functions
 use crate::error::RustreeError;
 
-pub use entry::simulate_dtl_with_config;
+pub use entry::simulate_dtl;
 pub use event::DTLEvent;
 pub use gillespie::DTLMode;
 pub use stream::DtlSimIter;
 
-// Deprecated pre-`DTLConfig` entry points, kept for source compatibility.
-#[allow(deprecated)]
-pub use legacy::{
-    simulate_dtl, simulate_dtl_batch, simulate_dtl_batch_with_branch_rates, simulate_dtl_iter,
-    simulate_dtl_iter_with_branch_rates, simulate_dtl_iter_with_config, simulate_dtl_per_species,
-    simulate_dtl_per_species_batch, simulate_dtl_per_species_batch_with_branch_rates,
-    simulate_dtl_per_species_iter, simulate_dtl_per_species_iter_with_branch_rates,
-    simulate_dtl_per_species_iter_with_config, simulate_dtl_per_species_with_branch_rates,
-    simulate_dtl_with_branch_rates,
-};
 pub(crate) use utils::prepare_simulation;
 pub use utils::{count_events, count_extant_genes};
 
@@ -389,47 +378,6 @@ impl DTLConfig {
         Ok(config)
     }
 
-    /// Create a validated per-gene DTL simulation configuration.
-    ///
-    /// Prefer [`per_gene`](Self::per_gene) plus the builder methods; this
-    /// constructor keeps the pre-`DTLMode` argument order.
-    pub fn new(
-        lambda_d: f64,
-        lambda_t: f64,
-        lambda_l: f64,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-    ) -> Result<Self, RustreeError> {
-        let config = Self::per_gene(lambda_d, lambda_t, lambda_l)?
-            .with_transfer_alpha(transfer_alpha)
-            .with_replacement_transfer(replacement_transfer);
-        config.validate()?;
-        Ok(config)
-    }
-
-    /// Create a validated per-gene DTL configuration backed by full per-branch rates.
-    ///
-    /// Prefer [`per_gene_branch_rates`](Self::per_gene_branch_rates) plus the
-    /// builder methods; this constructor keeps the pre-`DTLMode` argument order.
-    pub fn with_branch_rates(
-        branch_rates: BranchDTLRates,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-    ) -> Result<Self, RustreeError> {
-        let config = Self::per_gene_branch_rates(branch_rates)?
-            .with_transfer_alpha(transfer_alpha)
-            .with_replacement_transfer(replacement_transfer);
-        config.validate()?;
-        Ok(config)
-    }
-
-    /// Switch the rate model, reinterpreting the rates in the new model's units.
-    #[must_use]
-    pub fn with_mode(mut self, mode: DTLMode) -> Self {
-        self.mode = mode;
-        self
-    }
-
     /// Set the species-tree node the gene originates on.
     ///
     /// Ignored under per-branch rates, which draw the origin from the
@@ -456,9 +404,7 @@ impl DTLConfig {
 
     /// Validate all numeric configuration values.
     pub fn validate(&self) -> Result<(), RustreeError> {
-        validate_rate("Duplication", self.lambda_d)?;
-        validate_rate("Transfer", self.lambda_t)?;
-        validate_rate("Loss", self.lambda_l)?;
+        validate_dtl_rates(self.lambda_d, self.lambda_t, self.lambda_l)?;
 
         if let Some(alpha) = self.transfer_alpha {
             if !alpha.is_finite() {
@@ -468,13 +414,7 @@ impl DTLConfig {
             }
         }
 
-        if let Some(p) = self.replacement_transfer {
-            if !(0.0..=1.0).contains(&p) {
-                return Err(RustreeError::Validation(format!(
-                    "replacement_transfer must be finite and between 0.0 and 1.0, got {p}"
-                )));
-            }
-        }
+        validate_replacement_transfer(self.replacement_transfer)?;
 
         if let Some(branch_rates) = &self.branch_rates {
             branch_rates.validate()?;
@@ -530,6 +470,27 @@ fn validate_rate(name: &str, value: f64) -> Result<(), RustreeError> {
     Ok(())
 }
 
+/// Validate the three scalar DTL rates without building a [`DTLConfig`].
+pub fn validate_dtl_rates(lambda_d: f64, lambda_t: f64, lambda_l: f64) -> Result<(), RustreeError> {
+    validate_rate("Duplication", lambda_d)?;
+    validate_rate("Transfer", lambda_t)?;
+    validate_rate("Loss", lambda_l)
+}
+
+/// Validate a replacement-transfer probability: `None`, or a value in `[0, 1]`.
+pub fn validate_replacement_transfer(
+    replacement_transfer: Option<f64>,
+) -> Result<(), RustreeError> {
+    if let Some(p) = replacement_transfer {
+        if !(0.0..=1.0).contains(&p) {
+            return Err(RustreeError::Validation(format!(
+                "replacement_transfer must be finite and between 0.0 and 1.0, got {p}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 // Re-export from io module for backward compatibility
 pub use crate::io::save_dtl_events_to_csv as save_events_to_csv;
 
@@ -553,7 +514,7 @@ mod tests {
         require_extant: bool,
         rng: &mut StdRng,
     ) -> Result<(crate::node::RecTree, Vec<DTLEvent>), RustreeError> {
-        simulate_dtl_with_config(species_tree, config, 1, require_extant, rng)?.single()
+        simulate_dtl(species_tree, config, 1, require_extant, rng)?.single()
     }
 
     fn zero_branch_rates_with_origin(

@@ -2,7 +2,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{save_events_to_csv, simulate_dtl_with_config, DTLConfig};
+use rustree::dtl::{save_events_to_csv, simulate_dtl, DTLConfig};
 use rustree::newick::parse_newick;
 use std::fs;
 
@@ -18,7 +18,7 @@ fn main() {
 
     // Simulate a gene tree with DTL events
     // Parameters: duplication rate=1.0, transfer rate=0.5, loss rate=0.5
-    let (rec_tree, events) = simulate_dtl_with_config(
+    let (rec_tree, events) = simulate_dtl(
         &species_tree,
         &DTLConfig::per_gene(1.0, 0.5, 0.5).unwrap(),
         1,
@@ -53,7 +53,7 @@ fn main() {
     bd_tree.assign_depths();
 
     // Simulate gene tree on the random species tree
-    let (rec_tree2, events2) = simulate_dtl_with_config(
+    let (rec_tree2, events2) = simulate_dtl(
         &bd_tree,
         &DTLConfig::per_gene(2.0, 1.0, 1.0).unwrap(),
         1,

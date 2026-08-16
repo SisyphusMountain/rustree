@@ -1197,7 +1197,7 @@ cargo build --release --no-default-features --features python
 
 ## Branch-specific DTL rates
 
-Use the `*_with_branch_rates()` DTL functions to provide one D/T/L rate and one origination probability for every species-tree node:
+Pass `origination_probability` to any `simulate_dtl*()` function and supply one D/T/L rate per species-tree node instead of a single number:
 
 ```r
 n <- length(sp_tree$name)
@@ -1207,16 +1207,16 @@ lambda_l <- rep(0.05, n)
 origination_probability <- rep(0.0, n)
 origination_probability[sp_tree$root + 1L] <- 1.0  # R vectors are 1-based
 
-gene_tree <- simulate_dtl_with_branch_rates(
+gene_tree <- simulate_dtl(
   sp_tree,
   lambda_d,
   lambda_t,
   lambda_l,
-  origination_probability,
+  origination_probability = origination_probability,
   seed = 42L
 )
 ```
 
 Species-tree node indices identify branches; the root node index represents the root stem branch. `origination_probability` is a categorical distribution over branches and must sum to `1.0`, so each simulated family has one sampled origin branch.
 
-Branch-rate variants are available for regular, batch, per-species, ape, and streaming DTL functions.
+The same argument works on the regular, batch, per-species, ape, and streaming DTL functions.

@@ -20,7 +20,7 @@ pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 
 /// Lazy iterator that generates DTL-simulated gene trees one at a time.
 ///
-/// Created by [`simulate_dtl_with_config`](super::simulate_dtl_with_config).
+/// Created by [`simulate_dtl`](super::simulate_dtl).
 ///
 /// Each call to `next()` runs one Gillespie simulation and yields the result.
 /// Only one gene tree lives in memory at a time.
@@ -28,7 +28,7 @@ pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 /// # Examples
 ///
 /// ```no_run
-/// use rustree::dtl::{simulate_dtl_with_config, DTLConfig};
+/// use rustree::dtl::{simulate_dtl, DTLConfig};
 /// # use rustree::node::FlatTree;
 /// # use rand::SeedableRng;
 /// # let species_tree = FlatTree { nodes: vec![], root: 0 };
@@ -36,7 +36,7 @@ pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 /// let config = DTLConfig::per_gene(0.2, 0.2, 0.1).unwrap();
 ///
 /// // Stream 10,000 trees directly to XML files:
-/// simulate_dtl_with_config(&species_tree, &config, 10_000, true, &mut rng)
+/// simulate_dtl(&species_tree, &config, 10_000, true, &mut rng)
 ///     .unwrap()
 ///     .save_xml("output/")
 ///     .unwrap();

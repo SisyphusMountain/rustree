@@ -11,7 +11,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{count_events, count_extant_genes, simulate_dtl_with_config, DTLConfig};
+use rustree::dtl::{count_events, count_extant_genes, simulate_dtl, DTLConfig};
 use rustree::FlatTree;
 
 fn make_species_tree(n: usize, seed: u64) -> FlatTree {
@@ -60,7 +60,7 @@ fn varying_rates() {
         let mut total_extant = 0;
 
         for _ in 0..n_reps {
-            let (rec_tree, _events) = simulate_dtl_with_config(
+            let (rec_tree, _events) = simulate_dtl(
                 &species_tree,
                 &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
                 1,
@@ -126,7 +126,7 @@ fn transfer_intensity() {
         let mut total_leaves = 0;
 
         for _ in 0..n_reps {
-            let (rec_tree, _events) = simulate_dtl_with_config(
+            let (rec_tree, _events) = simulate_dtl(
                 &species_tree,
                 &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
                 1,
@@ -190,7 +190,7 @@ fn loss_impact() {
         let mut total_dtl = 0;
 
         for _ in 0..n_reps {
-            let (rec_tree, _events) = simulate_dtl_with_config(
+            let (rec_tree, _events) = simulate_dtl(
                 &species_tree,
                 &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
                 1,

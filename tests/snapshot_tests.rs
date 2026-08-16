@@ -5,7 +5,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::{simulate_bd_tree_bwd, BDEvent};
-use rustree::dtl::{count_extant_genes, simulate_dtl_with_config, DTLConfig};
+use rustree::dtl::{count_extant_genes, simulate_dtl, DTLConfig};
 
 #[test]
 fn test_bd_snapshot_seed_42() {
@@ -68,7 +68,7 @@ fn test_dtl_snapshot_seed_42() {
 
     let mut rng2 = StdRng::seed_from_u64(123);
     // Low rates to keep gene tree manageable
-    let (rec_tree, dtl_events) = simulate_dtl_with_config(
+    let (rec_tree, dtl_events) = simulate_dtl(
         &species_tree,
         &DTLConfig::per_gene(0.1, 0.1, 0.1).unwrap(),
         1,
@@ -83,7 +83,7 @@ fn test_dtl_snapshot_seed_42() {
 
     // Verify determinism
     let mut rng3 = StdRng::seed_from_u64(123);
-    let (rec_tree2, dtl_events2) = simulate_dtl_with_config(
+    let (rec_tree2, dtl_events2) = simulate_dtl(
         &species_tree,
         &DTLConfig::per_gene(0.1, 0.1, 0.1).unwrap(),
         1,

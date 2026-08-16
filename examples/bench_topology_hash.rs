@@ -2,7 +2,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
 use rustree::bindings_common::extract_extant_gene_tree;
-use rustree::dtl::{count_extant_genes, simulate_dtl_with_config, DTLConfig};
+use rustree::dtl::{count_extant_genes, simulate_dtl, DTLConfig};
 use std::collections::HashSet;
 use std::env;
 use std::hint::black_box;
@@ -161,7 +161,7 @@ fn run_case(case: BenchmarkCase) {
 
     let mut gene_rng = StdRng::seed_from_u64(case.seed + 1);
     let gene_start = Instant::now();
-    let (rec_trees, _) = simulate_dtl_with_config(
+    let (rec_trees, _) = simulate_dtl(
         &species_tree,
         &DTLConfig::per_gene(case.lambda_d, case.lambda_t, case.lambda_l).unwrap(),
         case.gene_trees,

@@ -8,7 +8,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{count_events, count_extant_genes, simulate_dtl_with_config, DTLConfig};
+use rustree::dtl::{count_events, count_extant_genes, simulate_dtl, DTLConfig};
 
 /// Simulate 100 BD trees with n=50 leaves and check the aggregate leaf and
 /// node counts. Backward simulation always yields at least n extant leaves.
@@ -85,7 +85,7 @@ fn dtl_event_counts_are_plausible() {
     let mut total_extant: usize = 0;
 
     for _ in 0..n_reps {
-        let (rec_tree, events) = simulate_dtl_with_config(
+        let (rec_tree, events) = simulate_dtl(
             &species_tree,
             &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
             1,

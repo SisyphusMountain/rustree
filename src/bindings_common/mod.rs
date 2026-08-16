@@ -8,17 +8,7 @@ use crate::metric_functions::DistanceType;
 use crate::node::{Event, FlatNode, FlatTree, RecTree};
 use crate::sampling::extract_induced_subtree;
 
-/// Validate that DTL rates are all non-negative.
-pub fn validate_dtl_rates(lambda_d: f64, lambda_t: f64, lambda_l: f64) -> Result<(), RustreeError> {
-    crate::dtl::DTLConfig::new(lambda_d, lambda_t, lambda_l, None, None).map(|_| ())
-}
-
-/// Validate that replacement_transfer probability is in [0.0, 1.0].
-pub fn validate_replacement_transfer(
-    replacement_transfer: Option<f64>,
-) -> Result<(), RustreeError> {
-    crate::dtl::DTLConfig::new(0.0, 0.0, 0.0, None, replacement_transfer).map(|_| ())
-}
+pub use crate::dtl::{validate_dtl_rates, validate_replacement_transfer};
 
 /// Parse a distance type string into a DistanceType enum.
 pub fn parse_distance_type(distance_type: &str) -> Result<DistanceType, RustreeError> {

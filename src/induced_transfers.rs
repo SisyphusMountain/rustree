@@ -1239,7 +1239,7 @@ fn are_direct_edge_in_sampled_tree(tree: &FlatTree, from_idx: usize, to_idx: usi
 mod tests {
     use super::*;
     use crate::bd::simulate_bd_tree_bwd;
-    use crate::dtl::{simulate_dtl_with_config, DTLConfig, DTLEvent};
+    use crate::dtl::{simulate_dtl, DTLConfig, DTLEvent};
     use crate::newick::parse_newick;
     use crate::node::FlatNode;
     use crate::sampling::{
@@ -1530,7 +1530,7 @@ mod tests {
                 "all sampled species leaves should survive induced-subtree extraction"
             );
 
-            let (rec_trees, event_lists) = simulate_dtl_with_config(
+            let (rec_trees, event_lists) = simulate_dtl(
                 &complete_tree,
                 &DTLConfig::per_gene(0.0, 1.0, 0.0).unwrap(),
                 40,

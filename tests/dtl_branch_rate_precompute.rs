@@ -1,8 +1,6 @@
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use rustree::dtl::{
-    count_extant_genes, simulate_dtl_with_config, BranchDTLRates, DTLConfig, DTLEvent,
-};
+use rustree::dtl::{count_extant_genes, simulate_dtl, BranchDTLRates, DTLConfig, DTLEvent};
 use rustree::{parse_newick, Event, FlatTree, RecTree};
 use std::collections::BTreeSet;
 
@@ -190,7 +188,7 @@ fn scalar_expanded_branch_rates_match_scalar_loss_before_speciation() {
 
     let mut scalar_rng = StdRng::seed_from_u64(101);
     let _: f64 = scalar_rng.gen();
-    let (scalar_tree, scalar_events) = simulate_dtl_with_config(
+    let (scalar_tree, scalar_events) = simulate_dtl(
         &tree,
         &DTLConfig::per_gene(0.0, 0.0, loss_rate)
             .unwrap()
@@ -205,7 +203,7 @@ fn scalar_expanded_branch_rates_match_scalar_loss_before_speciation() {
 
     let branch_rates = expanded_branch_rates(&tree, origin_species, 0.0, 0.0, loss_rate);
     let mut branch_rng = StdRng::seed_from_u64(101);
-    let (branch_tree, branch_events) = simulate_dtl_with_config(
+    let (branch_tree, branch_events) = simulate_dtl(
         &tree,
         &DTLConfig::per_gene_branch_rates(branch_rates).unwrap(),
         1,
@@ -234,7 +232,7 @@ fn categorical_origination_forces_non_root_branch() {
     let branch_rates = expanded_branch_rates(&tree, origin_species, 0.0, 0.0, 0.0);
 
     let mut rng = StdRng::seed_from_u64(202);
-    let (rec_tree, _events) = simulate_dtl_with_config(
+    let (rec_tree, _events) = simulate_dtl(
         &tree,
         &DTLConfig::per_gene_branch_rates(branch_rates).unwrap(),
         1,
@@ -257,7 +255,7 @@ fn per_gene_branch_rates_use_local_rates_on_occupied_branch() {
     let branch_rates = local_loss_branch_rates(&tree, origin_species, origin_species, 1_000_000.0);
 
     let mut rng = StdRng::seed_from_u64(303);
-    let (rec_tree, events) = simulate_dtl_with_config(
+    let (rec_tree, events) = simulate_dtl(
         &tree,
         &DTLConfig::per_gene_branch_rates(branch_rates).unwrap(),
         1,
@@ -278,7 +276,7 @@ fn per_species_branch_rates_use_local_rates_on_occupied_branch() {
     let branch_rates = local_loss_branch_rates(&tree, origin_species, origin_species, 1_000_000.0);
 
     let mut rng = StdRng::seed_from_u64(404);
-    let (rec_tree, events) = simulate_dtl_with_config(
+    let (rec_tree, events) = simulate_dtl(
         &tree,
         &DTLConfig::per_species_branch_rates(branch_rates).unwrap(),
         1,

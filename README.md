@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = dtl::DTLConfig::per_gene(0.5, 0.2, 0.3)?;
     let (gene_tree, _dtl_events) =
-        dtl::simulate_dtl_with_config(&species_tree, &config, 1, true, &mut rng)?.single()?;
+        dtl::simulate_dtl(&species_tree, &config, 1, true, &mut rng)?.single()?;
 
     println!("species nodes: {}", species_tree.len());
     println!("extant genes: {}", dtl::count_extant_genes(&gene_tree));

@@ -21,7 +21,7 @@ use std::fs;
 use std::process::Command;
 
 use crate::bd::{generate_events_from_tree, simulate_bd_tree_bwd};
-use crate::dtl::simulate_dtl_with_config;
+use crate::dtl::simulate_dtl;
 use crate::node::{remap_gene_tree_indices, Event, FlatTree, GeneForest, RecTree};
 use crate::sampling::{extract_induced_subtree, extract_induced_subtree_by_names};
 

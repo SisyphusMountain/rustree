@@ -152,8 +152,7 @@ src/
 │       ├── gillespie.rs        # DTLMode; the single shared Gillespie loop
 │       ├── utils.rs            # Simulation preparation, transfer-recipient selection,
 │       │                       #   finalization, count_events / count_extant_genes
-│       ├── entry.rs            # simulate_dtl_with_config: the single entry point
-│       ├── legacy.rs           # Deprecated pre-DTLConfig entry points (forwarders)
+│       ├── entry.rs            # simulate_dtl: the single entry point
 │       ├── stream.rs           # DtlSimIter (lazy, one gene tree at a time)
 │       ├── state.rs            # SimulationState (mutable state during a run)
 │       └── event.rs            # DTLEvent + CSV row formatting
@@ -234,7 +233,7 @@ simulate_bd_tree_bwd() ─────────────> (FlatTree, Vec<T
                                                                  │
                                                 assign_depths() ─┤
                                                                  │
-                       simulate_dtl_with_config(&tree, &DTLConfig)│
+                       simulate_dtl(&tree, &DTLConfig)│
                                                                  ▼
                                                 (RecTree, Vec<DTLEvent>)
                                                                  │

@@ -2,14 +2,13 @@
 //! PySpeciesTree, PySpeciesNode, and PySpeciesTreeIter for Python bindings.
 
 use pyo3::exceptions::PyValueError;
-use pyo3::ffi::c_str;
 use pyo3::prelude::*;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::process::Command;
 use std::sync::Arc;
 
-use crate::dtl::{prepare_simulation, simulate_dtl_with_config, BranchDTLRates, DTLConfig};
+use crate::dtl::{prepare_simulation, simulate_dtl, BranchDTLRates, DTLConfig};
 use crate::node::{FlatTree, RecTree};
 use crate::sampling::{
     extract_extant_subtree, extract_induced_subtree_by_names, find_leaf_indices_by_names,
@@ -146,12 +145,6 @@ fn vector_rate(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     })
 }
 
-/// Emit the `DeprecationWarning` shared by the `*_with_branch_rates` aliases.
-fn warn_branch_rates_deprecated(py: Python<'_>, message: &std::ffi::CStr) -> PyResult<()> {
-    let category = py.get_type::<pyo3::exceptions::PyDeprecationWarning>();
-    PyErr::warn(py, category.as_any(), message, 2)
-}
-
 /// A species tree simulated under the birth-death process.
 #[pyclass]
 #[derive(Clone)]
@@ -175,7 +168,7 @@ impl PySpeciesTree {
         let config = request.to_config(mode)?;
 
         let (mut rec_tree, events) =
-            simulate_dtl_with_config(&self.tree, &config, 1, request.require_extant, &mut rng)
+            simulate_dtl(&self.tree, &config, 1, request.require_extant, &mut rng)
                 .and_then(|it| it.single())
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
@@ -195,7 +188,7 @@ impl PySpeciesTree {
         let config = request.to_config(mode)?;
 
         let (rec_trees, all_events) =
-            simulate_dtl_with_config(&self.tree, &config, n, request.require_extant, &mut rng)
+            simulate_dtl(&self.tree, &config, n, request.require_extant, &mut rng)
                 .and_then(|it| it.collect_all())
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
@@ -993,220 +986,6 @@ impl PySpeciesTree {
             require_extant,
         )?;
         self.run_iter(&request, DTLMode::PerSpecies, n, seed)
-    }
-
-    // -----------------------------------------------------------------------
-    // Deprecated `*_with_branch_rates` aliases.
-    //
-    // Branch rates are no longer a separate family of methods: pass
-    // `origination_probability` to any `simulate_dtl*` method instead. These
-    // forward unchanged and will be removed in a future release.
-    // -----------------------------------------------------------------------
-
-    /// Deprecated. Use ``simulate_dtl(..., origination_probability=...)``.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
-    fn simulate_dtl_with_branch_rates(
-        &self,
-        py: Python<'_>,
-        lambda_d: &Bound<'_, PyAny>,
-        lambda_t: &Bound<'_, PyAny>,
-        lambda_l: &Bound<'_, PyAny>,
-        origination_probability: Vec<f64>,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyGeneTree> {
-        warn_branch_rates_deprecated(
-            py,
-            c_str!(
-                "simulate_dtl_with_branch_rates() is deprecated; call \
-             simulate_dtl(..., origination_probability=...) instead"
-            ),
-        )?;
-        self.simulate_dtl(
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-            require_extant,
-            seed,
-            Some(origination_probability),
-        )
-    }
-
-    /// Deprecated. Use ``simulate_dtl_batch(..., origination_probability=...)``.
-    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
-    fn simulate_dtl_batch_with_branch_rates(
-        &self,
-        py: Python<'_>,
-        n: usize,
-        lambda_d: &Bound<'_, PyAny>,
-        lambda_t: &Bound<'_, PyAny>,
-        lambda_l: &Bound<'_, PyAny>,
-        origination_probability: Vec<f64>,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyGeneForest> {
-        warn_branch_rates_deprecated(
-            py,
-            c_str!(
-                "simulate_dtl_batch_with_branch_rates() is deprecated; call \
-             simulate_dtl_batch(..., origination_probability=...) instead"
-            ),
-        )?;
-        self.simulate_dtl_batch(
-            n,
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-            require_extant,
-            seed,
-            Some(origination_probability),
-        )
-    }
-
-    /// Deprecated. Use ``simulate_dtl_per_species(..., origination_probability=...)``.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
-    fn simulate_dtl_per_species_with_branch_rates(
-        &self,
-        py: Python<'_>,
-        lambda_d: &Bound<'_, PyAny>,
-        lambda_t: &Bound<'_, PyAny>,
-        lambda_l: &Bound<'_, PyAny>,
-        origination_probability: Vec<f64>,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyGeneTree> {
-        warn_branch_rates_deprecated(
-            py,
-            c_str!(
-                "simulate_dtl_per_species_with_branch_rates() is deprecated; call \
-             simulate_dtl_per_species(..., origination_probability=...) instead"
-            ),
-        )?;
-        self.simulate_dtl_per_species(
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-            require_extant,
-            seed,
-            Some(origination_probability),
-        )
-    }
-
-    /// Deprecated. Use ``simulate_dtl_per_species_batch(..., origination_probability=...)``.
-    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
-    fn simulate_dtl_per_species_batch_with_branch_rates(
-        &self,
-        py: Python<'_>,
-        n: usize,
-        lambda_d: &Bound<'_, PyAny>,
-        lambda_t: &Bound<'_, PyAny>,
-        lambda_l: &Bound<'_, PyAny>,
-        origination_probability: Vec<f64>,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyGeneForest> {
-        warn_branch_rates_deprecated(
-            py,
-            c_str!(
-                "simulate_dtl_per_species_batch_with_branch_rates() is deprecated; call \
-             simulate_dtl_per_species_batch(..., origination_probability=...) instead"
-            ),
-        )?;
-        self.simulate_dtl_per_species_batch(
-            n,
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-            require_extant,
-            seed,
-            Some(origination_probability),
-        )
-    }
-
-    /// Deprecated. Use ``simulate_dtl_iter(..., origination_probability=...)``.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, n=1, require_extant=false, seed=None))]
-    fn simulate_dtl_iter_with_branch_rates(
-        &self,
-        py: Python<'_>,
-        lambda_d: &Bound<'_, PyAny>,
-        lambda_t: &Bound<'_, PyAny>,
-        lambda_l: &Bound<'_, PyAny>,
-        origination_probability: Vec<f64>,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        n: usize,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyDtlSimIter> {
-        warn_branch_rates_deprecated(
-            py,
-            c_str!(
-                "simulate_dtl_iter_with_branch_rates() is deprecated; call \
-             simulate_dtl_iter(..., origination_probability=...) instead"
-            ),
-        )?;
-        self.simulate_dtl_iter(
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-            n,
-            require_extant,
-            seed,
-            Some(origination_probability),
-        )
-    }
-
-    /// Deprecated. Use ``simulate_dtl_per_species_iter(..., origination_probability=...)``.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, n=1, require_extant=false, seed=None))]
-    fn simulate_dtl_per_species_iter_with_branch_rates(
-        &self,
-        py: Python<'_>,
-        lambda_d: &Bound<'_, PyAny>,
-        lambda_t: &Bound<'_, PyAny>,
-        lambda_l: &Bound<'_, PyAny>,
-        origination_probability: Vec<f64>,
-        transfer_alpha: Option<f64>,
-        replacement_transfer: Option<f64>,
-        n: usize,
-        require_extant: bool,
-        seed: Option<u64>,
-    ) -> PyResult<PyDtlSimIter> {
-        warn_branch_rates_deprecated(
-            py,
-            c_str!(
-                "simulate_dtl_per_species_iter_with_branch_rates() is deprecated; call \
-             simulate_dtl_per_species_iter(..., origination_probability=...) instead"
-            ),
-        )?;
-        self.simulate_dtl_per_species_iter(
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-            n,
-            require_extant,
-            seed,
-            Some(origination_probability),
-        )
     }
 
     /// Compute all pairwise distances between nodes in the species tree.

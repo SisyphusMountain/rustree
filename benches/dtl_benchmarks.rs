@@ -2,7 +2,7 @@ use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Through
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{simulate_dtl_with_config, BranchDTLRates, DTLConfig};
+use rustree::dtl::{simulate_dtl, BranchDTLRates, DTLConfig};
 use rustree::FlatTree;
 use std::time::Duration;
 
@@ -33,7 +33,7 @@ fn pilot_dtl_events(species_tree: &FlatTree, d: f64, t: f64, l: f64) -> u64 {
     let mut rng = StdRng::seed_from_u64(42);
     let total: usize = (0..10)
         .map(|_| {
-            simulate_dtl_with_config(
+            simulate_dtl(
                 species_tree,
                 &DTLConfig::per_gene(d, t, l).unwrap(),
                 1,
@@ -55,7 +55,7 @@ fn pilot_dtl_per_species_events(species_tree: &FlatTree, d: f64, t: f64, l: f64)
     let mut rng = StdRng::seed_from_u64(42);
     let total: usize = (0..10)
         .map(|_| {
-            simulate_dtl_with_config(
+            simulate_dtl(
                 species_tree,
                 &DTLConfig::per_species(d, t, l).unwrap(),
                 1,
@@ -82,7 +82,7 @@ fn dtl_pergene_scaling(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
             let mut rng = StdRng::seed_from_u64(123);
             b.iter(|| {
-                simulate_dtl_with_config(
+                simulate_dtl(
                     &species_tree,
                     &DTLConfig::per_gene(d, t, l).unwrap(),
                     1,
@@ -110,7 +110,7 @@ fn dtl_pergene_rate_sweep(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("rate", &label), &mult, |b, _| {
             let mut rng = StdRng::seed_from_u64(123);
             b.iter(|| {
-                simulate_dtl_with_config(
+                simulate_dtl(
                     &species_tree,
                     &DTLConfig::per_gene(d, t, l).unwrap(),
                     1,
@@ -136,7 +136,7 @@ fn dtl_perspecies_scaling(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
             let mut rng = StdRng::seed_from_u64(123);
             b.iter(|| {
-                simulate_dtl_with_config(
+                simulate_dtl(
                     &species_tree,
                     &DTLConfig::per_species(d, t, l).unwrap(),
                     1,
@@ -164,7 +164,7 @@ fn dtl_perspecies_rate_sweep(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("rate", &label), &mult, |b, _| {
             let mut rng = StdRng::seed_from_u64(123);
             b.iter(|| {
-                simulate_dtl_with_config(
+                simulate_dtl(
                     &species_tree,
                     &DTLConfig::per_species(d, t, l).unwrap(),
                     1,
@@ -195,7 +195,7 @@ fn dtl_batch_pergene(c: &mut Criterion) {
             |b, &bs| {
                 let mut rng = StdRng::seed_from_u64(123);
                 b.iter(|| {
-                    simulate_dtl_with_config(
+                    simulate_dtl(
                         &species_tree,
                         &DTLConfig::per_gene(d, t, l).unwrap(),
                         bs,
@@ -230,7 +230,7 @@ fn dtl_scalar_vs_branch_rate_full_tables(c: &mut Criterion) {
     group.bench_function("scalar_batch", |b| {
         let mut rng = StdRng::seed_from_u64(123);
         b.iter(|| {
-            simulate_dtl_with_config(
+            simulate_dtl(
                 &species_tree,
                 &DTLConfig::per_gene(d, t, l).unwrap(),
                 batch_size,
@@ -246,7 +246,7 @@ fn dtl_scalar_vs_branch_rate_full_tables(c: &mut Criterion) {
     group.bench_function("branch_rate_full_batch", |b| {
         let mut rng = StdRng::seed_from_u64(123);
         b.iter(|| {
-            simulate_dtl_with_config(
+            simulate_dtl(
                 &species_tree,
                 &DTLConfig::per_gene_branch_rates(branch_rates.clone()).unwrap(),
                 batch_size,
