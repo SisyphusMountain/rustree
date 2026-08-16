@@ -31,21 +31,30 @@
 TEST_FILES <- c(
   "test_ape_conversion.R",
   "test_dtl_batch_entrypoints.R",
+  "test_gene_tree.R",
   "test_species_tree.R"
 )
 
-# Deliberately excluded (do not add back without checking the reason):
+# Nothing is excluded at present.
 #
-#   test_gene_tree.R -- does not terminate.  Its 4th case, "simulate_dtl with
-#     high duplication rate", calls
-#       simulate_dtl(sp_tree, lambda_d = 2.0, lambda_t = 0.1, lambda_l = 0.2,
-#                    seed = 102L)
-#     on a 30-species tree.  Duplication far outruns loss, so the gene tree
-#     grows without bound: measured locally at >5 min of CPU and >6 GB RSS with
-#     no result, which would hang (and likely OOM) a CI runner.  The rest of the
-#     file never gets a chance to run.  Re-enable once either the simulator
-#     bounds that regime or the suite uses survivable rates.
-EXCLUDED_FILES <- c("test_gene_tree.R")
+# test_gene_tree.R used to be excluded because it did not terminate: two of its
+# cases ("simulate_dtl with high duplication rate" and "save_csv with high
+# duplication rate captures events") used duplication rates several times the
+# loss rate on a 30-species tree.  In the per-gene-copy model that is a
+# supercritical branching process -- copy count grows exponentially in tree
+# depth -- so the runs consumed >5 min of CPU and >6 GB RSS with no result, and
+# every case after them had never executed.  That is expected library behaviour
+# for an unreasonable parameter choice, not a bug, so the fix was in the suite:
+# both cases now use rates whose per-copy birth (lambda_d + lambda_t) sits below
+# the loss rate.  See the comments at those two cases -- do not restore the old
+# rates.  The whole file now runs in a few seconds.
+#
+# NOTE: test_gene_tree.R is currently RED BY DESIGN.  Its last case,
+# "library errors reach R with their own message (KNOWN FAILURE)", documents a
+# real defect: every Result-returning #[extendr] binding loses its error message
+# and R sees "user function panicked: <fn>" instead.  The failure is expected
+# until that is fixed (or the owner decides to accept it and deletes the case).
+EXCLUDED_FILES <- character(0)
 
 # Per-suite wall-clock budget (seconds).  A suite that blows through it is a
 # failure, not a hung job.
