@@ -136,14 +136,6 @@ pub fn unrooted_robinson_foulds(tree1: &FlatTree, tree2: &FlatTree) -> Result<us
     Ok(symmetric_difference_size(&bip1, &bip2))
 }
 
-/// Backward-compatible alias for the validated unrooted RF implementation.
-pub fn true_unrooted_robinson_foulds(
-    tree1: &FlatTree,
-    tree2: &FlatTree,
-) -> Result<usize, RustreeError> {
-    unrooted_robinson_foulds(tree1, tree2)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{robinson_foulds, unrooted_robinson_foulds};

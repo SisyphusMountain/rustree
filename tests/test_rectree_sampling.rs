@@ -29,7 +29,11 @@ fn sample_via_forest(
         event_mapping,
     );
     let forest = GeneForest::from_rec_trees(species_arc, vec![rt]);
-    forest.sample_leaves(species_leaf_names)
+    // `sample_leaves` now returns `RustreeError`; this helper keeps its `String`
+    // error type so the rest of the file is unaffected.
+    forest
+        .sample_leaves(species_leaf_names)
+        .map_err(|e| e.to_string())
 }
 
 #[test]

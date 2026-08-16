@@ -1,4 +1,20 @@
 #!/usr/bin/env python
+"""Cross-check the two external RF references used to validate rustree.
+
+tests/rf_test.rs asserts rustree's Robinson-Foulds implementation against
+reference values taken from R's ape (dist.topo, method="PH85"). This script
+independently recomputes the same pairwise distances over the shared fixtures
+in tests/RF_trees/ using ete3, and prints ete3 and ape side by side. Agreement
+between the two external tools is what makes the hard-coded expectations in
+rf_test.rs trustworthy; a disagreement means the reference itself is suspect
+(typically a rooted/unrooted mismatch -- ape's dist.topo treats input trees as
+rooted unless you unroot() them first).
+
+Regenerate the fixtures with scripts/generate_rf_trees.R.
+
+Requires: ete3, rpy2, and an R installation with the ape package.
+Run from the repo root:  python scripts/compare_rf_ete3_vs_ape.py
+"""
 import os
 import glob
 from ete3 import Tree
@@ -55,8 +71,10 @@ def compute_rf_R(t1, t2):
     return rf_r
 
 def main():
-    # Path where trees are located
-    tree_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "RF_trees")
+    # Path where trees are located. This script lives in scripts/, so the repo
+    # root is one level up and the fixtures sit under tests/RF_trees/.
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tree_dir = os.path.join(repo_root, "tests", "RF_trees")
     # Pattern to match tree files (e.g., "tree_*.newick")
     pattern = os.path.join(tree_dir, "tree_*.newick")
     tree_files = sorted(glob.glob(pattern))

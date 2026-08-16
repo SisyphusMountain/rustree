@@ -1,4 +1,20 @@
+# ============================================================================
 # generate_rf_trees.R
+#
+# Regenerates the Robinson-Foulds fixtures in tests/RF_trees/, which back
+# tests/rf_test.rs. Writes `tree_NN.newick` (random 10-leaf trees from
+# ape::rtree) plus ape's own pairwise RF distances, so rustree's RF
+# implementation can be checked against an independent reference.
+#
+# NOTE: the per-pair `rf_tree_NN_MM.txt` files this script writes come from
+# ape::dist.topo on *rooted* inputs. tests/rf_test.rs deliberately does not use
+# them -- its reference values were re-derived with
+#   ape::dist.topo(c(unroot(t1), unroot(t2)), method = "PH85")
+# to match the unrooted RF implementation. Regenerate the .newick fixtures with
+# this script; re-derive expected values with the unrooted call above.
+#
+# Run from the repo root:  Rscript scripts/generate_rf_trees.R
+# ============================================================================
 
 # Load or install the ape package.
 if (!require("ape", quietly = TRUE)) {
@@ -7,7 +23,18 @@ if (!require("ape", quietly = TRUE)) {
 }
 
 # Set directory to save trees and results.
-repo_root <- normalizePath(file.path(dirname(sys.frame(1)$ofile), ".."))
+# Resolve the script's own location so this works under both Rscript and
+# source(); this script lives in scripts/, so the repo root is one level up.
+args <- commandArgs(trailingOnly = FALSE)
+file_arg <- grep("^--file=", args, value = TRUE)
+script_dir <- if (length(file_arg) > 0L) {
+  dirname(normalizePath(sub("^--file=", "", file_arg[[1L]])))
+} else if (!is.null(sys.frame(1)$ofile)) {
+  dirname(normalizePath(sys.frame(1)$ofile))
+} else {
+  getwd()
+}
+repo_root <- normalizePath(file.path(script_dir, ".."))
 dir_path <- file.path(repo_root, "tests", "RF_trees")
 
 # Create the directory if it doesn't exist.

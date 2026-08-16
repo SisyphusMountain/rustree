@@ -134,6 +134,72 @@ run_test("simulate_dtl_batch works for provided snippet tree", {
   assert_true(all(extant_counts >= 1L), "snippet trees should all have extant genes")
 })
 
+run_test("origination_probability switches on branch-specific rates", {
+  n_nodes <- length(sptr$name)
+  bd <- rep(0.25, n_nodes)
+  bt <- rep(0.15, n_nodes)
+  bl <- rep(0.20, n_nodes)
+  bo <- rep(1 / n_nodes, n_nodes)
+
+  gt <- simulate_dtl(sptr, bd, bt, bl, require_extant = TRUE, seed = seed,
+                     origination_probability = bo)
+  assert_true(is.list(gt), "branch-rate simulate_dtl should return a list")
+  assert_true(gene_tree_num_extant(gt) >= 1L, "should have extant genes")
+
+  gts <- simulate_dtl_batch(sptr, n_gene_trees, bd, bt, bl, require_extant = TRUE,
+                            seed = seed, origination_probability = bo)
+  assert_equal(length(gts), n_gene_trees, "branch-rate batch length")
+
+  ph <- simulate_dtl_ape(sptr, bd, bt, bl, require_extant = TRUE, seed = seed,
+                         origination_probability = bo)
+  assert_true(inherits(ph, "phylo"), "branch-rate simulate_dtl_ape should return phylo")
+
+  ps <- simulate_dtl_per_species(sptr, bd, bt, bl, require_extant = TRUE, seed = seed,
+                                 origination_probability = bo)
+  assert_true(is.list(ps), "branch-rate per-species should return a list")
+})
+
+run_test("branch rates are seed-reproducible and differ from uniform rates", {
+  n_nodes <- length(sptr$name)
+  bd <- rep(d_val, n_nodes)
+  bt <- rep(t_val, n_nodes)
+  bl <- rep(l_val, n_nodes)
+  bo <- rep(1 / n_nodes, n_nodes)
+
+  a <- simulate_dtl(sptr, bd, bt, bl, require_extant = TRUE, seed = seed,
+                    origination_probability = bo)
+  b <- simulate_dtl(sptr, bd, bt, bl, require_extant = TRUE, seed = seed,
+                    origination_probability = bo)
+  assert_equal(gene_tree_to_newick(a), gene_tree_to_newick(b),
+               "same seed and branch rates should give the same tree")
+
+  # The uniform model always originates at the root, so a uniform origination
+  # distribution is a genuinely different process, not a relabelling.
+  uniform <- simulate_dtl(sptr, d_val, t_val, l_val, require_extant = TRUE, seed = seed)
+  assert_true(!identical(gene_tree_to_newick(a), gene_tree_to_newick(uniform)),
+              "branch-rate and uniform paths should not coincide")
+})
+
+run_test("scalar rates are rejected when origination_probability is supplied", {
+  n_nodes <- length(sptr$name)
+  bo <- rep(1 / n_nodes, n_nodes)
+  failed <- tryCatch({
+    simulate_dtl(sptr, d_val, t_val, l_val, seed = seed, origination_probability = bo)
+    FALSE
+  }, error = function(e) TRUE)
+  assert_true(failed, "length-1 rates with a full origination vector should error")
+})
+
+run_test("vector rates are rejected without origination_probability", {
+  n_nodes <- length(sptr$name)
+  failed <- tryCatch({
+    simulate_dtl(sptr, rep(d_val, n_nodes), rep(t_val, n_nodes), rep(l_val, n_nodes),
+                 seed = seed)
+    FALSE
+  }, error = function(e) TRUE)
+  assert_true(failed, "rate vectors without origination_probability should error")
+})
+
 cat("\nResults:", test_passed, "passed,", test_failed, "failed\n")
 if (test_failed > 0L) {
   quit(status = 1L)

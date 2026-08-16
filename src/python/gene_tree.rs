@@ -952,6 +952,41 @@ impl PyGeneTree {
     }
 }
 
+/// Build a PyGeneTree from a species tree, gene tree, and per-node reconciliation annotations.
+///
+/// This allows constructing a fully annotated reconciled gene tree without going through
+/// RecPhyloXML, e.g. from model predictions or a Zombi event trace.
+///
+/// Thin wrapper over [`RecTree::from_newick_annotations`]: it converts the two Python
+/// dicts into plain Rust maps and re-raises the core error as a `ValueError` carrying the
+/// same message.
+///
+/// # Arguments
+/// * `sp_newick` - Species tree in Newick format (string, not file path)
+/// * `g_newick` - Gene tree in Newick format (string, not file path)
+/// * `node_species` - Dict mapping gene node name -> species node name
+/// * `node_events` - Dict mapping gene node name -> event code (0=Speciation, 1=Duplication, 2=Transfer, 3=Leaf, 4=Loss)
+///
+/// # Returns
+/// A PyGeneTree with the given reconciliation annotations.
+#[pyfunction]
+#[pyo3(signature = (sp_newick, g_newick, node_species, node_events))]
+pub fn from_reconciliation(
+    sp_newick: &str,
+    g_newick: &str,
+    node_species: &Bound<'_, pyo3::types::PyDict>,
+    node_events: &Bound<'_, pyo3::types::PyDict>,
+) -> PyResult<PyGeneTree> {
+    let node_species: HashMap<String, String> = node_species.extract()?;
+    let node_events: HashMap<String, i32> = node_events.extract()?;
+
+    let rec_tree =
+        RecTree::from_newick_annotations(sp_newick, g_newick, &node_species, &node_events)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+
+    Ok(PyGeneTree { rec_tree })
+}
+
 /// An induced transfer: a transfer event projected onto a sampled species tree.
 #[pyclass]
 #[derive(Clone)]

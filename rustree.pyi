@@ -1,16 +1,18 @@
 """Type stubs for the rustree Python module.
 
 rustree provides Python bindings for birth-death species tree simulation,
-DTL gene tree simulation, gene tree sampling, reconciliation with ALERax,
-and ML/training tensor construction -- all implemented in Rust via PyO3.
+DTL gene tree simulation, gene tree sampling, and reconciliation with ALERax
+-- all implemented in Rust via PyO3.
 """
 
 from __future__ import annotations
 
-from typing import Dict, Iterator, List, Optional, Tuple, Union
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
-import numpy as np
-import numpy.typing as npt
+#: A DTL rate argument: one number for the whole tree, or one value per
+#: species-tree node when ``origination_probability`` is supplied.
+RateArg = Union[float, Sequence[float]]
+
 import pandas as pd
 
 # =============================================================================
@@ -159,195 +161,6 @@ def compare_reconciliations_multi(
     """
     ...
 
-def create_training_sample(
-    sp_newick_path: str,
-    g_newick_path: str,
-    xml_path: str,
-) -> dict:
-    """Create a training sample from species tree, pruned gene tree, and reconciliation XML.
-
-    Replaces the Python ``create_sample()`` function with a fast Rust
-    implementation.  The Zombi-format XML (containing ``<recGeneTree>``
-    without ``<spTree>``) is parsed for event annotations.
-
-    Args:
-        sp_newick_path: Path to species tree Newick file.
-        g_newick_path: Path to pruned gene tree Newick file.
-        xml_path: Path to reconciliation XML file (Zombi format).
-
-    Returns:
-        A dict with keys: ``species_names``, ``g_root_name``,
-        ``_gene_root_name``, ``gene_names``, ``g_neighbors``,
-        ``g_leaves_names``, ``sp_children``, ``sp_parents``,
-        ``true_states``, ``true_events``, ``true_root``,
-        ``nb_sp_leaves``, ``nb_g_leaves``, ``sp_tree_path``,
-        ``g_tree_path``, ``xml_g_tree_path``.
-
-    Raises:
-        ValueError: If files cannot be read or parsed.
-    """
-    ...
-
-def create_training_sample_from_sim(
-    gene_tree: PyGeneTree,
-) -> dict:
-    """Create a training sample dict directly from simulated tree objects.
-
-    Equivalent to ``create_training_sample`` but takes a PyGeneTree (after
-    ``sample_extant()``) instead of file paths.
-
-    Args:
-        gene_tree: A PyGeneTree returned by ``sample_extant()``.
-
-    Returns:
-        A dict with the same keys as ``create_training_sample`` (minus the
-        three ``*_path`` keys which are set to empty strings).
-
-    Raises:
-        ValueError: If gene tree data is incomplete.
-    """
-    ...
-
-def build_training_tensors(
-    base_sample: dict,
-    seed: int,
-    force_mask_last_added: bool,
-    predict_root_position: bool,
-    sample_order: str = "random",
-) -> dict:
-    """Build all tensors needed for a training sample in one Rust call.
-
-    Replaces the Python functions: ``unroot_tree``, ``sample_gene_coloring``,
-    ``_build_species_tensors``, ``_build_gene_edges``,
-    ``_build_gene_event_types``, and the masking/assembly logic in
-    ``get_sample``.
-
-    Args:
-        base_sample: A dict as returned by ``create_training_sample`` or
-            ``create_training_sample_from_sim``.
-        seed: RNG seed for sampling.
-        force_mask_last_added: Whether to mask the last added node's event.
-        predict_root_position: Whether to predict root position.
-        sample_order: ``"random"`` or ``"bottom_up"``.
-
-    Returns:
-        A dict of numpy arrays ready to be wrapped into ``HeteroData``.
-        Keys include: ``x_sp``, ``x_gene``, ``g_true_sp``, ``event_true``,
-        ``event_input``, ``frontier_mask``, ``is_leaf``, ``mask_label_node``,
-        ``last_added_index``, ``mask_last_added_event``, ``sp_child_edge``,
-        ``sp_parent_edge``, ``g_edge``, ``g_dir_edge``, ``root_edge_target``.
-
-    Raises:
-        ValueError: If base_sample is missing required keys.
-    """
-    ...
-
-def build_otf_batch(
-    n_sp: int,
-    lambda_birth: float,
-    mu_death: float,
-    sp_seed: int,
-    n_gene_trees: int,
-    gt_seeds: List[int],
-    lambda_d: float,
-    lambda_t: float,
-    lambda_l: float,
-    enable_event: bool,
-    enable_root: bool,
-    sample_order: str,
-    map_coloring_seeds: List[int],
-    evt_coloring_seeds: List[int],
-    root_coloring_seeds: List[int],
-    min_gene_leaves: int,
-    max_gene_nodes: int,
-    max_retries: int,
-) -> dict:
-    """Build a complete batched dict of numpy arrays for on-the-fly training.
-
-    Simulates one species tree and *n_gene_trees* gene trees, builds all
-    three task tensors (map / evt / root), collates them, and returns flat
-    numpy arrays ready for ``batch_to_heterodata()`` in Python.
-
-    The GIL is released during the Rust computation for true parallelism.
-
-    Args:
-        n_sp: Target number of extant species.
-        lambda_birth: Speciation rate (must be > mu_death).
-        mu_death: Extinction rate (must be >= 0).
-        sp_seed: Seed for species tree simulation.
-        n_gene_trees: Number of gene trees per batch.
-        gt_seeds: Per-gene-tree simulation seeds (length ``n_gene_trees``).
-        lambda_d: Duplication rate.
-        lambda_t: Transfer rate.
-        lambda_l: Loss rate.
-        enable_event: Include ``evt_*`` keys in the returned dict.
-        enable_root: Include ``root_*`` keys in the returned dict.
-        sample_order: ``"random"`` or ``"bottom_up"``.
-        map_coloring_seeds: Per-sample RNG seeds for map tensors.
-        evt_coloring_seeds: Per-sample RNG seeds for event tensors.
-        root_coloring_seeds: Per-sample RNG seeds for root tensors.
-        min_gene_leaves: Minimum extant gene leaves required.
-        max_gene_nodes: Maximum total gene nodes (0 = no limit).
-        max_retries: Retry attempts per gene tree slot on simulation failure.
-
-    Returns:
-        A dict of numpy arrays for species and gene tensor data.
-
-    Raises:
-        ValueError: If inputs are invalid or simulation fails.
-    """
-    ...
-
-def compute_gcn_norm(
-    edge_index: np.ndarray,
-    num_nodes: int,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Compute GCN normalization on edge indices.
-
-    Adds self-loops and computes D^{-1/2} A D^{-1/2} edge weights.
-    Matches PyG's ``gcn_norm(edge_index, None, num_nodes, improved=False,
-    add_self_loops=True, flow="source_to_target")``.
-
-    Args:
-        edge_index: numpy array of shape ``(2, E)``, dtype ``int32``.
-        num_nodes: Number of nodes in the graph.
-
-    Returns:
-        Tuple of ``(edge_index_with_self_loops, edge_weights)`` as numpy
-        arrays.
-
-    Raises:
-        ValueError: If edge_index shape is invalid.
-    """
-    ...
-
-def build_inference_batch(
-    base_sample: dict,
-    n_copies: int,
-    seed: int,
-    sample_order: str,
-) -> dict:
-    """Build a batched dict of numpy arrays for inference from a base_sample dict.
-
-    Replaces the Python ``get_sample()`` + ``collate()`` path.  Builds task
-    tensors, collates *n_copies*, applies GCN norm and computes varlen
-    metadata.  Only mapping task tensors are returned.
-
-    Args:
-        base_sample: A dict as returned by ``create_training_sample``.
-        n_copies: Number of copies to collate into the batch.
-        seed: RNG seed.
-        sample_order: ``"random"`` or ``"bottom_up"``.
-
-    Returns:
-        A dict of numpy arrays in the same format as ``build_otf_batch()``
-        (mapping task only).
-
-    Raises:
-        ValueError: If base_sample is missing required keys.
-    """
-    ...
-
 def from_reconciliation(
     sp_newick: str,
     g_newick: str,
@@ -357,20 +170,28 @@ def from_reconciliation(
     """Build a PyGeneTree from Newick strings and per-node reconciliation annotations.
 
     Allows constructing a fully annotated reconciled gene tree without going
-    through RecPhyloXML, e.g. from model predictions.
+    through RecPhyloXML, e.g. from model predictions or a Zombi event trace.
 
     Args:
         sp_newick: Species tree in Newick format (string, not file path).
         g_newick: Gene tree in Newick format (string, not file path).
-        node_species: Dict mapping gene node name to species node name.
+        node_species: Dict mapping gene node name to species node name.  A gene
+            node absent from the dict keeps an unknown species mapping.
         node_events: Dict mapping gene node name to event code
-            (0=Speciation, 1=Duplication, 2=Transfer, 3=Leaf, 4=Loss).
+            (0=Speciation, 1=Duplication, 2=Transfer, 3=Leaf, 4=Loss).  A gene
+            node absent from the dict defaults to ``Leaf`` when it has no
+            children and ``Speciation`` otherwise.
+
+    Keys in either dict that do not name a node of ``g_newick`` are ignored.
 
     Returns:
-        A PyGeneTree with the given reconciliation annotations.
+        A PyGeneTree with the given reconciliation annotations.  Deterministic:
+        equal input always yields byte-identical output.
 
     Raises:
-        ValueError: If parsing fails or species names do not match.
+        ValueError: If either Newick string fails to parse, if a gene node is
+            mapped to a species absent from the species tree, or if an event
+            code is outside 0..4.
     """
     ...
 
@@ -632,20 +453,23 @@ class PySpeciesTree:
 
     def simulate_dtl(
         self,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> PyGeneTree:
         """Simulate a gene tree along this species tree using the DTL model.
 
         Args:
-            lambda_d: Duplication rate per unit time.
-            lambda_t: Transfer rate per unit time.
-            lambda_l: Loss rate per unit time.
+            lambda_d: Duplication rate per unit time. A single number, or one
+                value per species-tree node when ``origination_probability``
+                is supplied.
+            lambda_t: Transfer rate per unit time, same shape as ``lambda_d``.
+            lambda_l: Loss rate per unit time, same shape as ``lambda_d``.
             transfer_alpha: Distance decay for assortative transfers
                 (None = uniform).
             replacement_transfer: Probability of replacement transfer
@@ -653,6 +477,10 @@ class PySpeciesTree:
             require_extant: If True, retry until a tree with extant genes
                 is produced.
             seed: Random seed for reproducibility.
+            origination_probability: None for a single whole-tree rate, or one
+                value per species-tree node to use full branch-specific rates.
+                Node indices identify branches; the root node index is the root
+                stem branch. Must sum to 1.
 
         Returns:
             A PyGeneTree containing the simulated gene tree.
@@ -665,13 +493,14 @@ class PySpeciesTree:
     def simulate_dtl_batch(
         self,
         n: int,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> GeneForest:
         """Simulate multiple gene trees efficiently with shared pre-computed data.
 
@@ -679,13 +508,15 @@ class PySpeciesTree:
 
         Args:
             n: Number of gene trees to simulate.
-            lambda_d: Duplication rate per unit time.
+            lambda_d: Duplication rate per unit time (see ``simulate_dtl``).
             lambda_t: Transfer rate per unit time.
             lambda_l: Loss rate per unit time.
             transfer_alpha: Distance decay for assortative transfers.
             replacement_transfer: Probability of replacement transfer.
             require_extant: If True, only include trees with extant genes.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A GeneForest containing the simulated gene trees.
@@ -697,13 +528,14 @@ class PySpeciesTree:
 
     def simulate_dtl_per_species(
         self,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> PyGeneTree:
         """Simulate a gene tree using the Zombi-style per-species DTL model.
 
@@ -711,7 +543,8 @@ class PySpeciesTree:
         *species* with gene copies, NOT the number of gene copies.
 
         Args:
-            lambda_d: Duplication rate per species per unit time.
+            lambda_d: Duplication rate per species per unit time (see
+                ``simulate_dtl`` for the accepted shapes).
             lambda_t: Transfer rate per species per unit time.
             lambda_l: Loss rate per species per unit time.
             transfer_alpha: Distance decay for assortative transfers.
@@ -719,6 +552,8 @@ class PySpeciesTree:
             require_extant: If True, retry until at least one extant gene
                 exists.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A PyGeneTree containing the simulated gene tree.
@@ -731,13 +566,14 @@ class PySpeciesTree:
     def simulate_dtl_per_species_batch(
         self,
         n: int,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> GeneForest:
         """Simulate multiple gene trees using the Zombi-style per-species DTL model.
 
@@ -752,6 +588,8 @@ class PySpeciesTree:
             replacement_transfer: Probability of replacement transfer.
             require_extant: If True, only include trees with extant genes.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A GeneForest containing the simulated gene trees.
@@ -763,14 +601,15 @@ class PySpeciesTree:
 
     def simulate_dtl_iter(
         self,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> PyDtlSimIter:
         """Create a lazy iterator that generates gene trees one at a time (per-gene-copy model).
 
@@ -778,7 +617,7 @@ class PySpeciesTree:
         PyGeneTree.  Only one gene tree lives in memory at a time.
 
         Args:
-            lambda_d: Duplication rate per unit time.
+            lambda_d: Duplication rate per unit time (see ``simulate_dtl``).
             lambda_t: Transfer rate per unit time.
             lambda_l: Loss rate per unit time.
             transfer_alpha: Distance decay for assortative transfers.
@@ -787,6 +626,8 @@ class PySpeciesTree:
             require_extant: If True, retry until a tree with extant genes
                 is produced.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A PyDtlSimIter that implements the Python iterator protocol.
@@ -798,14 +639,15 @@ class PySpeciesTree:
 
     def simulate_dtl_per_species_iter(
         self,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: RateArg,
+        lambda_t: RateArg,
+        lambda_l: RateArg,
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         n: int = 1,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        origination_probability: Optional[Sequence[float]] = None,
     ) -> PyDtlSimIter:
         """Create a lazy iterator that generates gene trees one at a time (per-species model).
 
@@ -822,6 +664,8 @@ class PySpeciesTree:
             require_extant: If True, retry until a tree with extant genes
                 is produced.
             seed: Random seed for reproducibility.
+            origination_probability: None, or one value per species-tree node
+                to use full branch-specific rates.
 
         Returns:
             A PyDtlSimIter that implements the Python iterator protocol.
@@ -829,94 +673,6 @@ class PySpeciesTree:
         Raises:
             ValueError: If rates are invalid.
         """
-        ...
-
-    def simulate_dtl_with_branch_rates(
-        self,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
-        transfer_alpha: Optional[float] = None,
-        replacement_transfer: Optional[float] = None,
-        require_extant: bool = False,
-        seed: Optional[int] = None,
-    ) -> PyGeneTree:
-        """Simulate a DTL gene tree with full branch-specific rates."""
-        ...
-
-    def simulate_dtl_batch_with_branch_rates(
-        self,
-        n: int,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
-        transfer_alpha: Optional[float] = None,
-        replacement_transfer: Optional[float] = None,
-        require_extant: bool = False,
-        seed: Optional[int] = None,
-    ) -> GeneForest:
-        """Simulate a DTL batch with full branch-specific rates."""
-        ...
-
-    def simulate_dtl_iter_with_branch_rates(
-        self,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
-        transfer_alpha: Optional[float] = None,
-        replacement_transfer: Optional[float] = None,
-        n: int = 1,
-        require_extant: bool = False,
-        seed: Optional[int] = None,
-    ) -> PyDtlSimIter:
-        """Create a lazy per-gene DTL iterator with full branch-specific rates."""
-        ...
-
-    def simulate_dtl_per_species_with_branch_rates(
-        self,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
-        transfer_alpha: Optional[float] = None,
-        replacement_transfer: Optional[float] = None,
-        require_extant: bool = False,
-        seed: Optional[int] = None,
-    ) -> PyGeneTree:
-        """Simulate a per-species DTL gene tree with full branch-specific rates."""
-        ...
-
-    def simulate_dtl_per_species_batch_with_branch_rates(
-        self,
-        n: int,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
-        transfer_alpha: Optional[float] = None,
-        replacement_transfer: Optional[float] = None,
-        require_extant: bool = False,
-        seed: Optional[int] = None,
-    ) -> GeneForest:
-        """Simulate a per-species DTL batch with full branch-specific rates."""
-        ...
-
-    def simulate_dtl_per_species_iter_with_branch_rates(
-        self,
-        lambda_d: List[float],
-        lambda_t: List[float],
-        lambda_l: List[float],
-        origination_probability: List[float],
-        transfer_alpha: Optional[float] = None,
-        replacement_transfer: Optional[float] = None,
-        n: int = 1,
-        require_extant: bool = False,
-        seed: Optional[int] = None,
-    ) -> PyDtlSimIter:
-        """Create a lazy per-species DTL iterator with full branch-specific rates."""
         ...
 
     def pairwise_distances(
@@ -1007,6 +763,49 @@ class PySpeciesTree:
 
         Raises:
             ValueError: If a species name is not found or projection fails.
+        """
+        ...
+
+    def robinson_foulds(self, other: PySpeciesTree) -> int:
+        """Compute the Robinson-Foulds distance to another species tree.
+
+        Args:
+            other: The species tree to compare against.
+
+        Returns:
+            The number of clades present in exactly one of the two trees.
+
+        Raises:
+            ValueError: If the two trees do not share the same leaf set.
+        """
+        ...
+
+    def unrooted_robinson_foulds(self, other: PySpeciesTree) -> int:
+        """Compute the true unrooted Robinson-Foulds distance to another species tree.
+
+        Args:
+            other: The species tree to compare against.
+
+        Returns:
+            The number of unrooted splits present in exactly one of the two
+            trees.
+
+        Raises:
+            ValueError: If the two trees do not share the same leaf set.
+        """
+        ...
+
+    def find_node_index(self, name: str) -> int:
+        """Find the index of a node by its name.
+
+        Args:
+            name: The node name to look up.
+
+        Returns:
+            The index of the first node carrying that name.
+
+        Raises:
+            ValueError: If no node has that name.
         """
         ...
 
@@ -1418,6 +1217,20 @@ class PyGeneTree:
 
         Raises:
             ValueError: If topology hashing fails.
+        """
+        ...
+
+    def find_node_index(self, name: str) -> int:
+        """Find the index of a gene node by its name.
+
+        Args:
+            name: The gene node name to look up.
+
+        Returns:
+            The index of the first gene node carrying that name.
+
+        Raises:
+            ValueError: If no gene node has that name.
         """
         ...
 
@@ -1959,10 +1772,6 @@ class PyMultiSampleComparison:
             ValueError: If index is out of range.
         """
         ...
-
-# Note: PyInducedTransfer is defined in mod.rs but not registered with
-# m.add_class, so it is only returned as part of DataFrame results.
-# Including it here for completeness in case it is exposed in the future.
 
 class PyInducedTransfer:
     """An induced transfer: a transfer event projected onto a sampled species tree."""

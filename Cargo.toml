@@ -16,18 +16,12 @@ exclude = [
     "/.venv/",
     "/AleRax/",
     "/Zombi/",
-    "/docs/CODE_REVIEW_ACTION_PLAN.md",
-    "/docs/DTL_REFACTOR_OBSERVATIONS.md",
-    "/docs/INDUCED_TRANSFERS_REFACTOR_OBSERVATIONS.md",
-    "/docs/ROBUSTNESS_TEST_COVERAGE_PLAN.md",
-    "/docs/archive/",
     "/reports/",
     "/package.json",
     "/package-lock.json",
     "/scripts/bench_compare/",
     "/request",
     "/snippet.R",
-    "/ex.R",
     "/rustree_ape_example.pdf",
     "/test_dtl_events.csv",
     "/test_dtl_output.xml",
@@ -40,7 +34,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pyo3 = { version = "0.23", optional = true }
-numpy = { version = "0.23", optional = true }
 extendr-api = { version = "0.6", optional = true }
 extendr-engine = { version = "0.6", optional = true }
 pest = "2.7.4"
@@ -53,7 +46,7 @@ tempfile = "3.8"
 
 [features]
 default = []
-python = ["dep:pyo3", "dep:numpy"]
+python = ["dep:pyo3"]
 extension-module = ["python", "pyo3/extension-module"]
 python-extension-module = ["extension-module"]
 r = ["dep:extendr-api", "dep:extendr-engine"]
@@ -89,7 +82,3 @@ harness = false
 
 [profile.release]
 debug = true  # Include debug symbols for profiling
-
-[[test]]
-name = "sampling_tests"
-path = "tests/sampling_tests.rs"

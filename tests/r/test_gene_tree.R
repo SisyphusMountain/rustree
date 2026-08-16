@@ -2,8 +2,24 @@
 # Comprehensive test suite for gene tree simulation functions
 
 # Load the library
-repo_root <- normalizePath(file.path(dirname(sys.frame(1)$ofile), "..", ".."))
-dyn.load(file.path(repo_root, "target", "release", "librustree.so"))
+# Run with: Rscript tests/r/test_gene_tree.R
+args <- commandArgs(trailingOnly = FALSE)
+file_arg <- grep("^--file=", args, value = TRUE)
+script_path <- if (length(file_arg) > 0L) {
+  normalizePath(sub("^--file=", "", file_arg[[1L]]))
+} else {
+  normalizePath("tests/r/test_gene_tree.R")
+}
+repo_root <- normalizePath(file.path(dirname(script_path), "..", ".."))
+lib_candidates <- unique(file.path(
+  repo_root, "target", "release",
+  paste0("librustree", c(.Platform$dynlib.ext, ".dylib", ".so", ".dll"))
+))
+lib_candidates <- lib_candidates[file.exists(lib_candidates)]
+if (length(lib_candidates) == 0L) {
+  stop("No release rustree shared library found; run `cargo build --release --no-default-features --features r`")
+}
+dyn.load(lib_candidates[[1L]])
 source(file.path(repo_root, "R", "rustree.R"))
 
 # ==============================================================================
@@ -70,9 +86,35 @@ run_test("simulate_dtl with moderate rates produces trees", {
 })
 
 # Test simulation with high duplication rate
+#
+# RATES CHANGED -- DO NOT RESTORE lambda_d = 2.0 / lambda_t = 0.1 / lambda_l = 0.2.
+# In the per-gene-copy model a transfer keeps a donor copy AND creates a
+# recipient copy (DTLState::handle_transfer), so the per-copy birth rate is
+# lambda_d + lambda_t and the death rate is lambda_l.  The old rates gave
+# birth 2.1 vs death 0.2, i.e. a supercritical branching process with net
+# growth +1.9 per unit time.  sp_tree here is 7.49 time units deep, so the
+# expected copy count at the present is e^(1.9 * 7.49) ~ 1.5e6 per root
+# lineage: the call does not terminate in practice (>5 min CPU, >6 GB RSS)
+# and it took the whole file out of the CI harness.  That is expected library
+# behaviour for an unreasonable parameter choice, not a bug -- there is no
+# guard and none is wanted.
+#
+# The rates below keep duplication genuinely "high" (lambda_d = 1.0 is double
+# the 0.5 used by the "moderate rates" case above and by the equivalent Python
+# test) while making the copy-count process subcritical: birth 1.0 + 0.1 = 1.1
+# against loss 1.2, net -0.1.  Copy count per species lineage therefore stays
+# bounded, and total work is proportional to the species tree's total branch
+# length (47.96) rather than exponential in its depth.  Result: 123 nodes with
+# 19 duplications, in well under a second.
+#
+# require_extant = TRUE is needed because with loss this high seed 102 otherwise
+# loses the single root copy on the very first event, yielding a 1-node tree
+# with no duplications at all -- which would not exercise duplication either.
 run_test("simulate_dtl with high duplication rate", {
-  gt <- simulate_dtl(sp_tree, lambda_d = 2.0, lambda_t = 0.1, lambda_l = 0.2, seed = 102L)
-  !is.null(gt)
+  gt <- simulate_dtl(sp_tree, lambda_d = 1.0, lambda_t = 0.1, lambda_l = 1.2,
+                     require_extant = TRUE, seed = 102L)
+  # Assert the case actually exercises duplication rather than merely returning.
+  !is.null(gt) && sum(gt$event == "Duplication") > 0
 })
 
 # Test simulation with zero transfer rate
@@ -265,9 +307,18 @@ run_test("batch with require_extant=TRUE all have extant genes", {
 })
 
 # Test batch with high loss and require_extant
+#
+# LOSS RATE CHANGED 2.0 -> 1.5.  With l = 2.0 against birth 0.2 + 0.1 = 0.3 the
+# family is net -1.7 over a species tree 7.49 deep, so a copy surviving to the
+# present is astronomically unlikely; require_extant then burned all
+# MAX_EXTANT_ATTEMPTS = 10000 retries and the call failed outright.  That is
+# correct library behaviour (it reports the rates back to you), just an
+# impossible parameter choice.  l = 1.5 is still "high loss" -- it matches the
+# rate the preceding batch test already uses successfully -- and leaves
+# survival achievable.
 run_test("batch with high loss and require_extant=TRUE", {
   gene_trees <- simulate_dtl_batch(sp_tree, n = 5L, lambda_d = 0.2, lambda_t = 0.1,
-                                   lambda_l = 2.0, require_extant = TRUE, seed = 601L)
+                                   lambda_l = 1.5, require_extant = TRUE, seed = 601L)
   all_have_extant <- all(sapply(gene_trees, function(gt) {
     gene_tree_num_extant(gt) >= 1
   }))
@@ -326,10 +377,35 @@ run_test("gene_tree_num_extant >= 1 when require_extant=TRUE", {
 })
 
 # Test with low loss should have many extant
+#
+# The original assertion was `n >= 1` on the single seed 802, commented "should
+# almost certainly have extant genes with low loss".  That is false.  A family
+# starts as ONE copy at the species tree root, and the first per-copy event is a
+# loss with probability lambda_l / (lambda_d + lambda_t + lambda_l) = 0.1 / 0.8
+# = 12.5%, no matter how low the loss rate looks next to duplication.  Seed 802
+# is one such draw: the root copy is lost immediately and the gene tree is a
+# single node with 0 extant genes.  Measured over seeds 1..300, 17% of families
+# end with 0 extant genes and 13% are lost at the very first event.
+#
+# So assert what is actually true: low loss makes survival likely but not
+# certain, and families that DO survive are large.
 run_test("gene_tree_num_extant reasonable with low loss", {
+  counts <- sapply(1:20, function(s) {
+    gene_tree_num_extant(simulate_dtl(sp_tree, lambda_d = 0.5, lambda_t = 0.2,
+                                      lambda_l = 0.1, seed = as.integer(800 + s)))
+  })
+  survivors <- counts[counts >= 1]
+  # Measured 16/20 survivors; 12 is a safe floor well above the ~83% expectation.
+  # Survivors had 250-5708 extant genes (median 834), so 30 -- one per extant
+  # species -- is a floor that still fails if duplication stops accumulating.
+  length(survivors) >= 12 && all(survivors >= 30)
+})
+
+# Extinction of the whole family is a legitimate outcome, not an error, when
+# require_extant is FALSE.  Seed 802 is the concrete case above.
+run_test("gene_tree_num_extant: family lost at root yields a valid 0-extant tree", {
   gt <- simulate_dtl(sp_tree, lambda_d = 0.5, lambda_t = 0.2, lambda_l = 0.1, seed = 802L)
-  n <- gene_tree_num_extant(gt)
-  n >= 1  # Should almost certainly have extant genes with low loss
+  gene_tree_num_extant(gt) == 0 && length(gt$name) == 1 && gt$event[1] == "Loss"
 })
 
 # ==============================================================================
@@ -627,8 +703,16 @@ run_test("saved CSV has rows of data", {
 })
 
 # Test CSV with high duplication rate (more events)
+#
+# RATES CHANGED -- DO NOT RESTORE lambda_d = 2.0 / lambda_t = 0.5 / lambda_l = 0.3.
+# Same failure mode as the "simulate_dtl with high duplication rate" case near
+# the top of this file, only worse: per-copy birth 2.0 + 0.5 = 2.5 against loss
+# 0.3 is net +2.2, i.e. e^(2.2 * 7.49) ~ 1.5e7 copies per root lineage on this
+# species tree.  This call was the second reason the whole file used to hang.
+# Rates below match the corrected case above: subcritical, bounded, and still
+# duplication-dominated (181 nodes, 47 duplications for this seed).
 run_test("save_csv with high duplication rate captures events", {
-  gt <- simulate_dtl(sp_tree, lambda_d = 2.0, lambda_t = 0.5, lambda_l = 0.3,
+  gt <- simulate_dtl(sp_tree, lambda_d = 1.0, lambda_t = 0.1, lambda_l = 1.2,
                      require_extant = TRUE, seed = 1403L)
   filepath <- file.path(temp_dir, "test_gene_tree4.csv")
   save_csv(gt, filepath)
@@ -660,6 +744,52 @@ run_test("batch DTL simulation with all zero rates", {
   gene_trees <- simulate_dtl_batch(sp_tree, n = 3L, lambda_d = 0.0, lambda_t = 0.0,
                                    lambda_l = 0.0, seed = 1503L)
   length(gene_trees) == 3
+})
+
+# ---------------------------------------------------------------------------
+# KNOWN LIBRARY DEFECT -- this test is EXPECTED TO FAIL.  Do not "fix" it by
+# weakening the assertion; it documents a real problem for the repo owner.
+#
+# Every Result-returning #[extendr] binding in this crate throws away its error
+# message.  extendr 0.6.0's generated wrapper unwraps the Err
+# (extendr-api-0.6.0/src/robj/into_robj.rs:64), which panics; extendr's
+# catch_unwind then converts that panic into the R error
+# "user function panicked: <fn_name>".  The actual message is only dumped to
+# stderr as panic noise, so an R user gets no idea what went wrong.
+#
+# Reproduces with any error path, e.g. simulate_species_tree(5, 0.3, 0.5) ->
+# "user function panicked: simulate_species_tree_r" instead of "Speciation rate
+# must be greater than extinction rate".  It matters most for DTL, where the
+# library composes a genuinely useful message naming the offending rates:
+# "Failed to generate a gene tree with extant genes after 10000 attempts.
+#  The DTL rates (d=0.2, t=0.1, l=2) may make extant genes extremely unlikely."
+#
+# Suggested fix (src/r/*.rs are out of scope for this test change): have the
+# bindings surface errors through extendr's R-error path (throw_r_error / an
+# explicit Robj error return) instead of relying on Result -> unwrap -> panic.
+#
+# If the owner decides extendr's default behaviour is acceptable, delete this
+# test -- it is the only thing keeping test_gene_tree.R red.
+# ---------------------------------------------------------------------------
+run_test("library errors reach R with their own message (KNOWN FAILURE)", {
+  msg <- tryCatch({
+    # Impossible rates: birth 0.3 vs loss 2.0 on a tree 7.49 deep, so
+    # require_extant exhausts all 10000 attempts and the library gives up.
+    simulate_dtl_batch(sp_tree, n = 2L, lambda_d = 0.2, lambda_t = 0.1,
+                       lambda_l = 2.0, require_extant = TRUE, seed = 601L)
+    NA_character_
+  }, error = function(e) conditionMessage(e))
+
+  if (is.na(msg)) {
+    stop("expected an error for impossible DTL rates, but the call succeeded")
+  }
+  if (grepl("user function panicked", msg, fixed = TRUE)) {
+    stop(sprintf(
+      "KNOWN DEFECT: R received '%s' instead of the library's message about the DTL rates",
+      msg))
+  }
+  # Correct behaviour: the message names the rates that made it impossible.
+  grepl("extant", msg, ignore.case = TRUE)
 })
 
 # ==============================================================================

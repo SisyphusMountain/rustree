@@ -2,10 +2,7 @@ use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Through
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{
-    simulate_dtl, simulate_dtl_batch, simulate_dtl_batch_with_branch_rates,
-    simulate_dtl_per_species, BranchDTLRates,
-};
+use rustree::dtl::{simulate_dtl, BranchDTLRates, DTLConfig};
 use rustree::FlatTree;
 use std::time::Duration;
 
@@ -33,14 +30,21 @@ fn expanded_branch_rates(
 
 /// Pilot 10 per-gene DTL simulations to estimate average events per run.
 fn pilot_dtl_events(species_tree: &FlatTree, d: f64, t: f64, l: f64) -> u64 {
-    let root = species_tree.root;
     let mut rng = StdRng::seed_from_u64(42);
     let total: usize = (0..10)
         .map(|_| {
-            simulate_dtl(species_tree, root, d, t, l, None, None, false, &mut rng)
-                .unwrap()
-                .1
-                .len()
+            simulate_dtl(
+                species_tree,
+                &DTLConfig::per_gene(d, t, l).unwrap(),
+                1,
+                false,
+                &mut rng,
+            )
+            .unwrap()
+            .single()
+            .unwrap()
+            .1
+            .len()
         })
         .sum();
     (total / 10).max(1) as u64
@@ -48,14 +52,21 @@ fn pilot_dtl_events(species_tree: &FlatTree, d: f64, t: f64, l: f64) -> u64 {
 
 /// Pilot 10 per-species DTL simulations to estimate average events per run.
 fn pilot_dtl_per_species_events(species_tree: &FlatTree, d: f64, t: f64, l: f64) -> u64 {
-    let root = species_tree.root;
     let mut rng = StdRng::seed_from_u64(42);
     let total: usize = (0..10)
         .map(|_| {
-            simulate_dtl_per_species(species_tree, root, d, t, l, None, None, false, &mut rng)
-                .unwrap()
-                .1
-                .len()
+            simulate_dtl(
+                species_tree,
+                &DTLConfig::per_species(d, t, l).unwrap(),
+                1,
+                false,
+                &mut rng,
+            )
+            .unwrap()
+            .single()
+            .unwrap()
+            .1
+            .len()
         })
         .sum();
     (total / 10).max(1) as u64
@@ -69,10 +80,18 @@ fn dtl_pergene_scaling(c: &mut Criterion) {
         let mut group = c.benchmark_group("dtl_pergene_scaling");
         group.throughput(Throughput::Elements(avg_events));
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
-            let root = species_tree.root;
             let mut rng = StdRng::seed_from_u64(123);
             b.iter(|| {
-                simulate_dtl(&species_tree, root, d, t, l, None, None, false, &mut rng).unwrap()
+                simulate_dtl(
+                    &species_tree,
+                    &DTLConfig::per_gene(d, t, l).unwrap(),
+                    1,
+                    false,
+                    &mut rng,
+                )
+                .unwrap()
+                .single()
+                .unwrap()
             });
         });
         group.finish();
@@ -81,7 +100,6 @@ fn dtl_pergene_scaling(c: &mut Criterion) {
 
 fn dtl_pergene_rate_sweep(c: &mut Criterion) {
     let species_tree = make_species_tree(20, 99);
-    let root = species_tree.root;
     let base = (1.0, 0.5, 0.3);
     for &mult in &[0.1, 0.5, 1.0, 2.0] {
         let (d, t, l) = (base.0 * mult, base.1 * mult, base.2 * mult);
@@ -92,7 +110,16 @@ fn dtl_pergene_rate_sweep(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("rate", &label), &mult, |b, _| {
             let mut rng = StdRng::seed_from_u64(123);
             b.iter(|| {
-                simulate_dtl(&species_tree, root, d, t, l, None, None, false, &mut rng).unwrap()
+                simulate_dtl(
+                    &species_tree,
+                    &DTLConfig::per_gene(d, t, l).unwrap(),
+                    1,
+                    false,
+                    &mut rng,
+                )
+                .unwrap()
+                .single()
+                .unwrap()
             });
         });
         group.finish();
@@ -107,11 +134,18 @@ fn dtl_perspecies_scaling(c: &mut Criterion) {
         let mut group = c.benchmark_group("dtl_perspecies_scaling");
         group.throughput(Throughput::Elements(avg_events));
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
-            let root = species_tree.root;
             let mut rng = StdRng::seed_from_u64(123);
             b.iter(|| {
-                simulate_dtl_per_species(&species_tree, root, d, t, l, None, None, false, &mut rng)
-                    .unwrap()
+                simulate_dtl(
+                    &species_tree,
+                    &DTLConfig::per_species(d, t, l).unwrap(),
+                    1,
+                    false,
+                    &mut rng,
+                )
+                .unwrap()
+                .single()
+                .unwrap()
             });
         });
         group.finish();
@@ -120,7 +154,6 @@ fn dtl_perspecies_scaling(c: &mut Criterion) {
 
 fn dtl_perspecies_rate_sweep(c: &mut Criterion) {
     let species_tree = make_species_tree(20, 99);
-    let root = species_tree.root;
     let base = (1.0, 0.5, 0.3);
     for &mult in &[0.1, 0.5, 1.0, 2.0] {
         let (d, t, l) = (base.0 * mult, base.1 * mult, base.2 * mult);
@@ -131,8 +164,16 @@ fn dtl_perspecies_rate_sweep(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("rate", &label), &mult, |b, _| {
             let mut rng = StdRng::seed_from_u64(123);
             b.iter(|| {
-                simulate_dtl_per_species(&species_tree, root, d, t, l, None, None, false, &mut rng)
-                    .unwrap()
+                simulate_dtl(
+                    &species_tree,
+                    &DTLConfig::per_species(d, t, l).unwrap(),
+                    1,
+                    false,
+                    &mut rng,
+                )
+                .unwrap()
+                .single()
+                .unwrap()
             });
         });
         group.finish();
@@ -141,7 +182,6 @@ fn dtl_perspecies_rate_sweep(c: &mut Criterion) {
 
 fn dtl_batch_pergene(c: &mut Criterion) {
     let species_tree = make_species_tree(50, 99);
-    let root = species_tree.root;
     let (d, t, l) = (0.2, 0.2, 0.1);
     for &batch_size in &[100usize, 1000] {
         // Estimate total events for the batch
@@ -155,18 +195,15 @@ fn dtl_batch_pergene(c: &mut Criterion) {
             |b, &bs| {
                 let mut rng = StdRng::seed_from_u64(123);
                 b.iter(|| {
-                    simulate_dtl_batch(
+                    simulate_dtl(
                         &species_tree,
-                        root,
-                        d,
-                        t,
-                        l,
-                        None,
-                        None,
+                        &DTLConfig::per_gene(d, t, l).unwrap(),
                         bs,
                         false,
                         &mut rng,
                     )
+                    .unwrap()
+                    .collect_all()
                     .unwrap()
                 });
             },
@@ -193,18 +230,15 @@ fn dtl_scalar_vs_branch_rate_full_tables(c: &mut Criterion) {
     group.bench_function("scalar_batch", |b| {
         let mut rng = StdRng::seed_from_u64(123);
         b.iter(|| {
-            simulate_dtl_batch(
+            simulate_dtl(
                 &species_tree,
-                root,
-                d,
-                t,
-                l,
-                None,
-                None,
+                &DTLConfig::per_gene(d, t, l).unwrap(),
                 batch_size,
                 false,
                 &mut rng,
             )
+            .unwrap()
+            .collect_all()
             .unwrap()
         });
     });
@@ -212,15 +246,15 @@ fn dtl_scalar_vs_branch_rate_full_tables(c: &mut Criterion) {
     group.bench_function("branch_rate_full_batch", |b| {
         let mut rng = StdRng::seed_from_u64(123);
         b.iter(|| {
-            simulate_dtl_batch_with_branch_rates(
+            simulate_dtl(
                 &species_tree,
-                branch_rates.clone(),
-                None,
-                None,
+                &DTLConfig::per_gene_branch_rates(branch_rates.clone()).unwrap(),
                 batch_size,
                 false,
                 &mut rng,
             )
+            .unwrap()
+            .collect_all()
             .unwrap()
         });
     });

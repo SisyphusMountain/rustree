@@ -120,14 +120,7 @@ impl From<crate::io::recphyloxml::ParseError> for RustreeError {
     }
 }
 
-/// Convenience conversion so existing `Result<_, String>` code can be migrated incrementally.
-/// Functions returning `Result<_, RustreeError>` can call `.map_err(RustreeError::from_string_error)`
-/// on inner calls that still return `Result<_, String>`.
 impl RustreeError {
-    pub fn from_string_error(s: String) -> Self {
-        RustreeError::Tree(s)
-    }
-
     pub fn missing_depth(
         operation: &'static str,
         node_index: usize,
@@ -175,6 +168,24 @@ impl RustreeError {
 impl From<RustreeError> for pyo3::PyErr {
     fn from(err: RustreeError) -> pyo3::PyErr {
         pyo3::exceptions::PyRuntimeError::new_err(err.to_string())
+    }
+}
+
+/// Convert a `RustreeError` into a Python `str` carrying its `Display` message.
+///
+/// This exists so that binding code can keep passing the error value straight to
+/// `PyValueError::new_err(err)` (pyo3 provides a blanket `PyErrArguments` impl for
+/// any `IntoPyObject` type). Without it, migrating a function from
+/// `Result<_, String>` to `Result<_, RustreeError>` would break every
+/// `.map_err(PyValueError::new_err)` call site.
+#[cfg(feature = "python")]
+impl<'py> pyo3::IntoPyObject<'py> for RustreeError {
+    type Target = pyo3::types::PyString;
+    type Output = pyo3::Bound<'py, pyo3::types::PyString>;
+    type Error = std::convert::Infallible;
+
+    fn into_pyobject(self, py: pyo3::Python<'py>) -> Result<Self::Output, Self::Error> {
+        Ok(pyo3::types::PyString::new(py, &self.to_string()))
     }
 }
 

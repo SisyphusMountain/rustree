@@ -1,4 +1,3 @@
-#![allow(clippy::too_many_arguments)]
 // Streaming DTL simulation iterator
 //
 // Provides DtlSimIter, a lazy iterator that generates one gene tree at a time
@@ -12,17 +11,16 @@ use rand::Rng;
 use std::sync::Arc;
 
 use super::event::DTLEvent;
-use super::gillespie::{simulate_dtl_gillespie, DTLMode};
-use super::utils::count_extant_genes;
-pub(crate) use super::utils::{simulate_dtl_gillespie_prepared, PreparedDtlRuntime};
+use super::gillespie::simulate_dtl_gillespie;
+pub(crate) use super::utils::PreparedDtlRuntime;
+use super::utils::{count_extant_genes, PreparedDtlSimulation};
 use super::DTLConfig;
 
 pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 
 /// Lazy iterator that generates DTL-simulated gene trees one at a time.
 ///
-/// Created by [`simulate_dtl_iter`](super::simulate_dtl_iter) or
-/// [`simulate_dtl_per_species_iter`](super::simulate_dtl_per_species_iter).
+/// Created by [`simulate_dtl`](super::simulate_dtl).
 ///
 /// Each call to `next()` runs one Gillespie simulation and yields the result.
 /// Only one gene tree lives in memory at a time.
@@ -30,14 +28,15 @@ pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 /// # Examples
 ///
 /// ```no_run
-/// use rustree::dtl::simulate_dtl_iter;
+/// use rustree::dtl::{simulate_dtl, DTLConfig};
 /// # use rustree::node::FlatTree;
 /// # use rand::SeedableRng;
 /// # let species_tree = FlatTree { nodes: vec![], root: 0 };
 /// # let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+/// let config = DTLConfig::per_gene(0.2, 0.2, 0.1).unwrap();
 ///
 /// // Stream 10,000 trees directly to XML files:
-/// simulate_dtl_iter(&species_tree, 0, 0.2, 0.2, 0.1, None, None, 10_000, true, &mut rng)
+/// simulate_dtl(&species_tree, &config, 10_000, true, &mut rng)
 ///     .unwrap()
 ///     .save_xml("output/")
 ///     .unwrap();
@@ -55,7 +54,6 @@ pub struct DtlSimIter<'a, R: Rng> {
     config: DTLConfig,
     n_simulations: usize,
     require_extant: bool,
-    mode: DTLMode,
     // Mutable state
     rng: &'a mut R,
     completed: usize,
@@ -64,13 +62,7 @@ pub struct DtlSimIter<'a, R: Rng> {
 impl<'a, R: Rng> DtlSimIter<'a, R> {
     /// Creates a new DtlSimIter with pre-computed state.
     pub(crate) fn new(
-        mode: DTLMode,
-        species_arc: Arc<FlatTree>,
-        species_events: Vec<TreeEvent>,
-        depths: Vec<f64>,
-        contemporaneity: Vec<Vec<usize>>,
-        lca_depths: Option<Vec<Vec<f64>>>,
-        runtime: PreparedDtlRuntime,
+        prepared: PreparedDtlSimulation,
         origin_species: usize,
         config: DTLConfig,
         n_simulations: usize,
@@ -78,17 +70,16 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
         rng: &'a mut R,
     ) -> Self {
         DtlSimIter {
-            species_arc,
-            species_events,
-            depths,
-            contemporaneity,
-            lca_depths,
-            runtime,
+            species_arc: prepared.species_tree,
+            species_events: prepared.species_events,
+            depths: prepared.depths,
+            contemporaneity: prepared.contemporaneity,
+            lca_depths: prepared.lca_depths,
+            runtime: prepared.runtime,
             origin_species,
             config,
             n_simulations,
             require_extant,
-            mode,
             rng,
             completed: 0,
         }
@@ -166,33 +157,17 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
         let mut attempts = 0;
 
         loop {
-            let lca_ref = self.lca_depths.as_deref();
-            let result = if self.config.uses_branch_rates() {
-                simulate_dtl_gillespie_prepared(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &self.runtime,
-                    &mut *self.rng,
-                )
-            } else {
-                simulate_dtl_gillespie(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &mut *self.rng,
-                )
-            };
+            let result = simulate_dtl_gillespie(
+                &self.species_arc,
+                &self.species_events,
+                &self.depths,
+                &self.contemporaneity,
+                self.lca_depths.as_deref(),
+                self.origin_species,
+                &self.config,
+                &self.runtime,
+                &mut *self.rng,
+            );
 
             match result {
                 Ok((rec_tree, events)) => {

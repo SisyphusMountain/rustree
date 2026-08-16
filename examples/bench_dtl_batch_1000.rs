@@ -2,7 +2,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::simulate_dtl_batch;
+use rustree::dtl::{simulate_dtl, DTLConfig};
 use std::time::Instant;
 
 fn main() {
@@ -30,18 +30,15 @@ fn main() {
     println!("Phase 2: Simulating 1000 DTL gene trees (batch method)...");
     let start = Instant::now();
 
-    let (rec_trees, all_events) = simulate_dtl_batch(
+    let (rec_trees, all_events) = simulate_dtl(
         &species_tree,
-        species_tree.root,
-        0.2,
-        0.2,
-        0.1,
-        None,
-        None,
+        &DTLConfig::per_gene(0.2, 0.2, 0.1).unwrap(),
         1000,
         false,
         &mut rng,
     )
+    .unwrap()
+    .collect_all()
     .unwrap();
 
     let simulation_time = start.elapsed();

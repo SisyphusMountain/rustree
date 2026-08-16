@@ -1,5 +1,6 @@
 // birth-death process types
 
+use crate::error::RustreeError;
 use crate::node::FlatTree;
 use std::str::FromStr;
 
@@ -28,17 +29,17 @@ impl BDEvent {
 }
 
 impl FromStr for BDEvent {
-    type Err = String;
+    type Err = RustreeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "Speciation" => Ok(BDEvent::Speciation),
             "Extinction" => Ok(BDEvent::Extinction),
             "Leaf" => Ok(BDEvent::Leaf),
-            _ => Err(format!(
+            _ => Err(RustreeError::Validation(format!(
                 "Unknown BDEvent '{}'. Valid values: Speciation, Extinction, Leaf",
                 s
-            )),
+            ))),
         }
     }
 }
@@ -60,35 +61,35 @@ pub struct TreeEvent {
 
 impl TreeEvent {
     /// Convert event to CSV row format, resolving node names from the tree
-    pub fn to_csv_row(&self, tree: &FlatTree) -> Result<String, String> {
+    pub fn to_csv_row(&self, tree: &FlatTree) -> Result<String, RustreeError> {
         let node_name = tree
             .nodes
             .get(self.node_id)
             .map(|n| n.name.as_str())
             .ok_or_else(|| {
-                format!(
+                RustreeError::Index(format!(
                     "Invalid node_id {} (tree has {} nodes)",
                     self.node_id,
                     tree.nodes.len()
-                )
+                ))
             })?;
         let child1_name = match self.child1 {
             Some(c) => tree.nodes.get(c).map(|n| n.name.as_str()).ok_or_else(|| {
-                format!(
+                RustreeError::Index(format!(
                     "Invalid child1 index {} (tree has {} nodes)",
                     c,
                     tree.nodes.len()
-                )
+                ))
             })?,
             None => "",
         };
         let child2_name = match self.child2 {
             Some(c) => tree.nodes.get(c).map(|n| n.name.as_str()).ok_or_else(|| {
-                format!(
+                RustreeError::Index(format!(
                     "Invalid child2 index {} (tree has {} nodes)",
                     c,
                     tree.nodes.len()
-                )
+                ))
             })?,
             None => "",
         };
@@ -115,9 +116,15 @@ mod tests {
 
     #[test]
     fn bd_event_from_str_valid() {
-        assert_eq!(BDEvent::from_str("Speciation"), Ok(BDEvent::Speciation));
-        assert_eq!(BDEvent::from_str("Extinction"), Ok(BDEvent::Extinction));
-        assert_eq!(BDEvent::from_str("Leaf"), Ok(BDEvent::Leaf));
+        assert_eq!(
+            BDEvent::from_str("Speciation").unwrap(),
+            BDEvent::Speciation
+        );
+        assert_eq!(
+            BDEvent::from_str("Extinction").unwrap(),
+            BDEvent::Extinction
+        );
+        assert_eq!(BDEvent::from_str("Leaf").unwrap(), BDEvent::Leaf);
     }
 
     #[test]
@@ -133,8 +140,8 @@ mod tests {
     fn bd_event_roundtrip() {
         for event in [BDEvent::Speciation, BDEvent::Extinction, BDEvent::Leaf] {
             let s = event.as_str();
-            let parsed = BDEvent::from_str(s);
-            assert_eq!(parsed, Ok(event), "Roundtrip failed for {:?}", event);
+            let parsed = BDEvent::from_str(s).unwrap();
+            assert_eq!(parsed, event, "Roundtrip failed for {:?}", event);
         }
     }
 }

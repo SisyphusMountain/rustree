@@ -42,15 +42,15 @@ pub enum InducedTransferAlgorithm {
 }
 
 impl InducedTransferAlgorithm {
-    pub fn parse_mode(mode: &str) -> Result<Self, String> {
+    pub fn parse_mode(mode: &str) -> Result<Self, RustreeError> {
         match mode.to_ascii_lowercase().as_str() {
             "projection" => Ok(Self::Projection),
             "damien" | "damien_style" | "damien-style" => Ok(Self::DamienStyle),
             "induced_tr" | "induced-tr" | "inducedtr" => Ok(Self::InducedTr),
-            other => Err(format!(
+            other => Err(RustreeError::Validation(format!(
                 "Unknown mode '{}'. Expected 'projection', 'damien', or 'induced_tr'",
                 other
-            )),
+            ))),
         }
     }
 }
@@ -677,10 +677,7 @@ fn species_lca_for_gene_leaves(
 
     for species_idx in species_iter {
         let species_idx = species_idx?;
-        lca = rec_tree
-            .species_tree
-            .find_lca(lca, species_idx)
-            .map_err(RustreeError::Tree)?;
+        lca = rec_tree.species_tree.find_lca(lca, species_idx)?;
     }
 
     Ok(lca)
@@ -1242,7 +1239,7 @@ fn are_direct_edge_in_sampled_tree(tree: &FlatTree, from_idx: usize, to_idx: usi
 mod tests {
     use super::*;
     use crate::bd::simulate_bd_tree_bwd;
-    use crate::dtl::{simulate_dtl_batch, DTLEvent};
+    use crate::dtl::{simulate_dtl, DTLConfig, DTLEvent};
     use crate::newick::parse_newick;
     use crate::node::FlatNode;
     use crate::sampling::{
@@ -1297,7 +1294,7 @@ mod tests {
     ) -> String {
         if idx == graft_at {
             let base = canonical_topology(tree, idx);
-            let mut parts = vec![base, graft_subtree.to_string()];
+            let mut parts = [base, graft_subtree.to_string()];
             parts.sort();
             return format!("({})", parts.join(","));
         }
@@ -1374,9 +1371,7 @@ mod tests {
             .next()
             .ok_or_else(|| RustreeError::Tree("empty Y_e(a_e) set".to_string()))??;
         for mapped_leaf in y_a_iter {
-            induced_donor = base_y_tree
-                .find_lca(induced_donor, mapped_leaf?)
-                .map_err(RustreeError::Tree)?;
+            induced_donor = base_y_tree.find_lca(induced_donor, mapped_leaf?)?;
         }
         let bottom_path = canonical_topology_with_graft(
             &base_y_tree,
@@ -1398,7 +1393,9 @@ mod tests {
         let mut keep_indices: HashSet<usize> = all_leaves
             .iter()
             .enumerate()
-            .filter(|(pos, _)| (pos + tree_idx) % stride == 0 || (pos + 2 * tree_idx) % 5 == 0)
+            .filter(|(pos, _)| {
+                (pos + tree_idx).is_multiple_of(stride) || (pos + 2 * tree_idx).is_multiple_of(5)
+            })
             .map(|(_, leaf)| *leaf)
             .collect();
 
@@ -1533,24 +1530,19 @@ mod tests {
                 "all sampled species leaves should survive induced-subtree extraction"
             );
 
-            let (rec_trees, event_lists) = simulate_dtl_batch(
+            let (rec_trees, event_lists) = simulate_dtl(
                 &complete_tree,
-                complete_tree.root,
-                0.0,
-                1.0,
-                0.0,
-                None,
-                None,
+                &DTLConfig::per_gene(0.0, 1.0, 0.0).unwrap(),
                 40,
                 true,
                 &mut rng,
             )
+            .unwrap()
+            .collect_all()
             .unwrap();
 
-            for (history_idx, (mut rec_tree, events)) in rec_trees
-                .into_iter()
-                .zip(event_lists.into_iter())
-                .enumerate()
+            for (history_idx, (mut rec_tree, events)) in
+                rec_trees.into_iter().zip(event_lists).enumerate()
             {
                 rec_tree.dtl_events = Some(events.clone());
                 let transfers =

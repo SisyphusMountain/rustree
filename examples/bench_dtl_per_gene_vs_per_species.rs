@@ -1,7 +1,7 @@
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::dtl::{count_events, simulate_dtl_batch, simulate_dtl_per_species_batch};
+use rustree::dtl::{count_events, simulate_dtl, DTLConfig};
 use std::time::Instant;
 
 fn fmt_num(n: usize) -> String {
@@ -51,18 +51,15 @@ fn main() {
         // Benchmark per-gene-copy model (simulate_dtl_batch)
         let mut rng1 = StdRng::seed_from_u64(123);
         let start = Instant::now();
-        let (trees1, _) = simulate_dtl_batch(
+        let (trees1, _) = simulate_dtl(
             &species_tree,
-            species_tree.root,
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            None,
-            None,
+            &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
             n_gene_trees,
             false,
             &mut rng1,
         )
+        .unwrap()
+        .collect_all()
         .unwrap();
         let per_gene_time = start.elapsed().as_secs_f64();
         let per_gene_rate = n_gene_trees as f64 / per_gene_time;
@@ -70,18 +67,15 @@ fn main() {
         // Benchmark per-species model (simulate_dtl_per_species_batch)
         let mut rng2 = StdRng::seed_from_u64(123);
         let start = Instant::now();
-        let (trees2, _) = simulate_dtl_per_species_batch(
+        let (trees2, _) = simulate_dtl(
             &species_tree,
-            species_tree.root,
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            None,
-            None,
+            &DTLConfig::per_species(lambda_d, lambda_t, lambda_l).unwrap(),
             n_gene_trees,
             false,
             &mut rng2,
         )
+        .unwrap()
+        .collect_all()
         .unwrap();
         let per_species_time = start.elapsed().as_secs_f64();
         let per_species_rate = n_gene_trees as f64 / per_species_time;
@@ -150,18 +144,15 @@ fn main() {
         // Per-gene
         let mut rng1 = StdRng::seed_from_u64(123);
         let start = Instant::now();
-        let _ = simulate_dtl_batch(
+        let _ = simulate_dtl(
             &species_tree,
-            species_tree.root,
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            None,
-            None,
+            &DTLConfig::per_gene(lambda_d, lambda_t, lambda_l).unwrap(),
             batch_size,
             false,
             &mut rng1,
         )
+        .unwrap()
+        .collect_all()
         .unwrap();
         let pg_time = start.elapsed().as_secs_f64();
         let pg_rate = batch_size as f64 / pg_time;
@@ -169,18 +160,15 @@ fn main() {
         // Per-species
         let mut rng2 = StdRng::seed_from_u64(123);
         let start = Instant::now();
-        let _ = simulate_dtl_per_species_batch(
+        let _ = simulate_dtl(
             &species_tree,
-            species_tree.root,
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            None,
-            None,
+            &DTLConfig::per_species(lambda_d, lambda_t, lambda_l).unwrap(),
             batch_size,
             false,
             &mut rng2,
         )
+        .unwrap()
+        .collect_all()
         .unwrap();
         let ps_time = start.elapsed().as_secs_f64();
         let ps_rate = batch_size as f64 / ps_time;
