@@ -53,13 +53,8 @@ jobs:
 
       # --all-targets so tests, benches and examples are linted too; without it
       # the #[cfg(test)] modules are never seen by clippy.
-      #
-      # -A clippy::type_complexity: pre-existing lib warning at
-      # src/external/alerax.rs:278 (the Result<(Vec<(String, String)>,
-      # Vec<SkippedAleRaxFamily>), _> return type).  Drop this allow once that
-      # signature gets a type alias.
       - name: Clippy
-        run: cargo clippy --all-targets ${{ matrix.features }} -- -D warnings -A clippy::type_complexity
+        run: cargo clippy --all-targets ${{ matrix.features }} -- -D warnings
 
       - name: Doc check
         if: matrix.name != 'python'
