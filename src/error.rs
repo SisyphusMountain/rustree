@@ -120,14 +120,7 @@ impl From<crate::io::recphyloxml::ParseError> for RustreeError {
     }
 }
 
-/// Convenience conversion so existing `Result<_, String>` code can be migrated incrementally.
-/// Functions returning `Result<_, RustreeError>` can call `.map_err(RustreeError::from_string_error)`
-/// on inner calls that still return `Result<_, String>`.
 impl RustreeError {
-    pub fn from_string_error(s: String) -> Self {
-        RustreeError::Tree(s)
-    }
-
     pub fn missing_depth(
         operation: &'static str,
         node_index: usize,

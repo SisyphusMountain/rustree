@@ -165,46 +165,6 @@ fn extract_species_from_gene_name(gene_name: &str) -> String {
     gene_name.split('_').next().unwrap_or(gene_name).to_string()
 }
 
-/// Validate that gene tree leaves map to species tree leaves
-pub fn validate_inputs(
-    species_tree: &FlatTree,
-    gene_trees: &[(String, String)], // (family_name, newick_string)
-) -> Result<(), RustreeError> {
-    // Check species tree is valid
-    if species_tree.nodes.is_empty() {
-        return Err(RustreeError::Validation(
-            "Species tree is empty".to_string(),
-        ));
-    }
-
-    let species_leaf_names: HashSet<String> = species_tree
-        .nodes
-        .iter()
-        .filter(|n| n.left_child.is_none() && n.right_child.is_none())
-        .map(|n| n.name.clone())
-        .collect();
-
-    if species_leaf_names.is_empty() {
-        return Err(RustreeError::Validation(
-            "Species tree has no leaves".to_string(),
-        ));
-    }
-
-    validate_gene_tree_inputs(&species_leaf_names, gene_trees)?;
-
-    Ok(())
-}
-
-fn validate_gene_tree_inputs(
-    species_leaf_names: &HashSet<String>,
-    gene_trees: &[(String, String)],
-) -> Result<(), RustreeError> {
-    for (family_name, newick) in gene_trees {
-        inspect_gene_tree_for_alerax(species_leaf_names, family_name, newick)?;
-    }
-    Ok(())
-}
-
 fn inspect_gene_tree_for_alerax(
     species_leaf_names: &HashSet<String>,
     family_name: &str,
