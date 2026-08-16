@@ -4,20 +4,27 @@
 //! Speciation (S), Duplication (D), Transfer (T) and Loss (L); the result is a
 //! [`RecTree`](crate::node::RecTree) plus a log of [`DTLEvent`]s.
 //!
+//! # Entry point
+//!
+//! [`simulate_dtl_with_config`] is the only entry point. It takes a species
+//! tree, a [`DTLConfig`] and a simulation count, and returns a lazy
+//! [`DtlSimIter`]; `.single()`, `.collect_all()` and iteration cover the
+//! one-shot, batch and streaming shapes respectively.
+//!
 //! # Models
 //!
 //! Two rate models share a single chronological Gillespie loop
-//! (`gillespie.rs`), selected by an internal `DTLMode`:
+//! (`gillespie.rs`), selected by the [`DTLMode`] stored in the config:
 //!
-//! - **Per-gene-copy** ([`simulate_dtl`] and friends): the total event rate
-//!   scales with the number of gene copies alive.
-//! - **Per-species** ([`simulate_dtl_per_species`] and friends, Zombi-style):
-//!   the total event rate scales with the number of alive species; a species is
-//!   drawn first, then a gene copy inside it.
+//! - **Per-gene-copy** ([`DTLConfig::per_gene`]): the total event rate scales
+//!   with the number of gene copies alive, so the rates are per gene copy per
+//!   unit time.
+//! - **Per-species** ([`DTLConfig::per_species`], Zombi-style): the total event
+//!   rate scales with the number of alive species — a species is drawn first,
+//!   then a gene copy inside it — so the rates are per species per unit time.
 //!
-//! Each model offers a one-shot function, a batch function, and a lazy
-//! [`DtlSimIter`] that yields one gene tree at a time so batch runs never hold
-//! every tree in memory.
+//! Because the mode fixes what the rates *mean*, it is chosen by the
+//! constructor rather than passed alongside them.
 //!
 //! # Rates
 //!
@@ -28,18 +35,18 @@
 //! the species tree and the rate table is precomputed once by the internal
 //! `prepare_simulation` helper rather than inside the event loop.
 //!
-//! # Known limitations
+//! # Origination
 //!
-//! The per-gene and per-species entry points still repeat their setup sequence
-//! (validate rates, generate species events, compute the time subdivision and
-//! contemporaneity, optionally precompute LCA depths, build the iterator).
-//! Consolidating those onto the existing shared helpers is outstanding work;
-//! new code should route through them rather than re-deriving a step ad hoc.
+//! With scalar rates the gene originates on [`DTLConfig::origin`] (defaulting
+//! to the species-tree root). With per-branch rates the origin is drawn from
+//! the table's `origination_probability` instead and any configured origin is
+//! ignored — the coupling is why the origin lives in the config next to the
+//! rates that override it.
 
+mod entry;
 mod event;
 pub(crate) mod gillespie;
-mod per_gene;
-mod per_species;
+mod legacy;
 mod state;
 pub(crate) mod stream;
 mod utils;
@@ -47,19 +54,21 @@ mod utils;
 // Re-export main types and functions
 use crate::error::RustreeError;
 
+pub use entry::simulate_dtl_with_config;
 pub use event::DTLEvent;
-pub use per_gene::{
+pub use gillespie::DTLMode;
+pub use stream::DtlSimIter;
+
+// Deprecated pre-`DTLConfig` entry points, kept for source compatibility.
+#[allow(deprecated)]
+pub use legacy::{
     simulate_dtl, simulate_dtl_batch, simulate_dtl_batch_with_branch_rates, simulate_dtl_iter,
-    simulate_dtl_iter_with_branch_rates, simulate_dtl_iter_with_config,
+    simulate_dtl_iter_with_branch_rates, simulate_dtl_iter_with_config, simulate_dtl_per_species,
+    simulate_dtl_per_species_batch, simulate_dtl_per_species_batch_with_branch_rates,
+    simulate_dtl_per_species_iter, simulate_dtl_per_species_iter_with_branch_rates,
+    simulate_dtl_per_species_iter_with_config, simulate_dtl_per_species_with_branch_rates,
     simulate_dtl_with_branch_rates,
 };
-pub use per_species::{
-    simulate_dtl_per_species, simulate_dtl_per_species_batch,
-    simulate_dtl_per_species_batch_with_branch_rates, simulate_dtl_per_species_iter,
-    simulate_dtl_per_species_iter_with_branch_rates, simulate_dtl_per_species_iter_with_config,
-    simulate_dtl_per_species_with_branch_rates,
-};
-pub use stream::DtlSimIter;
 pub(crate) use utils::prepare_simulation;
 pub use utils::{count_events, count_extant_genes};
 
@@ -278,7 +287,27 @@ impl BranchDTLRates {
     }
 }
 
-/// Configuration for DTL (Duplication-Transfer-Loss) simulation.
+/// Everything a DTL simulation needs besides the species tree: the rate model,
+/// the rates, where the gene originates, and the transfer options.
+///
+/// Build one with a named constructor — [`per_gene`](Self::per_gene),
+/// [`per_species`](Self::per_species),
+/// [`per_gene_branch_rates`](Self::per_gene_branch_rates) or
+/// [`per_species_branch_rates`](Self::per_species_branch_rates) — then refine
+/// it with the `with_*` / [`origin`](Self::origin) builder methods:
+///
+/// ```
+/// # use rustree::dtl::DTLConfig;
+/// let config = DTLConfig::per_species(0.2, 0.2, 0.1)?
+///     .with_transfer_alpha(Some(1.0))
+///     .origin(3);
+/// # Ok::<(), rustree::RustreeError>(())
+/// ```
+///
+/// The constructor picks the [`DTLMode`], which fixes the units of
+/// `lambda_d`/`lambda_t`/`lambda_l`: per gene copy per unit time under
+/// [`DTLMode::PerGene`], per species per unit time under
+/// [`DTLMode::PerSpecies`].
 #[derive(Clone, Debug)]
 pub struct DTLConfig {
     /// Duplication rate
@@ -293,10 +322,77 @@ pub struct DTLConfig {
     pub replacement_transfer: Option<f64>,
     /// Optional full per-branch DTL rates and origination probabilities
     pub branch_rates: Option<BranchDTLRates>,
+    /// Which rate model the rates are expressed in
+    pub mode: DTLMode,
+    /// Species-tree node the gene originates on; `None` means the species-tree
+    /// root. Ignored when `branch_rates` is set, because the origin is then
+    /// drawn from the table's origination distribution.
+    pub origin_species: Option<usize>,
 }
 
 impl DTLConfig {
-    /// Create a validated DTL simulation configuration.
+    /// Per-gene-copy rates: each rate is per gene copy per unit time.
+    pub fn per_gene(lambda_d: f64, lambda_t: f64, lambda_l: f64) -> Result<Self, RustreeError> {
+        Self::scalar(DTLMode::PerGene, lambda_d, lambda_t, lambda_l)
+    }
+
+    /// Per-species (Zombi-style) rates: each rate is per alive species per unit
+    /// time, independent of how many gene copies that species holds.
+    pub fn per_species(lambda_d: f64, lambda_t: f64, lambda_l: f64) -> Result<Self, RustreeError> {
+        Self::scalar(DTLMode::PerSpecies, lambda_d, lambda_t, lambda_l)
+    }
+
+    /// Per-gene-copy rates given per species-tree branch, with an origination
+    /// distribution the origin species is drawn from.
+    pub fn per_gene_branch_rates(branch_rates: BranchDTLRates) -> Result<Self, RustreeError> {
+        Self::branch(DTLMode::PerGene, branch_rates)
+    }
+
+    /// Per-species rates given per species-tree branch, with an origination
+    /// distribution the origin species is drawn from.
+    pub fn per_species_branch_rates(branch_rates: BranchDTLRates) -> Result<Self, RustreeError> {
+        Self::branch(DTLMode::PerSpecies, branch_rates)
+    }
+
+    fn scalar(
+        mode: DTLMode,
+        lambda_d: f64,
+        lambda_t: f64,
+        lambda_l: f64,
+    ) -> Result<Self, RustreeError> {
+        let config = Self {
+            lambda_d,
+            lambda_t,
+            lambda_l,
+            transfer_alpha: None,
+            replacement_transfer: None,
+            branch_rates: None,
+            mode,
+            origin_species: None,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn branch(mode: DTLMode, branch_rates: BranchDTLRates) -> Result<Self, RustreeError> {
+        let config = Self {
+            lambda_d: 0.0,
+            lambda_t: 0.0,
+            lambda_l: 0.0,
+            transfer_alpha: None,
+            replacement_transfer: None,
+            branch_rates: Some(branch_rates),
+            mode,
+            origin_species: None,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Create a validated per-gene DTL simulation configuration.
+    ///
+    /// Prefer [`per_gene`](Self::per_gene) plus the builder methods; this
+    /// constructor keeps the pre-`DTLMode` argument order.
     pub fn new(
         lambda_d: f64,
         lambda_t: f64,
@@ -304,34 +400,58 @@ impl DTLConfig {
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
     ) -> Result<Self, RustreeError> {
-        let config = Self {
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
-            branch_rates: None,
-        };
+        let config = Self::per_gene(lambda_d, lambda_t, lambda_l)?
+            .with_transfer_alpha(transfer_alpha)
+            .with_replacement_transfer(replacement_transfer);
         config.validate()?;
         Ok(config)
     }
 
-    /// Create a validated DTL configuration backed by full per-branch rates.
+    /// Create a validated per-gene DTL configuration backed by full per-branch rates.
+    ///
+    /// Prefer [`per_gene_branch_rates`](Self::per_gene_branch_rates) plus the
+    /// builder methods; this constructor keeps the pre-`DTLMode` argument order.
     pub fn with_branch_rates(
         branch_rates: BranchDTLRates,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
     ) -> Result<Self, RustreeError> {
-        let config = Self {
-            lambda_d: 0.0,
-            lambda_t: 0.0,
-            lambda_l: 0.0,
-            transfer_alpha,
-            replacement_transfer,
-            branch_rates: Some(branch_rates),
-        };
+        let config = Self::per_gene_branch_rates(branch_rates)?
+            .with_transfer_alpha(transfer_alpha)
+            .with_replacement_transfer(replacement_transfer);
         config.validate()?;
         Ok(config)
+    }
+
+    /// Switch the rate model, reinterpreting the rates in the new model's units.
+    #[must_use]
+    pub fn with_mode(mut self, mode: DTLMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Set the species-tree node the gene originates on.
+    ///
+    /// Ignored under per-branch rates, which draw the origin from the
+    /// origination distribution.
+    #[must_use]
+    pub fn origin(mut self, species_idx: usize) -> Self {
+        self.origin_species = Some(species_idx);
+        self
+    }
+
+    /// Set the assortative transfer parameter (`None` = uniform transfer).
+    #[must_use]
+    pub fn with_transfer_alpha(mut self, transfer_alpha: Option<f64>) -> Self {
+        self.transfer_alpha = transfer_alpha;
+        self
+    }
+
+    /// Set the replacement transfer probability (`None` = additive only).
+    #[must_use]
+    pub fn with_replacement_transfer(mut self, replacement_transfer: Option<f64>) -> Self {
+        self.replacement_transfer = replacement_transfer;
+        self
     }
 
     /// Validate all numeric configuration values.
@@ -426,6 +546,16 @@ mod tests {
         root.to_flat_tree()
     }
 
+    /// Run one simulation, the shape most of these tests want.
+    fn simulate_one(
+        species_tree: &crate::node::FlatTree,
+        config: &DTLConfig,
+        require_extant: bool,
+        rng: &mut StdRng,
+    ) -> Result<(crate::node::RecTree, Vec<DTLEvent>), RustreeError> {
+        simulate_dtl_with_config(species_tree, config, 1, require_extant, rng)?.single()
+    }
+
     fn zero_branch_rates_with_origin(
         species_tree: &crate::node::FlatTree,
         origin_species: usize,
@@ -469,11 +599,9 @@ mod tests {
 
         let branch_rates = zero_branch_rates_with_origin(&species_tree, origin_species);
         let mut rng = StdRng::seed_from_u64(42);
-        let (rec_tree, _events) = simulate_dtl_with_branch_rates(
+        let (rec_tree, _events) = simulate_one(
             &species_tree,
-            branch_rates,
-            None,
-            None,
+            &DTLConfig::per_gene_branch_rates(branch_rates).unwrap(),
             false,
             &mut rng,
         )
@@ -533,11 +661,9 @@ mod tests {
         .unwrap();
 
         let mut rng = StdRng::seed_from_u64(42);
-        let (rec_tree, _events) = simulate_dtl_with_branch_rates(
+        let (rec_tree, _events) = simulate_one(
             &species_tree,
-            branch_rates,
-            None,
-            None,
+            &DTLConfig::per_gene_branch_rates(branch_rates).unwrap(),
             false,
             &mut rng,
         )
@@ -556,14 +682,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         // With zero D/T/L rates, should get pure speciation
-        let (rec_tree, events) = simulate_dtl(
+        let (rec_tree, events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            0.0,
-            0.0,
-            0.0,
-            None,
-            None,
+            &DTLConfig::per_gene(0.0, 0.0, 0.0).unwrap(),
             false,
             &mut rng,
         )
@@ -590,14 +711,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(123);
 
         // High duplication rate
-        let (rec_tree, _events) = simulate_dtl(
+        let (rec_tree, _events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            2.0,
-            0.0,
-            0.0,
-            None,
-            None,
+            &DTLConfig::per_gene(2.0, 0.0, 0.0).unwrap(),
             false,
             &mut rng,
         )
@@ -625,14 +741,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(999);
 
         // High loss rate
-        let (rec_tree, _events) = simulate_dtl(
+        let (rec_tree, _events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            0.0,
-            0.0,
-            5.0,
-            None,
-            None,
+            &DTLConfig::per_gene(0.0, 0.0, 5.0).unwrap(),
             false,
             &mut rng,
         )
@@ -658,14 +769,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         // With mixed events
-        let (rec_tree, events) = simulate_dtl(
+        let (rec_tree, events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            1.0,
-            0.5,
-            0.5,
-            None,
-            None,
+            &DTLConfig::per_gene(1.0, 0.5, 0.5).unwrap(),
             false,
             &mut rng,
         )
@@ -701,14 +807,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(456);
 
         // High transfer rate (uniform)
-        let (rec_tree, events) = simulate_dtl(
+        let (rec_tree, events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            0.0,
-            2.0,
-            0.0,
-            None,
-            None,
+            &DTLConfig::per_gene(0.0, 2.0, 0.0).unwrap(),
             false,
             &mut rng,
         )
@@ -731,14 +832,11 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(456);
 
         // High transfer rate with assortative selection (alpha=1.0)
-        let (rec_tree, events) = simulate_dtl(
+        let (rec_tree, events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            0.0,
-            2.0,
-            0.0,
-            Some(1.0),
-            None,
+            &DTLConfig::per_gene(0.0, 2.0, 0.0)
+                .unwrap()
+                .with_transfer_alpha(Some(1.0)),
             false,
             &mut rng,
         )
@@ -769,14 +867,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         // With zero D/T/L rates, should get pure speciation
-        let (rec_tree, events) = simulate_dtl_per_species(
+        let (rec_tree, events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            0.0,
-            0.0,
-            0.0,
-            None,
-            None,
+            &DTLConfig::per_species(0.0, 0.0, 0.0).unwrap(),
             false,
             &mut rng,
         )
@@ -803,14 +896,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(123);
 
         // High duplication rate
-        let (rec_tree, _events) = simulate_dtl_per_species(
+        let (rec_tree, _events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            2.0,
-            0.0,
-            0.0,
-            None,
-            None,
+            &DTLConfig::per_species(2.0, 0.0, 0.0).unwrap(),
             false,
             &mut rng,
         )
@@ -838,14 +926,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(456);
 
         // High transfer rate (uniform)
-        let (rec_tree, events) = simulate_dtl_per_species(
+        let (rec_tree, events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            0.0,
-            2.0,
-            0.0,
-            None,
-            None,
+            &DTLConfig::per_species(0.0, 2.0, 0.0).unwrap(),
             false,
             &mut rng,
         )
@@ -874,26 +957,16 @@ mod tests {
             let mut rng1 = StdRng::seed_from_u64(seed);
             let mut rng2 = StdRng::seed_from_u64(seed);
 
-            let (rec1, _) = simulate_dtl(
+            let (rec1, _) = simulate_one(
                 &species_tree,
-                species_tree.root,
-                1.0,
-                0.5,
-                0.5,
-                None,
-                None,
+                &DTLConfig::per_gene(1.0, 0.5, 0.5).unwrap(),
                 false,
                 &mut rng1,
             )
             .unwrap();
-            let (rec2, _) = simulate_dtl_per_species(
+            let (rec2, _) = simulate_one(
                 &species_tree,
-                species_tree.root,
-                1.0,
-                0.5,
-                0.5,
-                None,
-                None,
+                &DTLConfig::per_species(1.0, 0.5, 0.5).unwrap(),
                 false,
                 &mut rng2,
             )
@@ -923,14 +996,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(999);
 
         // High loss rate, but require extant genes
-        let (rec_tree, _events) = simulate_dtl_per_species(
+        let (rec_tree, _events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            0.0,
-            0.0,
-            5.0,
-            None,
-            None,
+            &DTLConfig::per_species(0.0, 0.0, 5.0).unwrap(),
             true,
             &mut rng,
         )
@@ -958,14 +1026,11 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         // High duplication + transfer rates with 100% replacement
-        let (rec_tree, _events) = simulate_dtl_per_species(
+        let (rec_tree, _events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            1.0,
-            2.0,
-            0.0,
-            None,
-            Some(1.0),
+            &DTLConfig::per_species(1.0, 2.0, 0.0)
+                .unwrap()
+                .with_replacement_transfer(Some(1.0)),
             false,
             &mut rng,
         )
@@ -991,14 +1056,11 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         // High duplication + transfer rates with 100% replacement
-        let (rec_tree, _events) = simulate_dtl(
+        let (rec_tree, _events) = simulate_one(
             &species_tree,
-            species_tree.root,
-            1.0,
-            2.0,
-            0.0,
-            None,
-            Some(1.0),
+            &DTLConfig::per_gene(1.0, 2.0, 0.0)
+                .unwrap()
+                .with_replacement_transfer(Some(1.0)),
             false,
             &mut rng,
         )
@@ -1025,26 +1087,18 @@ mod tests {
         let mut rng1 = StdRng::seed_from_u64(42);
         let mut rng2 = StdRng::seed_from_u64(42);
 
-        let (rec1, _) = simulate_dtl_per_species(
+        let (rec1, _) = simulate_one(
             &species_tree,
-            species_tree.root,
-            1.0,
-            1.0,
-            0.5,
-            None,
-            None,
+            &DTLConfig::per_species(1.0, 1.0, 0.5).unwrap(),
             false,
             &mut rng1,
         )
         .unwrap();
-        let (rec2, _) = simulate_dtl_per_species(
+        let (rec2, _) = simulate_one(
             &species_tree,
-            species_tree.root,
-            1.0,
-            1.0,
-            0.5,
-            None,
-            Some(0.0),
+            &DTLConfig::per_species(1.0, 1.0, 0.5)
+                .unwrap()
+                .with_replacement_transfer(Some(0.0)),
             false,
             &mut rng2,
         )

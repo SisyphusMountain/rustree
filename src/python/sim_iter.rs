@@ -7,10 +7,10 @@ use std::fs;
 use std::sync::Arc;
 
 use crate::bd::TreeEvent;
-use crate::dtl::{count_extant_genes, DTLConfig};
+use crate::dtl::{count_extant_genes, DTLConfig, DTLMode};
 use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};
-use crate::simulation::dtl::gillespie::{simulate_dtl_gillespie, DTLMode};
+use crate::simulation::dtl::gillespie::simulate_dtl_gillespie;
 use crate::simulation::dtl::stream::{PreparedDtlRuntime, MAX_EXTANT_ATTEMPTS};
 
 use super::forest::PyGeneForest;
@@ -70,7 +70,6 @@ pub struct PyDtlSimIter {
     pub(crate) config: DTLConfig,
     pub(crate) n_simulations: usize,
     pub(crate) require_extant: bool,
-    pub(crate) mode: DTLMode,
     // Mutable state
     pub(crate) rng: StdRng,
     pub(crate) completed: usize,
@@ -89,7 +88,6 @@ impl PyDtlSimIter {
         let mut attempts = 0;
         loop {
             let result = simulate_dtl_gillespie(
-                self.mode,
                 &self.species_arc,
                 &self.species_events,
                 &self.depths,
@@ -288,7 +286,7 @@ impl PyDtlSimIter {
     }
 
     fn __repr__(&self) -> String {
-        let mode_str = match self.mode {
+        let mode_str = match self.config.mode {
             DTLMode::PerGene => "per_gene",
             DTLMode::PerSpecies => "per_species",
         };

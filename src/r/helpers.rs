@@ -131,6 +131,38 @@ impl RDtlRequest {
         })
     }
 
+    /// Build the equivalent `DTLConfig` for the requested rate model.
+    fn to_config(&self, per_species: bool) -> Result<crate::dtl::DTLConfig> {
+        use crate::dtl::DTLConfig;
+
+        match &self.rates {
+            RDtlRates::Uniform {
+                lambda_d,
+                lambda_t,
+                lambda_l,
+            } => {
+                if per_species {
+                    DTLConfig::per_species(*lambda_d, *lambda_t, *lambda_l)
+                } else {
+                    DTLConfig::per_gene(*lambda_d, *lambda_t, *lambda_l)
+                }
+            }
+            RDtlRates::PerBranch(branch_rates) => {
+                if per_species {
+                    DTLConfig::per_species_branch_rates(branch_rates.clone())
+                } else {
+                    DTLConfig::per_gene_branch_rates(branch_rates.clone())
+                }
+            }
+        }
+        .map(|config| {
+            config
+                .with_transfer_alpha(self.alpha)
+                .with_replacement_transfer(self.repl)
+        })
+        .map_err(|e| Error::Other(e.to_string()))
+    }
+
     /// Simulate a single gene tree.
     fn simulate_one(
         &self,
@@ -138,66 +170,10 @@ impl RDtlRequest {
         per_species: bool,
         rng: &mut StdRng,
     ) -> Result<(RecTree, Vec<crate::dtl::DTLEvent>)> {
-        let origin_species = species_tree.root;
-        match (&self.rates, per_species) {
-            (
-                RDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                false,
-            ) => simulate_dtl(
-                species_tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                self.alpha,
-                self.repl,
-                self.require_extant,
-                rng,
-            ),
-            (
-                RDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                true,
-            ) => simulate_dtl_per_species(
-                species_tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                self.alpha,
-                self.repl,
-                self.require_extant,
-                rng,
-            ),
-            (RDtlRates::PerBranch(branch_rates), false) => {
-                crate::dtl::simulate_dtl_with_branch_rates(
-                    species_tree,
-                    branch_rates.clone(),
-                    self.alpha,
-                    self.repl,
-                    self.require_extant,
-                    rng,
-                )
-            }
-            (RDtlRates::PerBranch(branch_rates), true) => {
-                crate::dtl::simulate_dtl_per_species_with_branch_rates(
-                    species_tree,
-                    branch_rates.clone(),
-                    self.alpha,
-                    self.repl,
-                    self.require_extant,
-                    rng,
-                )
-            }
-        }
-        .map_err(|e| Error::Other(e.to_string()))
+        let config = self.to_config(per_species)?;
+        simulate_dtl_with_config(species_tree, &config, 1, self.require_extant, rng)
+            .and_then(|it| it.single())
+            .map_err(|e| Error::Other(e.to_string()))
     }
 
     /// Simulate `n` gene trees, sharing pre-computed data across the batch.
@@ -209,70 +185,10 @@ impl RDtlRequest {
         n: usize,
         rng: &mut StdRng,
     ) -> Result<(Vec<RecTree>, Vec<Vec<crate::dtl::DTLEvent>>)> {
-        let origin_species = species_tree.root;
-        match (&self.rates, per_species) {
-            (
-                RDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                false,
-            ) => simulate_dtl_batch(
-                species_tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                self.alpha,
-                self.repl,
-                n,
-                self.require_extant,
-                rng,
-            ),
-            (
-                RDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                true,
-            ) => simulate_dtl_per_species_batch(
-                species_tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                self.alpha,
-                self.repl,
-                n,
-                self.require_extant,
-                rng,
-            ),
-            (RDtlRates::PerBranch(branch_rates), false) => {
-                crate::dtl::simulate_dtl_batch_with_branch_rates(
-                    species_tree,
-                    branch_rates.clone(),
-                    self.alpha,
-                    self.repl,
-                    n,
-                    self.require_extant,
-                    rng,
-                )
-            }
-            (RDtlRates::PerBranch(branch_rates), true) => {
-                crate::dtl::simulate_dtl_per_species_batch_with_branch_rates(
-                    species_tree,
-                    branch_rates.clone(),
-                    self.alpha,
-                    self.repl,
-                    n,
-                    self.require_extant,
-                    rng,
-                )
-            }
-        }
-        .map_err(|e| Error::Other(e.to_string()))
+        let config = self.to_config(per_species)?;
+        simulate_dtl_with_config(species_tree, &config, n, self.require_extant, rng)
+            .and_then(|it| it.collect_all())
+            .map_err(|e| Error::Other(e.to_string()))
     }
 
     /// Build a lazy iterator that yields `n` gene trees one at a time.
@@ -283,70 +199,9 @@ impl RDtlRequest {
         n: usize,
         rng: &'a mut StdRng,
     ) -> Result<crate::dtl::DtlSimIter<'a, StdRng>> {
-        let origin_species = species_tree.root;
-        match (&self.rates, per_species) {
-            (
-                RDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                false,
-            ) => simulate_dtl_iter(
-                species_tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                self.alpha,
-                self.repl,
-                n,
-                self.require_extant,
-                rng,
-            ),
-            (
-                RDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                true,
-            ) => simulate_dtl_per_species_iter(
-                species_tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                self.alpha,
-                self.repl,
-                n,
-                self.require_extant,
-                rng,
-            ),
-            (RDtlRates::PerBranch(branch_rates), false) => {
-                crate::dtl::simulate_dtl_iter_with_branch_rates(
-                    species_tree,
-                    branch_rates.clone(),
-                    self.alpha,
-                    self.repl,
-                    n,
-                    self.require_extant,
-                    rng,
-                )
-            }
-            (RDtlRates::PerBranch(branch_rates), true) => {
-                crate::dtl::simulate_dtl_per_species_iter_with_branch_rates(
-                    species_tree,
-                    branch_rates.clone(),
-                    self.alpha,
-                    self.repl,
-                    n,
-                    self.require_extant,
-                    rng,
-                )
-            }
-        }
-        .map_err(|e| Error::Other(e.to_string()))
+        let config = self.to_config(per_species)?;
+        simulate_dtl_with_config(species_tree, &config, n, self.require_extant, rng)
+            .map_err(|e| Error::Other(e.to_string()))
     }
 }
 

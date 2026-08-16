@@ -9,10 +9,7 @@ use std::io::{BufWriter, Write};
 use std::process::Command;
 use std::sync::Arc;
 
-use crate::dtl::{
-    prepare_simulation, simulate_dtl, simulate_dtl_batch, simulate_dtl_per_species,
-    simulate_dtl_per_species_batch, BranchDTLRates, DTLConfig,
-};
+use crate::dtl::{prepare_simulation, simulate_dtl_with_config, BranchDTLRates, DTLConfig};
 use crate::node::{FlatTree, RecTree};
 use crate::sampling::{
     extract_extant_subtree, extract_induced_subtree_by_names, find_leaf_indices_by_names,
@@ -102,26 +99,27 @@ impl PyDtlRequest {
         })
     }
 
-    /// Build the equivalent `DTLConfig`, used by the streaming iterators.
-    fn to_config(&self) -> PyResult<DTLConfig> {
+    /// Build the equivalent `DTLConfig` for the requested rate model.
+    fn to_config(&self, mode: DTLMode) -> PyResult<DTLConfig> {
         match &self.rates {
             PyDtlRates::Uniform {
                 lambda_d,
                 lambda_t,
                 lambda_l,
-            } => DTLConfig::new(
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                self.transfer_alpha,
-                self.replacement_transfer,
-            ),
-            PyDtlRates::PerBranch(branch_rates) => DTLConfig::with_branch_rates(
-                branch_rates.clone(),
-                self.transfer_alpha,
-                self.replacement_transfer,
-            ),
+            } => match mode {
+                DTLMode::PerGene => DTLConfig::per_gene(*lambda_d, *lambda_t, *lambda_l),
+                DTLMode::PerSpecies => DTLConfig::per_species(*lambda_d, *lambda_t, *lambda_l),
+            },
+            PyDtlRates::PerBranch(branch_rates) => match mode {
+                DTLMode::PerGene => DTLConfig::per_gene_branch_rates(branch_rates.clone()),
+                DTLMode::PerSpecies => DTLConfig::per_species_branch_rates(branch_rates.clone()),
+            },
         }
+        .map(|config| {
+            config
+                .with_transfer_alpha(self.transfer_alpha)
+                .with_replacement_transfer(self.replacement_transfer)
+        })
         .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 }
@@ -163,9 +161,9 @@ pub struct PySpeciesTree {
 
 /// Shared DTL simulation bodies (not exposed to Python).
 ///
-/// These dispatch over {uniform, per-branch} rates × {per-gene, per-species}
-/// mode, which is the whole reason the `simulate_dtl*` methods no longer need
-/// one variant per combination.
+/// The {uniform, per-branch} rates × {per-gene, per-species} mode dispatch
+/// happens once, in `PyDtlRequest::to_config`; these three only pick an output
+/// shape off the returned iterator.
 impl PySpeciesTree {
     fn run_single(
         &self,
@@ -174,67 +172,12 @@ impl PySpeciesTree {
         seed: Option<u64>,
     ) -> PyResult<PyGeneTree> {
         let mut rng = init_rng(seed);
-        let origin_species = self.tree.root;
+        let config = request.to_config(mode)?;
 
-        let (mut rec_tree, events) = match (&request.rates, mode) {
-            (
-                PyDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                DTLMode::PerGene,
-            ) => simulate_dtl(
-                &self.tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                request.transfer_alpha,
-                request.replacement_transfer,
-                request.require_extant,
-                &mut rng,
-            ),
-            (
-                PyDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                DTLMode::PerSpecies,
-            ) => simulate_dtl_per_species(
-                &self.tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                request.transfer_alpha,
-                request.replacement_transfer,
-                request.require_extant,
-                &mut rng,
-            ),
-            (PyDtlRates::PerBranch(branch_rates), DTLMode::PerGene) => {
-                crate::dtl::simulate_dtl_with_branch_rates(
-                    &self.tree,
-                    branch_rates.clone(),
-                    request.transfer_alpha,
-                    request.replacement_transfer,
-                    request.require_extant,
-                    &mut rng,
-                )
-            }
-            (PyDtlRates::PerBranch(branch_rates), DTLMode::PerSpecies) => {
-                crate::dtl::simulate_dtl_per_species_with_branch_rates(
-                    &self.tree,
-                    branch_rates.clone(),
-                    request.transfer_alpha,
-                    request.replacement_transfer,
-                    request.require_extant,
-                    &mut rng,
-                )
-            }
-        }
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let (mut rec_tree, events) =
+            simulate_dtl_with_config(&self.tree, &config, 1, request.require_extant, &mut rng)
+                .and_then(|it| it.single())
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         rec_tree.species_tree = Arc::clone(&self.tree);
         rec_tree.dtl_events = Some(events);
@@ -249,71 +192,12 @@ impl PySpeciesTree {
         seed: Option<u64>,
     ) -> PyResult<PyGeneForest> {
         let mut rng = init_rng(seed);
-        let origin_species = self.tree.root;
+        let config = request.to_config(mode)?;
 
-        let (rec_trees, all_events) = match (&request.rates, mode) {
-            (
-                PyDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                DTLMode::PerGene,
-            ) => simulate_dtl_batch(
-                &self.tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                request.transfer_alpha,
-                request.replacement_transfer,
-                n,
-                request.require_extant,
-                &mut rng,
-            ),
-            (
-                PyDtlRates::Uniform {
-                    lambda_d,
-                    lambda_t,
-                    lambda_l,
-                },
-                DTLMode::PerSpecies,
-            ) => simulate_dtl_per_species_batch(
-                &self.tree,
-                origin_species,
-                *lambda_d,
-                *lambda_t,
-                *lambda_l,
-                request.transfer_alpha,
-                request.replacement_transfer,
-                n,
-                request.require_extant,
-                &mut rng,
-            ),
-            (PyDtlRates::PerBranch(branch_rates), DTLMode::PerGene) => {
-                crate::dtl::simulate_dtl_batch_with_branch_rates(
-                    &self.tree,
-                    branch_rates.clone(),
-                    request.transfer_alpha,
-                    request.replacement_transfer,
-                    n,
-                    request.require_extant,
-                    &mut rng,
-                )
-            }
-            (PyDtlRates::PerBranch(branch_rates), DTLMode::PerSpecies) => {
-                crate::dtl::simulate_dtl_per_species_batch_with_branch_rates(
-                    &self.tree,
-                    branch_rates.clone(),
-                    request.transfer_alpha,
-                    request.replacement_transfer,
-                    n,
-                    request.require_extant,
-                    &mut rng,
-                )
-            }
-        }
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let (rec_trees, all_events) =
+            simulate_dtl_with_config(&self.tree, &config, n, request.require_extant, &mut rng)
+                .and_then(|it| it.collect_all())
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         let gene_trees: Vec<RecTree> = rec_trees
             .into_iter()
@@ -340,8 +224,8 @@ impl PySpeciesTree {
         n: usize,
         seed: Option<u64>,
     ) -> PyResult<PyDtlSimIter> {
-        let origin_species = self.tree.root;
-        let config = request.to_config()?;
+        let config = request.to_config(mode)?;
+        let origin_species = config.origin_species.unwrap_or(self.tree.root);
         let prepared = prepare_simulation(&self.tree, origin_species, &config)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let rng = init_rng(seed);
@@ -357,7 +241,6 @@ impl PySpeciesTree {
             config,
             n_simulations: n,
             require_extant: request.require_extant,
-            mode,
             rng,
             completed: 0,
         })

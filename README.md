@@ -35,8 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rng = StdRng::seed_from_u64(42);
     let (species_tree, _bd_events) = bd::simulate_bd_tree_bwd(10, 1.0, 0.3, &mut rng)?;
 
+    let config = dtl::DTLConfig::per_gene(0.5, 0.2, 0.3)?;
     let (gene_tree, _dtl_events) =
-        dtl::simulate_dtl(&species_tree, 0, 0.5, 0.2, 0.3, None, None, true, &mut rng)?;
+        dtl::simulate_dtl_with_config(&species_tree, &config, 1, true, &mut rng)?.single()?;
 
     println!("species nodes: {}", species_tree.len());
     println!("extant genes: {}", dtl::count_extant_genes(&gene_tree));

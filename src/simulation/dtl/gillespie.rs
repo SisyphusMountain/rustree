@@ -1,4 +1,3 @@
-#![allow(clippy::too_many_arguments)]
 // Shared Gillespie-style DTL simulation loop
 // Both per-gene and per-species DTL models use the same chronological
 // event loop, differing only in how the total event rate is computed
@@ -19,12 +18,19 @@ use super::utils::{
 use super::DTLConfig;
 use crate::simulation::utils::draw_waiting_time;
 
-/// Determines how DTL event rates scale with the simulation state.
-#[derive(Clone, Copy)]
-pub(crate) enum DTLMode {
-    /// Rate proportional to number of gene copies (per-gene model)
+/// Determines how DTL event rates scale with the simulation state, and so what
+/// the rates in a [`DTLConfig`] mean.
+///
+/// Set by the [`DTLConfig`] constructor rather than passed separately:
+/// [`DTLConfig::per_gene`](super::DTLConfig::per_gene) and
+/// [`DTLConfig::per_species`](super::DTLConfig::per_species).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DTLMode {
+    /// Rate proportional to the number of gene copies (per-gene model); rates
+    /// are per gene copy per unit time.
     PerGene,
-    /// Rate proportional to number of alive species (per-species/Zombi model)
+    /// Rate proportional to the number of alive species (per-species/Zombi
+    /// model); rates are per species per unit time.
     PerSpecies,
 }
 
@@ -140,7 +146,7 @@ fn select_affected_gene<R: Rng>(
 
 /// Shared Gillespie-style DTL simulation.
 ///
-/// Both per-gene and per-species models use this function. The `mode` parameter
+/// Both per-gene and per-species models use this function. `config.mode`
 /// determines:
 /// - **PerGene**: total rate = Σ over gene copies of (λ_D + λ_T + λ_L) on the
 ///   branch each copy sits on, and a random copy is selected
@@ -154,8 +160,8 @@ fn select_affected_gene<R: Rng>(
 /// per-interval sums — is precomputed once in
 /// [`prepare_simulation`](super::utils::prepare_simulation) and passed in via
 /// `runtime`, so repeated simulations on the same species tree pay for it once.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn simulate_dtl_gillespie<R: Rng>(
-    mode: DTLMode,
     species_tree: &Arc<FlatTree>,
     species_events: &[TreeEvent],
     depths: &[f64],
@@ -166,6 +172,7 @@ pub(crate) fn simulate_dtl_gillespie<R: Rng>(
     runtime: &PreparedDtlRuntime,
     rng: &mut R,
 ) -> Result<(RecTree, Vec<DTLEvent>), RustreeError> {
+    let mode = config.mode;
     let transfer_alpha = config.transfer_alpha;
     let replacement_transfer = config.replacement_transfer;
     let origin_species = config.sample_origin(origin_species, rng);

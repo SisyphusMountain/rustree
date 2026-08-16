@@ -137,19 +137,6 @@ so treat it as a design question rather than a straightforward gap to close.
 
 ---
 
-## Simulation
-
-### DTL entry points repeat their setup sequence
-
-`src/simulation/dtl/per_gene.rs` and `src/simulation/dtl/per_species.rs` each
-re-derive the same preamble: validate rates, generate species events, compute
-the time subdivision and contemporaneity, optionally precompute LCA depths, and
-construct the iterator. Shared helpers exist (`prepare_simulation`, the
-`bindings_common` validators); the entry points should route through them
-instead of re-implementing individual steps.
-
----
-
 ## Tests and CI
 
 ### No coverage measurement
