@@ -23,7 +23,6 @@ pub mod gene_tree;
 pub mod reconciliation;
 pub mod sim_iter;
 pub mod species_tree;
-pub mod training;
 pub mod types;
 
 // Re-export submodule types for the pymodule registration and cross-module use
@@ -184,17 +183,8 @@ fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // ALERax
     m.add_function(wrap_pyfunction!(alerax::reconcile_with_alerax, m)?)?;
 
-    // Training / ML
-    m.add_function(wrap_pyfunction!(training::create_training_sample, m)?)?;
-    m.add_function(wrap_pyfunction!(
-        training::create_training_sample_from_sim,
-        m
-    )?)?;
-    m.add_function(wrap_pyfunction!(training::build_training_tensors, m)?)?;
-    m.add_function(wrap_pyfunction!(training::build_otf_batch, m)?)?;
-    m.add_function(wrap_pyfunction!(training::compute_gcn_norm, m)?)?;
-    m.add_function(wrap_pyfunction!(training::build_inference_batch, m)?)?;
-    m.add_function(wrap_pyfunction!(training::from_reconciliation, m)?)?;
+    // Reconciled tree construction
+    m.add_function(wrap_pyfunction!(gene_tree::from_reconciliation, m)?)?;
 
     // Reconciliation comparison
     m.add_function(wrap_pyfunction!(

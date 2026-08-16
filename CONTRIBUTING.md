@@ -56,7 +56,6 @@ src/
   induced_transfers.rs# Ghost length / induced transfer analysis
   bindings_common/    # Shared validation for Python + R
   python/             # PyO3 bindings
-    training/         # ML tensor pipeline (extraction, tensors, collation)
   r/                  # extendr bindings (subfiles are include!()d into mod.rs)
   external/           # External tool integration (ALERax)
 ```

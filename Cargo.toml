@@ -40,7 +40,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pyo3 = { version = "0.23", optional = true }
-numpy = { version = "0.23", optional = true }
 extendr-api = { version = "0.6", optional = true }
 extendr-engine = { version = "0.6", optional = true }
 pest = "2.7.4"
@@ -53,7 +52,7 @@ tempfile = "3.8"
 
 [features]
 default = []
-python = ["dep:pyo3", "dep:numpy"]
+python = ["dep:pyo3"]
 extension-module = ["python", "pyo3/extension-module"]
 python-extension-module = ["extension-module"]
 r = ["dep:extendr-api", "dep:extendr-engine"]

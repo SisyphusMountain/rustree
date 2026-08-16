@@ -162,7 +162,8 @@ src/
 │   ├── mod.rs
 │   ├── csv.rs                  # save_bd_events_to_csv, save_dtl_events_to_csv
 │   ├── recphyloxml.rs          # RecPhyloXML reading (+ local ParseError type)
-│   ├── rectree_xml.rs          # RecPhyloXML writing for RecTree / multi-gene-tree
+│   ├── rectree_xml.rs          # RecPhyloXML writing + RecTree::from_xml_file
+│   ├── rectree_newick.rs       # RecTree::from_newick_annotations (+ ReconciliationError)
 │   └── rectree_csv.rs          # RecTreeColumns + RecTree CSV export
 │
 ├── sampling.rs                 # Induced subtree extraction, leaf lookup, LCA, LCA maps
@@ -178,17 +179,12 @@ src/
 ├── python/                     # PyO3 bindings (feature = "python")
 │   ├── mod.rs                  # Module registration + PyResult-converting helpers
 │   ├── species_tree.rs         # PySpeciesTree, PySpeciesNode, PySpeciesTreeIter
-│   ├── gene_tree.rs            # PyGeneTree, PyInducedTransfer
+│   ├── gene_tree.rs            # PyGeneTree, PyInducedTransfer, from_reconciliation
 │   ├── forest.rs               # PyGeneForest, PyAleRaxForestResult, PySkippedAleRaxFamily
 │   ├── reconciliation.rs       # PyReconciliationComparison, PyMultiSampleComparison
 │   ├── alerax.rs               # PyAleRaxResult, reconcile_with_alerax
 │   ├── sim_iter.rs             # PyDtlSimIter
-│   ├── types.rs                # PyEventCounts, PyReconciliationStatistics
-│   └── training/               # ML tensor pipeline
-│       ├── mod.rs
-│       ├── extraction.rs       # Training sample construction
-│       ├── tensors.rs          # build_training_tensors
-│       └── collation.rs        # Batch collation, GCN normalization, inference batches
+│   └── types.rs                # PyEventCounts, PyReconciliationStatistics
 │
 ├── r/                          # extendr bindings (feature = "r")
 │   ├── mod.rs                  # extendr_module! + include!() of the subfiles below
@@ -249,6 +245,9 @@ RecPhyloXML file ──parse_recphyloxml()──> (species FlatTree,     │
                                                                  │
 ALERax ──alerax::reconcile()──> RecTree samples ─────────────────┤
                                                                  │
+2 Newick strings + node->species / node->event maps              │
+        ──RecTree::from_newick_annotations()──> RecTree ─────────┤
+                                                                 │
                                      ┌───────────────────────────┴─────────┐
                                      ▼                    ▼                ▼
                               to_newick()          RecPhyloXML         CSV export
@@ -257,7 +256,10 @@ ALERax ──alerax::reconcile()──> RecTree samples ────────
 
 Note that `parse_recphyloxml` returns the four `RecTree` components as a tuple
 rather than a `RecTree`, so callers assemble the `RecTree` (via a checked
-constructor) themselves.
+constructor) themselves. `RecTree::from_newick_annotations` (in
+`io/rectree_newick.rs`) does that assembly itself — it is the entry point for
+callers holding an event trace rather than an XML document, and it backs the
+`rustree.from_reconciliation` Python function.
 
 ### DTL simulation internals
 
