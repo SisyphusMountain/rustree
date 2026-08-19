@@ -13,9 +13,11 @@ use super::{
     parse_species_tree, PyEventCounts, PyGeneTree, PyReconciliationStatistics, PySpeciesTree,
 };
 use crate::alerax::{
-    AleRaxFamilyResult, AleRaxReconciliationOptions, EventCounts, ModelType,
+    AleRaxFamilyResult, AleRaxForestResult, AleRaxReconciliationOptions, EventCounts, ModelType,
     ReconciliationStatistics,
 };
+use crate::node::gene_forest::GeneForest;
+use crate::node::FlatTree;
 
 /// Result of ALERax reconciliation for a gene family.
 ///
@@ -144,6 +146,33 @@ fn gene_tree_newick(tree: &PyGeneTree) -> PyResult<String> {
         .map_err(|e| PyValueError::new_err(format!("Failed to serialize gene tree: {e}")))
 }
 
+pub(super) fn forest_gene_tree_inputs(forest: &GeneForest) -> PyResult<Vec<(String, String)>> {
+    forest
+        .gene_trees
+        .iter()
+        .enumerate()
+        .map(|(index, rec_tree)| {
+            rec_tree
+                .gene_tree
+                .to_newick_record()
+                .map(|newick| (format!("family_{index}"), newick))
+                .map_err(|e| PyValueError::new_err(format!("Failed to serialize gene tree: {e}")))
+        })
+        .collect()
+}
+
+pub(super) fn execute_reconciliation(
+    py: Python<'_>,
+    species_tree: Arc<FlatTree>,
+    gene_trees: Vec<(String, String)>,
+    options: AleRaxReconciliationOptions,
+) -> PyResult<AleRaxForestResult> {
+    py.allow_threads(move || {
+        crate::alerax::reconcile_gene_trees(&species_tree, gene_trees, options)
+    })
+    .map_err(|e| PyValueError::new_err(format!("ALERax reconciliation failed: {e}")))
+}
+
 fn parse_gene_tree_inputs(py: Python<'_>, value: &PyObject) -> PyResult<Vec<(String, String)>> {
     if let Ok(tree) = value.extract::<PyGeneTree>(py) {
         return Ok(vec![("family_0".to_string(), gene_tree_newick(&tree)?)]);
@@ -156,21 +185,7 @@ fn parse_gene_tree_inputs(py: Python<'_>, value: &PyObject) -> PyResult<Vec<(Str
             .collect();
     }
     if let Ok(forest) = value.extract::<PyGeneForest>(py) {
-        return forest
-            .forest
-            .gene_trees
-            .iter()
-            .enumerate()
-            .map(|(index, rec_tree)| {
-                rec_tree
-                    .gene_tree
-                    .to_newick_record()
-                    .map(|newick| (format!("family_{index}"), newick))
-                    .map_err(|e| {
-                        PyValueError::new_err(format!("Failed to serialize gene tree: {e}"))
-                    })
-            })
-            .collect();
+        return forest_gene_tree_inputs(&forest.forest);
     }
     if let Ok(named) = value.extract::<HashMap<String, String>>(py) {
         return named
@@ -312,12 +327,7 @@ pub fn reconcile_with_alerax(
         keep_output,
     };
 
-    let species_tree_arc = Arc::clone(&species_tree.tree);
-    let result = py
-        .allow_threads(move || {
-            crate::alerax::reconcile_gene_trees(&species_tree_arc, gene_trees, options)
-        })
-        .map_err(|e| PyValueError::new_err(format!("ALERax execution failed: {}", e)))?;
+    let result = execute_reconciliation(py, Arc::clone(&species_tree.tree), gene_trees, options)?;
     warn_skipped_families(py, &result.skipped_families)?;
     Ok(result
         .family_results

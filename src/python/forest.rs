@@ -153,6 +153,7 @@ impl PyGeneForest {
     #[allow(clippy::too_many_arguments)]
     fn reconcile_with_alerax(
         &self,
+        py: Python<'_>,
         output_dir: Option<String>,
         num_samples: usize,
         model: String,
@@ -161,24 +162,26 @@ impl PyGeneForest {
         keep_output: bool,
         alerax_path: String,
     ) -> PyResult<PyAleRaxForestResult> {
-        use crate::alerax::reconcile_forest;
+        use crate::alerax::AleRaxReconciliationOptions;
         use std::path::PathBuf;
 
         let model_type = super::alerax::parse_model_type(&model)?;
-
-        let output_path = output_dir.map(PathBuf::from);
-
-        let result = reconcile_forest(
-            &self.forest,
-            output_path,
+        let gene_trees = super::alerax::forest_gene_tree_inputs(&self.forest)?;
+        let options = AleRaxReconciliationOptions {
+            output_dir: output_dir.map(PathBuf::from),
             num_samples,
-            model_type,
+            model: model_type,
             gene_tree_rooting,
             seed,
-            &alerax_path,
+            alerax_path,
             keep_output,
-        )
-        .map_err(|e| PyValueError::new_err(format!("ALERax reconciliation failed: {}", e)))?;
+        };
+        let result = super::alerax::execute_reconciliation(
+            py,
+            Arc::clone(&self.forest.species_tree),
+            gene_trees,
+            options,
+        )?;
 
         Ok(PyAleRaxForestResult::from_rust(result))
     }
