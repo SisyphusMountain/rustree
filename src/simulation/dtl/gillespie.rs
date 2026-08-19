@@ -201,32 +201,35 @@ fn process_species_event(
     event: &TreeEvent,
     current_time: f64,
 ) -> Result<(), RustreeError> {
-    let genes = state.take_genes_for_species(event.node_id);
-    match event.event_type {
-        BDEvent::Speciation => {
-            let child1 = event.child1.ok_or_else(|| {
+    let speciation_children = match event.event_type {
+        BDEvent::Speciation => Some((
+            event.child1.ok_or_else(|| {
                 RustreeError::Simulation(format!(
                     "Speciation event for node {} has no child1",
                     event.node_id
                 ))
-            })?;
-            let child2 = event.child2.ok_or_else(|| {
+            })?,
+            event.child2.ok_or_else(|| {
                 RustreeError::Simulation(format!(
                     "Speciation event for node {} has no child2",
                     event.node_id
                 ))
-            })?;
-            for gene in genes.into_iter().flatten() {
+            })?,
+        )),
+        _ => None,
+    };
+
+    let genes = state.take_genes_for_species(event.node_id);
+    for gene in genes.into_iter().flatten() {
+        match event.event_type {
+            BDEvent::Speciation => {
+                let (child1, child2) = speciation_children.expect("validated above");
                 state.handle_speciation(gene, event.node_id, child1, child2, current_time);
             }
-        }
-        BDEvent::Extinction => {
-            for gene in genes.into_iter().flatten() {
+            BDEvent::Extinction => {
                 state.handle_loss(gene, event.node_id, current_time);
             }
-        }
-        BDEvent::Leaf => {
-            for gene in genes.into_iter().flatten() {
+            BDEvent::Leaf => {
                 state.handle_leaf(gene, event.node_id, current_time);
             }
         }
@@ -234,22 +237,10 @@ fn process_species_event(
     Ok(())
 }
 
-/// Shared Gillespie-style DTL simulation.
+/// Runs the shared per-gene or per-species Gillespie loop.
 ///
-/// Both per-gene and per-species models use this function. `config.mode`
-/// determines:
-/// - **PerGene**: total rate = Σ over gene copies of (λ_D + λ_T + λ_L) on the
-///   branch each copy sits on, and a random copy is selected
-/// - **PerSpecies**: total rate = Σ over alive species of (λ_D + λ_T + λ_L),
-///   a random species is selected then a random gene in that species
-///   (event fails if the species has no genes)
-///
-/// Rates may be uniform across the tree (scalar `DTLConfig`) or vary per
-/// species-tree branch (`DTLConfig::branch_rates`). Everything derived from the
-/// species tree and the rate table — origin start times, per-branch total rates,
-/// per-interval sums — is precomputed once in
-/// [`prepare_simulation`](super::utils::prepare_simulation) and passed in via
-/// `runtime`, so repeated simulations on the same species tree pay for it once.
+/// Tree- and rate-derived data is supplied through `prepared` so repeated
+/// simulations reuse the same preprocessing.
 pub(crate) fn simulate_dtl_gillespie<R: Rng>(
     prepared: &PreparedDtlSimulation,
     origin_species: usize,
@@ -346,4 +337,30 @@ pub(crate) fn simulate_dtl_gillespie<R: Rng>(
         origin_start_time,
     )?;
     Ok((rec_tree, state.events))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::newick::parse_newick;
+
+    #[test]
+    fn malformed_speciation_does_not_consume_genes() {
+        let species_tree = parse_newick("(A,B);").unwrap();
+        let mut state = SimulationState::with_branch_total_rates(1, &species_tree, None);
+        let gene = state.create_gene_node(None, species_tree.root, Event::Speciation, 0.0);
+        state.add_gene_to_species(species_tree.root, gene);
+        let event = TreeEvent {
+            time: 1.0,
+            node_id: species_tree.root,
+            event_type: BDEvent::Speciation,
+            child1: species_tree[species_tree.root].left_child,
+            child2: None,
+        };
+
+        assert!(process_species_event(&mut state, &event, event.time).is_err());
+        assert_eq!(state.total_gene_copies(), 1);
+        assert_eq!(state.genes_per_species[&species_tree.root], [gene]);
+        assert!(state.events.is_empty());
+    }
 }
