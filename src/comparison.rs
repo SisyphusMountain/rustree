@@ -690,7 +690,7 @@ fn compare_prepared(
 ///
 /// Computes per-sample metrics and a consensus comparison where
 /// the species mapping and event for each clade are determined by
-/// majority vote across all samples (see [`majority_vote`] for how ties are
+/// majority vote across all samples (see `majority_vote` for how ties are
 /// resolved).
 pub fn compare_reconciliations_multi(
     truth: &RecTree,

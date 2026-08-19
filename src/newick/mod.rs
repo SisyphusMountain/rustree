@@ -1,8 +1,8 @@
 //! Newick format parsing and serialization.
 //!
-//! [`parse_newick`] turns Newick text into a [`FlatTree`](crate::node::FlatTree).
+//! [`parse_newick`] turns Newick text into a [`FlatTree`].
 //! Serialization is the inherent `to_newick` / `to_newick_record` methods on
-//! [`FlatTree`](crate::node::FlatTree).
+//! [`FlatTree`].
 //!
 //! Both directions are **iterative**. The reader tracks open internal nodes on
 //! an explicit stack and the writer walks the arena the same way, so neither

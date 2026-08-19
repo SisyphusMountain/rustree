@@ -11,7 +11,7 @@
 //!
 //! Like [`recphyloxml`](crate::io::recphyloxml), this module carries its own
 //! error type, [`ReconciliationError`], convertible into
-//! [`RustreeError`](crate::RustreeError).
+//! [`RustreeError`].
 
 use std::collections::HashMap;
 use std::fmt;

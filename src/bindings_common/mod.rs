@@ -12,28 +12,10 @@ use crate::sampling::{find_leaf_indices_by_names, mark_nodes_postorder, NodeMark
 
 pub use crate::dtl::{validate_dtl_rates, validate_replacement_transfer};
 
-// ============================================================================
-// Newick parsing (shared normalisation contract)
-// ============================================================================
-
-/// Parse a Newick string into a `FlatTree` with node depths assigned.
+/// Parses Newick through the normalization path shared by both bindings.
 ///
-/// # Depth contract
-///
-/// This is the single normalisation path shared by the Python and the R
-/// bindings, so that the same Newick input always yields the same tree.
-///
-/// The **root stem length is zeroed before depths are assigned**. A rooted
-/// tree's root stem is a branch leading into the tree from nothing, so it is
-/// not part of any leaf's distance from the root. Concretely, for
-/// `"(A:1,B:1):5;"` the root has depth `0.0` and both leaves have depth `1.0`
-/// — the `:5` root stem is discarded — and therefore `tree_height()` is `1.0`.
-///
-/// This matters beyond reporting: DTL simulation is driven by node depths, so
-/// a binding that kept the root stem would simulate on a shifted timeline.
-///
-/// Both `rustree.parse_species_tree` (Python) and `parse_newick_r` (R) route
-/// through here; do not re-implement the parse/normalise sequence elsewhere.
+/// The root stem is zeroed before assigning depths because it is not part of a
+/// rooted tree's distance from its root.
 pub fn parse_newick_normalized(newick: &str) -> Result<FlatTree, RustreeError> {
     crate::newick::parse_newick_normalized(newick)
         .map_err(|e| RustreeError::Parse(format!("Failed to parse Newick: {}", e)))
@@ -88,41 +70,17 @@ pub fn init_rng(seed: Option<u64>) -> StdRng {
     }
 }
 
-// ============================================================================
-// Lineages-through-time (LTT)
-// ============================================================================
-
 /// Build a lineages-through-time series from birth-death tree events.
 ///
-/// # Axis contract
-///
-/// Times are **measured backwards from the present**: the series starts at
-/// `time = 0.0` (the present, the deepest event in the tree) and time grows as
-/// the traversal moves towards the root. Times are therefore monotonically
-/// non-decreasing, which is what `docs/LTT_PLOTS.md` documents and what a
-/// plotted LTT curve expects.
-///
-/// # Lineage counts
-///
-/// The series starts at the number of **extant** lineages — the events typed
-/// `Leaf`. Extinct tips (`Extinction`) are *not* extant, so counting all
-/// structural leaves here would double-count them: each one is added again
-/// when the traversal walks back past its extinction, and the series would end
-/// at `1 + extinctions` rather than at the root's single lineage.
-///
-/// Walking present → past, each `Speciation` merges two lineages into one
-/// (count decreases) and each `Extinction` restores a lineage that had died
-/// (count increases). A complete tree therefore ends at exactly `1`.
-///
-/// `events` may be in any order; it is sorted internally.
+/// Times increase backwards from the present. Counts start with extant `Leaf`
+/// events, decrease at speciations, and increase at extinctions. Input order is
+/// irrelevant.
 pub fn ltt_series(events: &[crate::bd::TreeEvent]) -> Result<(Vec<f64>, Vec<usize>), RustreeError> {
     use crate::bd::BDEvent;
 
     let mut sorted: Vec<&crate::bd::TreeEvent> = events.iter().collect();
     sorted.sort_by(|a, b| a.time.total_cmp(&b.time));
 
-    // The present is the deepest event in the tree; every emitted time is
-    // measured backwards from it.
     let present = sorted.last().map(|e| e.time).unwrap_or(0.0);
 
     let mut current = sorted
@@ -133,7 +91,6 @@ pub fn ltt_series(events: &[crate::bd::TreeEvent]) -> Result<(Vec<f64>, Vec<usiz
     let mut times = vec![0.0];
     let mut lineages = vec![current];
 
-    // Present → past: iterate in descending time.
     for event in sorted.iter().rev() {
         match event.event_type {
             BDEvent::Extinction => current += 1,
@@ -155,12 +112,7 @@ pub fn ltt_series(events: &[crate::bd::TreeEvent]) -> Result<(Vec<f64>, Vec<usiz
     Ok((times, lineages))
 }
 
-// ============================================================================
-// thirdkind SVG rendering (shared by every binding visualisation entry point)
-// ============================================================================
-
-/// Incrementally builds a thirdkind configuration and command-line argument
-/// list without exposing stringly-typed vector manipulation to each binding.
+/// Builds thirdkind configuration and command-line arguments.
 #[derive(Default)]
 #[cfg(any(feature = "python", feature = "r", test))]
 pub(crate) struct ThirdkindOptions {
@@ -212,8 +164,7 @@ impl<'a> NodeMarkPalette<'a> {
     }
 }
 
-/// Compute sampled-node marks once so configuration and SVG annotation share
-/// exactly the same classification.
+/// Computes the sampled-node classification used by configuration and SVG output.
 #[cfg(feature = "python")]
 pub(crate) fn sampled_node_marks(tree: &FlatTree, sampled_names: &[String]) -> Vec<NodeMark> {
     let keep_indices = find_leaf_indices_by_names(tree, sampled_names);
@@ -241,10 +192,7 @@ impl SvgTextClass<'_> {
     }
 }
 
-/// Add a fill color to the SVG text element containing `label`.
-///
-/// thirdkind emits labels on their own line. All string-layout assumptions are
-/// kept in this one helper so renderer changes can be handled and tested once.
+/// Colors the matching thirdkind SVG text element containing `label`.
 #[cfg(any(feature = "python", test))]
 pub(crate) fn color_svg_text(
     svg: &mut String,
@@ -283,21 +231,12 @@ pub(crate) fn color_svg_text(
     false
 }
 
-/// One invocation of the external `thirdkind` renderer.
-///
-/// All files live inside a private [`tempfile::TempDir`] that is created per
-/// call and deleted when the call returns, so concurrent renders (two notebook
-/// cells, two processes, two R sessions) can never read or clobber each
-/// other's intermediate files.
+/// One isolated invocation of the external `thirdkind` renderer.
 pub struct ThirdkindJob<'a> {
-    /// File name (with extension) for the input file; thirdkind dispatches on
-    /// the extension, so `.nwk` vs `.recphyloxml` is significant.
+    /// Input name; thirdkind dispatches on its extension.
     pub input_filename: &'a str,
-    /// Contents written to the input file.
     pub input_contents: &'a str,
-    /// Contents of the thirdkind config file. `None` omits `-c` entirely.
     pub config_contents: Option<&'a str>,
-    /// Extra CLI arguments appended after the input/output/config arguments.
     pub extra_args: Vec<String>,
 }
 
@@ -335,10 +274,7 @@ impl<'a> ThirdkindJob<'a> {
     }
 }
 
-/// Run `thirdkind` on the given job and return the generated SVG.
-///
-/// Every temporary file is scoped to a fresh `TempDir`, which is removed
-/// before this function returns.
+/// Runs `thirdkind` in a fresh temporary directory and returns its SVG.
 pub fn run_thirdkind(job: &ThirdkindJob<'_>) -> Result<String, RustreeError> {
     use std::process::Command;
 
@@ -386,10 +322,6 @@ pub fn run_thirdkind(job: &ThirdkindJob<'_>) -> Result<String, RustreeError> {
 mod tests {
     use super::*;
 
-    // ------------------------------------------------------------------
-    // run_thirdkind
-    // ------------------------------------------------------------------
-
     fn thirdkind_available() -> bool {
         std::process::Command::new("thirdkind")
             .arg("--help")
@@ -397,10 +329,6 @@ mod tests {
             .is_ok()
     }
 
-    /// Two renders running at once must not see each other's files. Before the
-    /// shared helper every binding wrote to fixed names under
-    /// `std::env::temp_dir()` (`rustree_temp.svg`, …), so concurrent calls
-    /// silently returned each other's SVG.
     #[test]
     fn run_thirdkind_is_safe_under_concurrency() {
         if !thirdkind_available() {
@@ -483,8 +411,6 @@ mod tests {
         ));
     }
 
-    /// The parse/normalise contract: the root stem length is discarded, so a
-    /// non-zero root length does not shift every depth in the tree.
     #[test]
     fn parse_newick_normalized_zeroes_root_stem() {
         let tree = parse_newick_normalized("(A:1,B:1):5;").unwrap();
@@ -496,8 +422,6 @@ mod tests {
         }
     }
 
-    /// A tree whose root stem is already zero must be unaffected — the two
-    /// spellings of the same tree normalise to identical depths.
     #[test]
     fn parse_newick_normalized_is_root_stem_invariant() {
         let with_stem = parse_newick_normalized("((A:1,B:1):2,C:3):5;").unwrap();
@@ -513,10 +437,6 @@ mod tests {
         assert!(parse_newick_normalized("").is_err());
     }
 
-    // ------------------------------------------------------------------
-    // ltt_series
-    // ------------------------------------------------------------------
-
     use crate::bd::{BDEvent, TreeEvent};
 
     fn ev(time: f64, event_type: BDEvent) -> TreeEvent {
@@ -529,14 +449,10 @@ mod tests {
         }
     }
 
-    /// A tree with extinctions: 3 extant tips, 2 extinct tips, 4 speciations.
-    ///
-    /// Present → past the series must start at 3 (the extant tips only, *not*
-    /// all 5 structural leaves) and end at exactly 1 (the root lineage).
     #[test]
     fn ltt_series_with_extinctions_starts_extant_ends_at_one() {
         let events = vec![
-            ev(0.0, BDEvent::Speciation), // root
+            ev(0.0, BDEvent::Speciation),
             ev(1.0, BDEvent::Speciation),
             ev(1.5, BDEvent::Extinction),
             ev(2.0, BDEvent::Speciation),
@@ -558,7 +474,6 @@ mod tests {
         );
     }
 
-    /// Times are measured backwards from the present and must never decrease.
     #[test]
     fn ltt_series_time_increases_from_the_present() {
         let events = vec![
@@ -579,11 +494,9 @@ mod tests {
                 times
             );
         }
-        // The oldest event is the root at depth 0, i.e. 3.0 before the present.
         assert_eq!(*times.last().unwrap(), 3.0);
     }
 
-    /// Without extinctions the start count is just the leaf count.
     #[test]
     fn ltt_series_pure_birth() {
         let events = vec![
@@ -598,10 +511,6 @@ mod tests {
         assert_eq!(*lineages.last().unwrap(), 1);
     }
 
-    /// End-to-end on a real birth-death tree with many extinctions: the
-    /// regression this guards is the old code starting the series at *all*
-    /// structural leaves (extant + extinct), which made it end at
-    /// `1 + extinctions` instead of at 1.
     #[test]
     fn ltt_series_on_a_simulated_tree_with_extinctions() {
         use crate::bd::{generate_events_from_tree, simulate_bd_tree_bwd};

@@ -17,7 +17,7 @@
 //!   Newick strings plus name-keyed annotation maps
 //!   ([`RecTree::from_newick_annotations`](crate::node::RecTree::from_newick_annotations)),
 //!   for callers holding an event trace rather than an XML document. It carries
-//!   its own [`ReconciliationError`](rectree_newick::ReconciliationError).
+//!   its own [`ReconciliationError`].
 //! - [`rectree_csv`] exports a reconciled tree as a column table
 //!   ([`RecTreeColumns`]), which is also what the Python and R bindings hand to
 //!   pandas and `data.frame`.

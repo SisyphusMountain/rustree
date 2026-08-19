@@ -4,7 +4,7 @@
 //! [`crate::newick`]'s writer, so a ladder-shaped gene tree cannot overflow the
 //! call stack on the way out any more than it can on the way in.
 //!
-//! Indentation is capped (see [`indent_for`]). Emitting one tab per level makes
+//! Indentation is capped by `indent_for`. Emitting one tab per level makes
 //! the output quadratic in depth — a 60,000-node ladder used to serialise to
 //! 9.9 GB, essentially all of it tabs — and RecPhyloXML consumers, `thirdkind`
 //! included, are fed a file rather than a person reading it. The cap keeps the
