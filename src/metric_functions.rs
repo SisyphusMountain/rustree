@@ -3,7 +3,7 @@
 // and depths of nodes in phylogenetic trees.
 
 use crate::error::RustreeError;
-use crate::node::{FlatTree, Node, TraversalOrder};
+use crate::node::FlatTree;
 use std::str::FromStr;
 
 /// Type of distance to compute between nodes.
@@ -78,25 +78,12 @@ impl LcaTable {
     ///
     /// Preprocessing is O(n log n) in time and space where n is the number of nodes.
     ///
-    /// Prefer [`LcaTable::try_new`] for user-provided trees so an empty tree is
-    /// reported as an error instead of panicking.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the tree has no nodes.
     pub fn new(tree: &FlatTree) -> Self {
-        Self::try_new(tree).expect("Cannot build LCA table for empty tree")
+        Self::try_new(tree).expect("FlatTree invariants were violated")
     }
 
     /// Build an LCA lookup table for the given tree.
     pub fn try_new(tree: &FlatTree) -> Result<Self, RustreeError> {
-        let n = tree.nodes.len();
-        if n == 0 {
-            return Err(RustreeError::Tree(
-                "Cannot build LCA table for empty tree".to_string(),
-            ));
-        }
-
         let (euler, euler_depth, first) = Self::euler_tour(tree);
         let sparse = Self::build_sparse_table(&euler_depth);
 
@@ -255,73 +242,6 @@ impl LcaTable {
     fn floor_log2(n: usize) -> usize {
         assert!(n > 0);
         (usize::BITS - 1 - n.leading_zeros()) as usize
-    }
-}
-
-impl Node {
-    pub fn total_length(&self) -> f64 {
-        let mut total_length = 0.0;
-        // if add_root_length is False, we want to exclude the first node so we make this False temporarily
-        for node in self.iter(TraversalOrder::PreOrder) {
-            total_length += node.length;
-        }
-        total_length
-    }
-    pub fn zero_root_length(&mut self) {
-        self.length = 0.0;
-    }
-    /// Assigns depths to each node in the tree starting from the current node.
-    /// Each node's depth includes its own stem length plus all ancestral stem lengths.
-    ///
-    /// # Arguments
-    /// * `current_depth` - The depth at the parent node (usually 0.0 at the root's parent).
-    pub fn assign_depths(&mut self, current_depth: f64) {
-        // Include this node's stem length in its depth
-        let node_depth = current_depth + self.length;
-        self.depth = Some(node_depth);
-
-        if let Some(ref mut left_child) = self.left_child {
-            left_child.assign_depths(node_depth);
-        }
-
-        if let Some(ref mut right_child) = self.right_child {
-            right_child.assign_depths(node_depth);
-        }
-    }
-    /// Updates the lengths of the nodes in a tree based on their depths.
-    ///
-    /// # Arguments
-    /// * `node` - The root node of the tree.
-    /// * `parent_depth` - The depth of the parent node.
-    ///
-    /// Prefer [`Node::try_depths_to_lengths`] for user-provided trees so missing
-    /// depths are reported as errors instead of panics.
-    ///
-    /// # Panics
-    ///
-    /// Panics if depths have not been assigned (via [`assign_depths`](Self::assign_depths)).
-    pub fn depths_to_lengths(&mut self, parent_depth: f64) {
-        self.try_depths_to_lengths(parent_depth)
-            .expect("depths must be assigned before calling depths_to_lengths() - call assign_depths() first");
-    }
-
-    /// Updates branch lengths from assigned depths.
-    pub fn try_depths_to_lengths(&mut self, parent_depth: f64) -> Result<(), RustreeError> {
-        let depth = self.depth.ok_or_else(|| {
-            RustreeError::Tree(
-                "depths must be assigned before calling depths_to_lengths() - call assign_depths() first"
-                    .to_string(),
-            )
-        })?;
-        self.length = depth - parent_depth;
-
-        if let Some(left_child) = &mut self.left_child {
-            left_child.try_depths_to_lengths(depth)?;
-        }
-        if let Some(right_child) = &mut self.right_child {
-            right_child.try_depths_to_lengths(depth)?;
-        }
-        Ok(())
     }
 }
 
@@ -763,7 +683,7 @@ impl FlatTree {
     ///
     /// # Example
     /// ```ignore
-    /// let tree = parse_newick("((A:1,B:1):1,C:2):0;").unwrap().to_flat_tree();
+    /// let tree = parse_newick("((A:1,B:1):1,C:2):0;").unwrap();
     /// let distances = tree.pairwise_distances(DistanceType::Metric, true);
     /// // Returns distances for: (A,B), (A,C), (B,C)  — upper triangle only
     /// ```
@@ -786,8 +706,7 @@ impl FlatTree {
         };
 
         let n = indices.len();
-        // `n` can legitimately be 0 (empty tree, or `leaves_only` on a tree with no
-        // leaves), so guard the pair count against usize underflow.
+        // Keep the capacity calculation robust for malformed internal arenas.
         let mut distances = Vec::with_capacity(n * n.saturating_sub(1) / 2);
 
         for (pos_i, &i) in indices.iter().enumerate() {
@@ -843,8 +762,7 @@ mod tests {
 
     /// Helper: parse a Newick string and return a FlatTree with depths assigned.
     fn make_tree(newick: &str) -> FlatTree {
-        let mut nodes = parse_newick(newick).unwrap();
-        let mut tree = nodes.pop().unwrap().to_flat_tree();
+        let mut tree = parse_newick(newick).unwrap();
         tree.assign_depths();
         tree
     }
@@ -980,8 +898,7 @@ mod tests {
 
     #[test]
     fn test_try_make_intervals_requires_depths() {
-        let mut nodes = parse_newick("(A:1,B:1):0;").unwrap();
-        let tree = nodes.pop().unwrap().to_flat_tree();
+        let tree = parse_newick("(A:1,B:1):0;").unwrap();
 
         assert!(tree.try_make_intervals().is_err());
         assert!(tree.make_intervals().is_empty());
@@ -989,8 +906,7 @@ mod tests {
 
     #[test]
     fn test_try_find_contemporaneity_requires_depths() {
-        let mut nodes = parse_newick("(A:1,B:1):0;").unwrap();
-        let tree = nodes.pop().unwrap().to_flat_tree();
+        let tree = parse_newick("(A:1,B:1):0;").unwrap();
 
         let err = tree.try_find_contemporaneity(&[0.0, 1.0]).unwrap_err();
         assert!(err.to_string().contains("no assigned depth"));
@@ -1005,20 +921,9 @@ mod tests {
     }
 
     #[test]
-    fn test_precompute_lca_depths_rejects_empty_tree() {
-        let tree = FlatTree {
-            nodes: Vec::new(),
-            root: 0,
-        };
-
-        let err = tree.precompute_lca_depths().unwrap_err();
-        assert!(err.contains("empty tree"));
-    }
-
-    #[test]
     fn test_path_to_ancestor_reports_broken_parent_chain() {
-        let tree = FlatTree {
-            nodes: vec![FlatNode {
+        let tree = FlatTree::try_new(
+            vec![FlatNode {
                 name: "A".to_string(),
                 left_child: None,
                 right_child: None,
@@ -1027,8 +932,9 @@ mod tests {
                 length: 1.0,
                 bd_event: None,
             }],
-            root: 0,
-        };
+            0,
+        )
+        .unwrap();
 
         let err = tree.path_to_ancestor(0, 1).unwrap_err();
         assert!(err.to_string().contains("Broken parent chain"));

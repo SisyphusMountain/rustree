@@ -11,9 +11,7 @@ fn main() {
 
     // Option 1: Use a predefined species tree from Newick
     let newick = "((A:1,B:1)AB:1,C:2)root:0;";
-    let mut nodes = parse_newick(newick).unwrap();
-    let species_tree_node = nodes.pop().expect("No tree found");
-    let mut species_tree = species_tree_node.to_flat_tree();
+    let mut species_tree = parse_newick(newick).unwrap();
     species_tree.assign_depths();
 
     // Simulate a gene tree with DTL events

@@ -4,9 +4,6 @@
 //! Error handling: the library is migrating from `Result<_, String>` to
 //! `Result<_, RustreeError>`. Both forms coexist during the transition.
 
-#[macro_use]
-extern crate pest_derive;
-
 // Unified error type
 pub mod error;
 pub use error::RustreeError;
@@ -51,5 +48,5 @@ pub mod r;
 // For other items, use qualified paths (e.g., `rustree::sampling::compute_lca`).
 pub use newick::parse_newick;
 pub use node::{parse_recphyloxml, parse_recphyloxml_file, Event, GeneForest, RecTree};
-pub use node::{FlatNode, FlatTree, Node, TraversalOrder};
+pub use node::{FlatNode, FlatTree, TraversalOrder};
 pub use topology::{UnlabeledShape, UnrootedShapeKey, UnrootedTopologyKey};

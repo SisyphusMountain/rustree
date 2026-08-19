@@ -61,18 +61,18 @@ fn test_parse_simple_recphyloxml() {
 
     // Check species tree
     assert_eq!(
-        rec_tree.species_tree.nodes.len(),
+        rec_tree.species_tree.nodes().len(),
         3,
         "Species tree should have 3 nodes"
     );
     assert_eq!(
-        rec_tree.species_tree.nodes[rec_tree.species_tree.root].name,
+        rec_tree.species_tree.nodes()[rec_tree.species_tree.root()].name,
         "Root"
     );
 
     // Check gene tree
     assert_eq!(
-        rec_tree.gene_tree.nodes.len(),
+        rec_tree.gene_tree.nodes().len(),
         3,
         "Gene tree should have 3 nodes"
     );
@@ -83,7 +83,7 @@ fn test_parse_simple_recphyloxml() {
 
     // Check event types
     assert_eq!(
-        rec_tree.event_mapping[rec_tree.gene_tree.root],
+        rec_tree.event_mapping[rec_tree.gene_tree.root()],
         Event::Speciation
     );
 }
@@ -136,7 +136,7 @@ fn test_parse_missing_branch_lengths() {
     let rec_tree = result.unwrap();
 
     // All branch lengths should be 0.0 by default
-    for node in &rec_tree.species_tree.nodes {
+    for node in rec_tree.species_tree.nodes() {
         assert_eq!(node.length, 0.0);
     }
 }
@@ -281,12 +281,12 @@ fn test_round_trip() {
 
     // Check that structure is preserved
     assert_eq!(
-        rec_tree1.species_tree.nodes.len(),
-        rec_tree2.species_tree.nodes.len()
+        rec_tree1.species_tree.nodes().len(),
+        rec_tree2.species_tree.nodes().len()
     );
     assert_eq!(
-        rec_tree1.gene_tree.nodes.len(),
-        rec_tree2.gene_tree.nodes.len()
+        rec_tree1.gene_tree.nodes().len(),
+        rec_tree2.gene_tree.nodes().len()
     );
     assert_eq!(rec_tree1.node_mapping.len(), rec_tree2.node_mapping.len());
     assert_eq!(rec_tree1.event_mapping.len(), rec_tree2.event_mapping.len());
@@ -337,21 +337,24 @@ fn test_rectree_owned_methods() {
     let rec_tree = RecTree::from_xml(xml).expect("Failed to parse XML");
 
     // Test species_node_for
-    let root_species_idx = rec_tree.species_node_for(rec_tree.gene_tree.root).unwrap();
+    let root_species_idx = rec_tree
+        .species_node_for(rec_tree.gene_tree.root())
+        .unwrap();
     assert_eq!(
-        rec_tree.species_tree.nodes[root_species_idx.unwrap()].name,
+        rec_tree.species_tree.nodes()[root_species_idx.unwrap()].name,
         "Root"
     );
 
     // Test event_for
-    let root_event = rec_tree.event_for(rec_tree.gene_tree.root).unwrap();
+    let root_event = rec_tree.event_for(rec_tree.gene_tree.root()).unwrap();
     assert_eq!(*root_event, Event::Speciation);
 
     // Test get_full_info
-    let (gene_node, species_idx, event) = rec_tree.get_full_info(rec_tree.gene_tree.root).unwrap();
+    let (gene_node, species_idx, event) =
+        rec_tree.get_full_info(rec_tree.gene_tree.root()).unwrap();
     assert_eq!(gene_node.name, "NULL");
     assert_eq!(
-        rec_tree.species_tree.nodes[species_idx.unwrap()].name,
+        rec_tree.species_tree.nodes()[species_idx.unwrap()].name,
         "Root"
     );
     assert_eq!(*event, Event::Speciation);

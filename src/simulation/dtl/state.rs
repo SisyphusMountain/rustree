@@ -2,6 +2,7 @@
 
 use super::event::DTLEvent;
 use crate::node::{Event, FlatNode, FlatTree};
+use crate::simulation::utils::{sample_weighted, weighted_offset};
 use rand::Rng;
 use std::collections::BTreeMap;
 
@@ -144,12 +145,7 @@ impl<'a> SimulationState<'a> {
     }
 
     /// Handles a duplication event: creates two children and records the event.
-    pub fn handle_duplication(
-        &mut self,
-        parent_idx: usize,
-        species_idx: usize,
-        event_time: f64,
-    ) -> (usize, usize) {
+    pub fn handle_duplication(&mut self, parent_idx: usize, species_idx: usize, event_time: f64) {
         self.update_gene_to_time(parent_idx, event_time);
         self.remove_gene_from_species(species_idx, parent_idx);
         self.event_mapping[parent_idx] = Event::Duplication;
@@ -180,8 +176,6 @@ impl<'a> SimulationState<'a> {
             child1: child1_idx,
             child2: child2_idx,
         });
-
-        (child1_idx, child2_idx)
     }
 
     /// Handles a transfer event: creates donor and recipient children.
@@ -192,7 +186,7 @@ impl<'a> SimulationState<'a> {
         recipient_species: usize,
         event_time: f64,
         vertical_recipient_parent: Option<usize>,
-    ) -> (usize, usize) {
+    ) {
         self.update_gene_to_time(parent_idx, event_time);
         self.remove_gene_from_species(donor_species, parent_idx);
         self.event_mapping[parent_idx] = Event::Transfer;
@@ -222,8 +216,6 @@ impl<'a> SimulationState<'a> {
             recipient_child: recipient_child_idx,
             vertical_recipient_parent,
         });
-
-        (donor_child_idx, recipient_child_idx)
     }
 
     /// Handles a loss event: marks the gene as lost.
@@ -269,54 +261,43 @@ impl<'a> SimulationState<'a> {
     }
 
     /// Sum branch-specific rates over all alive gene copies.
-    pub fn total_gene_weighted_rate<F>(&self, mut rate_for_species: F) -> f64
-    where
-        F: FnMut(usize) -> f64,
-    {
-        if self.branch_total_rates.is_some() {
-            return self.total_gene_weighted_rate;
+    ///
+    /// Only meaningful in branch-rate mode; without a branch-rate table every
+    /// copy carries the same scalar rate and callers use
+    /// [`total_gene_copies`](Self::total_gene_copies) instead, so this returns
+    /// `0.0` there.
+    pub fn total_gene_weighted_rate(&self) -> f64 {
+        if self.branch_total_rates.is_none() {
+            return 0.0;
         }
-
-        self.genes_per_species
-            .iter()
-            .map(|(&species, genes)| rate_for_species(species) * genes.len() as f64)
-            .sum()
+        self.total_gene_weighted_rate
     }
 
     /// Picks a random gene copy with probability proportional to its branch rate.
-    pub fn random_gene_copy_weighted<R: Rng, F>(
-        &self,
-        mut rate_for_species: F,
-        rng: &mut R,
-    ) -> Option<(usize, usize)>
-    where
-        F: FnMut(usize) -> f64,
-    {
-        let total_rate = self.total_gene_weighted_rate(&mut rate_for_species);
-        if total_rate <= 0.0 {
-            return None;
-        }
+    ///
+    /// Species are the weighted buckets (weight = branch rate x copies in the
+    /// species); the copy inside the drawn species is read off the residual
+    /// threshold, so the whole draw costs one random number.
+    /// Returns `None` outside branch-rate mode or when no copy carries a
+    /// positive rate.
+    pub fn random_gene_copy_weighted<R: Rng>(&self, rng: &mut R) -> Option<(usize, usize)> {
+        let branch_total_rates = self.branch_total_rates?;
+        let total_rate = self.total_gene_weighted_rate();
 
-        let mut threshold = rng.gen::<f64>() * total_rate;
-        let mut last_eligible = None;
+        let ((species, genes), residual) = sample_weighted(
+            self.genes_per_species.iter(),
+            |(&species, genes)| {
+                branch_total_rates.get(species).copied().unwrap_or(0.0) * genes.len() as f64
+            },
+            total_rate,
+            rng,
+        )?;
 
-        for (&species, genes) in self.genes_per_species.iter() {
-            let species_rate = rate_for_species(species);
-            if species_rate <= 0.0 || genes.is_empty() {
-                continue;
-            }
-
-            let species_weight = species_rate * genes.len() as f64;
-            if threshold < species_weight {
-                let gene = genes[(threshold / species_rate).floor() as usize];
-                return Some((species, gene));
-            }
-
-            threshold -= species_weight;
-            last_eligible = genes.last().map(|&gene| (species, gene));
-        }
-
-        last_eligible
+        let species_rate = branch_total_rates.get(*species).copied().unwrap_or(0.0);
+        Some((
+            *species,
+            genes[weighted_offset(residual, species_rate, genes.len())],
+        ))
     }
 
     /// Returns the total number of alive gene copies across all species.
@@ -345,7 +326,12 @@ impl<'a> SimulationState<'a> {
         left_species: usize,
         right_species: usize,
         event_time: f64,
-    ) -> (usize, usize) {
+    ) {
+        // Unlike duplication and transfer, the parent copy is *not* removed from
+        // `genes_per_species` here: speciation is driven from the species-event
+        // path in `gillespie.rs`, which has already emptied the parent species'
+        // entry via `take_genes_for_species` before calling this. The same holds
+        // for `handle_leaf`.
         self.update_gene_to_time(parent_idx, event_time);
         self.event_mapping[parent_idx] = Event::Speciation;
 
@@ -375,7 +361,136 @@ impl<'a> SimulationState<'a> {
             left_child: left_gene_idx,
             right_child: right_gene_idx,
         });
+    }
+}
 
-        (left_gene_idx, right_gene_idx)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::FlatNode;
+    use rand::rngs::StdRng;
+    use rand::{RngCore, SeedableRng};
+
+    /// RNG that always hands out `u64::MAX`, so `gen::<f64>()` returns the
+    /// largest value it can produce, `1.0 - 2^-53`. That is the draw that pushes
+    /// the weighted gene selection to the very top of the last weight band.
+    struct MaxRng;
+
+    impl RngCore for MaxRng {
+        fn next_u32(&mut self) -> u32 {
+            u32::MAX
+        }
+        fn next_u64(&mut self) -> u64 {
+            u64::MAX
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            dest.fill(0xff);
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    fn species_tree(n: usize) -> FlatTree {
+        FlatTree {
+            nodes: (0..n)
+                .map(|i| FlatNode {
+                    name: format!("s{i}"),
+                    left_child: None,
+                    right_child: None,
+                    parent: None,
+                    depth: Some(1.0),
+                    length: 1.0,
+                    bd_event: None,
+                })
+                .collect(),
+            root: 0,
+        }
+    }
+
+    /// Populate one species with `len` gene copies, all at branch rate `rate`.
+    fn state_with<'a>(
+        tree: &'a FlatTree,
+        rates: &'a [f64],
+        genes: &[(usize, usize)],
+    ) -> SimulationState<'a> {
+        let mut state = SimulationState::with_branch_total_rates(8, tree, Some(rates));
+        for &(species, count) in genes {
+            for _ in 0..count {
+                let idx = state.create_gene_node(None, species, Event::Speciation, 0.0);
+                state.add_gene_to_species(species, idx);
+            }
+        }
+        state
+    }
+
+    /// Regression for the out-of-bounds index in weighted gene selection:
+    /// `rate = 1e-6`, `len = 3` and the maximal draw give
+    /// `threshold = 2.9999999999999997e-6`, whose quotient floors to exactly
+    /// `3.0` -- one past the end of the gene vector.
+    #[test]
+    fn weighted_gene_selection_does_not_index_past_the_last_gene() {
+        let tree = species_tree(1);
+        let rates = [1e-6_f64];
+        let state = state_with(&tree, &rates, &[(0, 3)]);
+
+        // The draw this RNG produces is exactly the brute-forced failing case.
+        let threshold = (1.0_f64 - f64::powi(2.0, -53)) * (1e-6 + 1e-6 + 1e-6);
+        assert_eq!(threshold, 2.9999999999999997e-6);
+        assert_eq!((threshold / 1e-6).floor(), 3.0);
+
+        let (species, gene) = state.random_gene_copy_weighted(&mut MaxRng).unwrap();
+        assert_eq!(species, 0);
+        assert_eq!(gene, 2, "must clamp to the last gene, not index past it");
+    }
+
+    /// The same clamp has to hold when the threshold has been decremented
+    /// across earlier species, which is where the cancellation error builds up.
+    #[test]
+    fn weighted_gene_selection_stays_in_bounds_across_species() {
+        let tree = species_tree(4);
+        let rates = [1e-6_f64, 1e-6, 1e-6, 1e-6];
+        let state = state_with(&tree, &rates, &[(0, 3), (1, 1), (2, 5), (3, 2)]);
+
+        let (species, gene) = state.random_gene_copy_weighted(&mut MaxRng).unwrap();
+        let genes = &state.genes_per_species[&species];
+        assert!(
+            genes.contains(&gene),
+            "selected gene must belong to its species"
+        );
+
+        // And over a large random sweep nothing goes out of bounds either.
+        let mut rng = StdRng::seed_from_u64(2024);
+        for _ in 0..20_000 {
+            let (species, gene) = state.random_gene_copy_weighted(&mut rng).unwrap();
+            assert!(state.genes_per_species[&species].contains(&gene));
+        }
+    }
+
+    /// Zero-rate species hold gene copies but must never be selected.
+    #[test]
+    fn weighted_gene_selection_skips_zero_rate_species() {
+        let tree = species_tree(3);
+        let rates = [0.0_f64, 1.0, 0.0];
+        let state = state_with(&tree, &rates, &[(0, 4), (1, 2), (2, 4)]);
+
+        let mut rng = StdRng::seed_from_u64(7);
+        for _ in 0..5_000 {
+            let (species, _) = state.random_gene_copy_weighted(&mut rng).unwrap();
+            assert_eq!(species, 1, "zero-rate species must never be selected");
+        }
+        // Including on the fallback path.
+        assert_eq!(state.random_gene_copy_weighted(&mut MaxRng).unwrap().0, 1);
+    }
+
+    #[test]
+    fn weighted_gene_selection_is_none_without_branch_rates() {
+        let tree = species_tree(1);
+        let mut state = SimulationState::with_branch_total_rates(4, &tree, None);
+        let idx = state.create_gene_node(None, 0, Event::Speciation, 0.0);
+        state.add_gene_to_species(0, idx);
+        assert!(state.random_gene_copy_weighted(&mut MaxRng).is_none());
+        assert_eq!(state.total_gene_weighted_rate(), 0.0);
     }
 }

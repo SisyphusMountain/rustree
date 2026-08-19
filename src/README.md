@@ -8,7 +8,7 @@ For the concepts behind these modules — the two tree representations, the
 
 ## Core Types
 
-- `node/`: tree data structures (`Node`, `FlatTree`, `RecTree`, `GeneForest`), traversal helpers, and `Node`/`FlatTree` conversion. RecPhyloXML parsing lives in `io/` and is re-exported here.
+- `node/`: tree data structures (`FlatTree`, `RecTree`, `GeneForest`), traversal helpers, and topology mapping. RecPhyloXML parsing lives in `io/` and is re-exported here.
 - `newick/`: Newick parser and serializer.
 - `topology.rs`: unrooted topology and shape keys, with hashes.
 - `error.rs`: shared `RustreeError` type.

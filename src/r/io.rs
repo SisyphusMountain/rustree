@@ -7,7 +7,8 @@
 /// @export
 #[extendr]
 fn save_newick_r(tree_list: List, filepath: &str) -> Result<()> {
-    let is_gene_tree = tree_list.dollar("species_node")
+    let is_gene_tree = tree_list
+        .dollar("species_node")
         .map(|robj| !robj.is_null())
         .unwrap_or(false);
 
@@ -17,14 +18,14 @@ fn save_newick_r(tree_list: List, filepath: &str) -> Result<()> {
 
     if is_gene_tree {
         let (gene_tree, _, _, _) = rlist_to_genetree(&tree_list)?;
-        gene_tree.write_newick(&mut writer).map_err(Error::from)?;
+        gene_tree
+            .write_newick_record(&mut writer)
+            .map_err(Error::from)?;
     } else {
         let tree = rlist_to_flattree(&tree_list)?;
-        tree.write_newick(&mut writer).map_err(Error::from)?;
+        tree.write_newick_record(&mut writer).map_err(Error::from)?;
     }
 
-    std::io::Write::write_all(&mut writer, b";")
-        .map_err(|e| Error::Other(format!("Failed to write file: {}", e)))?;
     std::io::Write::flush(&mut writer)
         .map_err(|e| Error::Other(format!("Failed to write file: {}", e)))?;
     Ok(())
@@ -38,8 +39,7 @@ fn save_newick_r(tree_list: List, filepath: &str) -> Result<()> {
 #[extendr]
 fn save_xml_r(gene_tree_list: List, filepath: &str) -> Result<()> {
     let xml = gene_tree_to_xml_r(gene_tree_list)?;
-    fs::write(filepath, xml)
-        .map_err(|e| format!("Failed to write file: {}", e))?;
+    fs::write(filepath, xml).map_err(|e| format!("Failed to write file: {}", e))?;
     Ok(())
 }
 
@@ -50,9 +50,12 @@ fn save_xml_r(gene_tree_list: List, filepath: &str) -> Result<()> {
 /// @export
 #[extendr]
 fn save_csv_r(gene_tree_list: List, filepath: &str) -> Result<()> {
-    let (gene_tree, species_tree, node_mapping, event_mapping) = rlist_to_genetree(&gene_tree_list)?;
-    let rec_tree = RecTree::new_owned(species_tree, gene_tree, node_mapping, event_mapping);
-    rec_tree.save_csv(filepath)
+    let (gene_tree, species_tree, node_mapping, event_mapping) =
+        rlist_to_genetree(&gene_tree_list)?;
+    let rec_tree = RecTree::try_new_owned(species_tree, gene_tree, node_mapping, event_mapping)
+        .map_err(|e| Error::Other(e.to_string()))?;
+    rec_tree
+        .save_csv(filepath)
         .map_err(|e| extendr_api::Error::Other(format!("Failed to write CSV: {}", e)))?;
     Ok(())
 }
@@ -73,9 +76,7 @@ fn save_bd_events_csv_r(species_tree_list: List, filepath: &str) -> Result<()> {
                 .map_err(|_| "Failed to parse events list")?;
             rlist_to_bd_events(&events_list)?
         }
-        _ => {
-            generate_events_from_tree(&tree).map_err(|e| Error::Other(e.to_string()))?
-        }
+        _ => generate_events_from_tree(&tree).map_err(|e| Error::Other(e.to_string()))?,
     };
 
     use crate::io::save_bd_events_to_csv;

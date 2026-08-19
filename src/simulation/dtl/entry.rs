@@ -34,8 +34,9 @@ use super::{prepare_simulation, DTLConfig};
 ///
 /// ```no_run
 /// # use rustree::dtl::{simulate_dtl, DTLConfig};
+/// # use rustree::parse_newick;
 /// # use rand::SeedableRng;
-/// # let species_tree = rustree::FlatTree { nodes: vec![], root: 0 };
+/// # let species_tree = parse_newick("(A,B);").unwrap();
 /// # let mut rng = rand::rngs::StdRng::seed_from_u64(42);
 /// let config = DTLConfig::per_gene(0.2, 0.2, 0.1).unwrap();
 ///

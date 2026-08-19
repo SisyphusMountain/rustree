@@ -4,7 +4,7 @@ use rand::SeedableRng;
 use std::collections::HashSet;
 
 use rustree::bd::simulate_bd_tree_bwd;
-use rustree::comparison::{compare_nodes, compare_nodes_topology};
+use rustree::comparison::{compare_trees, compare_trees_topology};
 use rustree::sampling::{
     build_leaf_pair_lca_map, extract_extant_subtree, extract_induced_subtree, find_all_leaf_indices,
 };
@@ -21,25 +21,23 @@ fn make_tree(n: usize) -> rustree::node::FlatTree {
 // Comparison benchmarks
 // ============================================================================
 
-fn bench_compare_nodes(c: &mut Criterion) {
-    let mut group = c.benchmark_group("compare_nodes");
+fn bench_compare_trees(c: &mut Criterion) {
+    let mut group = c.benchmark_group("compare_trees");
     for &n in &[50, 200, 500] {
         let tree = make_tree(n);
-        let node = tree.to_node();
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
-            b.iter(|| compare_nodes(&node, &node, true, 1e-10).unwrap());
+            b.iter(|| compare_trees(&tree, &tree, true, 1e-10).unwrap());
         });
     }
     group.finish();
 }
 
-fn bench_compare_nodes_topology(c: &mut Criterion) {
-    let mut group = c.benchmark_group("compare_nodes_topology");
+fn bench_compare_trees_topology(c: &mut Criterion) {
+    let mut group = c.benchmark_group("compare_trees_topology");
     for &n in &[50, 200, 500] {
         let tree = make_tree(n);
-        let node = tree.to_node();
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
-            b.iter(|| compare_nodes_topology(&node, &node).unwrap());
+            b.iter(|| compare_trees_topology(&tree, &tree).unwrap());
         });
     }
     group.finish();
@@ -93,8 +91,8 @@ fn bench_build_lca_map(c: &mut Criterion) {
 
 criterion_group!(
     comparison_benches,
-    bench_compare_nodes,
-    bench_compare_nodes_topology,
+    bench_compare_trees,
+    bench_compare_trees_topology,
 );
 
 criterion_group!(

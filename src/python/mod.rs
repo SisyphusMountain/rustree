@@ -8,7 +8,6 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rand::rngs::StdRng;
-use rand::SeedableRng;
 
 use crate::bd::simulate_bd_tree_bwd;
 use crate::node::{FlatTree, RecTree};
@@ -28,7 +27,7 @@ pub mod types;
 // Re-export submodule types for the pymodule registration and cross-module use
 pub use alerax::PyAleRaxResult;
 pub use forest::{PyAleRaxForestResult, PyGeneForest, PySkippedAleRaxFamily};
-pub use gene_tree::{PyGeneTree, PyInducedTransfer};
+pub use gene_tree::PyGeneTree;
 pub use reconciliation::{PyMultiSampleComparison, PyReconciliationComparison};
 pub use sim_iter::PyDtlSimIter;
 pub use species_tree::{PySpeciesNode, PySpeciesTree, PySpeciesTreeIter};
@@ -115,10 +114,7 @@ fn simulate_species_tree(
         ));
     }
 
-    let mut rng = match seed {
-        Some(s) => StdRng::seed_from_u64(s),
-        None => StdRng::from_entropy(),
-    };
+    let mut rng = init_rng(seed);
 
     let (mut tree, _events) =
         simulate_bd_tree_bwd(n, lambda_, mu, &mut rng).map_err(PyValueError::new_err)?;
@@ -130,9 +126,14 @@ fn simulate_species_tree(
 }
 
 /// Parse a Newick string or file into a species tree.
+///
+/// Depth contract: the root stem length is zeroed before depths are assigned,
+/// so `"(A:1,B:1):5;"` gives root depth `0.0` and leaf depth `1.0`. See
+/// [`crate::bindings_common::parse_newick_normalized`] — the R binding
+/// (`parse_newick_r`) routes through the same helper, so both bindings parse
+/// any given Newick file into exactly the same tree.
 #[pyfunction]
 pub(crate) fn parse_species_tree(newick_str: &str) -> PyResult<PySpeciesTree> {
-    use crate::newick::parse_newick;
     use std::path::Path;
 
     // Check if input is a file path
@@ -144,15 +145,8 @@ pub(crate) fn parse_species_tree(newick_str: &str) -> PyResult<PySpeciesTree> {
         newick_str.to_string()
     };
 
-    let mut nodes = parse_newick(&newick_content)
-        .map_err(|e| PyValueError::new_err(format!("Failed to parse Newick: {}", e)))?;
-
-    let mut root = nodes
-        .pop()
-        .ok_or_else(|| PyValueError::new_err("No tree found in Newick string"))?;
-
-    root.assign_depths(0.0);
-    let tree = root.to_flat_tree();
+    let tree = crate::bindings_common::parse_newick_normalized(&newick_content)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
     Ok(PySpeciesTree {
         tree: Arc::new(tree),
@@ -201,7 +195,6 @@ fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySpeciesNode>()?;
     m.add_class::<PySpeciesTreeIter>()?;
     m.add_class::<PyGeneTree>()?;
-    m.add_class::<PyInducedTransfer>()?;
     m.add_class::<PyDtlSimIter>()?;
     m.add_class::<PyEventCounts>()?;
     m.add_class::<PyReconciliationStatistics>()?;

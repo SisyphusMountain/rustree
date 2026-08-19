@@ -18,7 +18,6 @@ use extendr_api::prelude::*;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use std::fs;
-use std::process::Command;
 
 use crate::bd::{generate_events_from_tree, simulate_bd_tree_bwd};
 use crate::dtl::simulate_dtl;
@@ -251,9 +250,52 @@ mod tests {
     #[test]
     fn make_rng_with_float_fails() {
         test! {
+            // `let _ = result;` used to swallow the outcome, so this test passed
+            // whether or not a float was rejected.
             let seed = Robj::from(3.15);
-            let result = make_rng(&seed);
-            let _ = result;
+            assert!(
+                make_rng(&seed).is_err(),
+                "a non-integer seed must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rlist_to_flattree_rejects_out_of_range_child_indices() {
+        test! {
+            // Without `check_index`, `-1L` casts to usize::MAX and a stale index
+            // panics out of an #[extendr] body instead of returning an R error.
+            let tree = parse_newick_to_flattree("((A:1,B:1):1,C:2):0;").unwrap();
+            let good = flattree_to_rlist(&tree);
+
+            for (column, bad) in [("left_child", 99_i32), ("parent", 99), ("parent", -3)] {
+                let mut values: Vec<Rint> = good
+                    .dollar(column)
+                    .unwrap()
+                    .as_integer_vector()
+                    .unwrap()
+                    .into_iter()
+                    .map(Rint::from)
+                    .collect();
+                values[0] = Rint::from(bad);
+
+                let mut pairs: Vec<(&str, Robj)> = Vec::new();
+                for (name, value) in good.iter() {
+                    if name == column {
+                        pairs.push((name, values.iter().map(|v| v.inner()).collect::<Vec<i32>>().into()));
+                    } else {
+                        pairs.push((name, value));
+                    }
+                }
+                let broken = List::from_pairs(pairs);
+
+                let err = rlist_to_flattree(&broken)
+                    .expect_err("out-of-range child index must be rejected");
+                assert!(
+                    format!("{err}").contains(column),
+                    "error should name the offending column: {err}"
+                );
+            }
         }
     }
 
@@ -530,6 +572,358 @@ mod tests {
             let err_msg = format!("{:?}", result.unwrap_err());
             assert!(err_msg.contains("internal"),
                 "Error should mention 'internal' name conflict, got: {}", err_msg);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // rlist_to_flattree / rlist_to_genetree / rlist_to_bd_events /
+    // rlist_to_dtl_events — column-length and root-index validation.
+    //
+    // These converters used to build a range from one column's length and
+    // index the others unchecked, so any hand-built or subsetted R list with
+    // ragged columns panicked out of an `#[extendr]` function (which takes the
+    // whole R session with it). They must return an R error instead.
+    // -----------------------------------------------------------------------
+
+    /// A well-formed 3-node species tree list: ((A,B)root).
+    fn well_formed_tree_list() -> List {
+        list!(
+            name = vec!["root", "A", "B"],
+            parent = vec![Rint::na(), Rint::from(0), Rint::from(0)],
+            left_child = vec![Rint::from(1), Rint::na(), Rint::na()],
+            right_child = vec![Rint::from(2), Rint::na(), Rint::na()],
+            length = vec![0.0, 1.0, 1.0],
+            depth = vec![0.0, 1.0, 1.0],
+            root = 0_i32
+        )
+    }
+
+    #[test]
+    fn rlist_to_flattree_round_trips() {
+        test! {
+            let tree = parse_newick_to_flattree("((A:1,B:1):2,C:3):5;").unwrap();
+            let list = flattree_to_rlist(&tree);
+            let back = rlist_to_flattree(&list).unwrap();
+
+            assert_eq!(back.root, tree.root);
+            assert_eq!(back.nodes.len(), tree.nodes.len());
+            for (orig, rt) in tree.nodes.iter().zip(back.nodes.iter()) {
+                assert_eq!(orig.name, rt.name);
+                assert_eq!(orig.parent, rt.parent);
+                assert_eq!(orig.left_child, rt.left_child);
+                assert_eq!(orig.right_child, rt.right_child);
+                assert_eq!(orig.length, rt.length);
+                assert_eq!(orig.depth, rt.depth);
+            }
+        }
+    }
+
+    #[test]
+    fn rlist_to_flattree_accepts_well_formed_list() {
+        test! {
+            let tree = rlist_to_flattree(&well_formed_tree_list()).unwrap();
+            assert_eq!(tree.nodes.len(), 3);
+            assert_eq!(tree.root, 0);
+        }
+    }
+
+    #[test]
+    fn rlist_to_flattree_rejects_short_column() {
+        test! {
+            // `parent` has 2 entries where `name` has 3.
+            let list = list!(
+                name = vec!["root", "A", "B"],
+                parent = vec![Rint::na(), Rint::from(0)],
+                left_child = vec![Rint::from(1), Rint::na(), Rint::na()],
+                right_child = vec![Rint::from(2), Rint::na(), Rint::na()],
+                length = vec![0.0, 1.0, 1.0],
+                depth = vec![0.0, 1.0, 1.0],
+                root = 0_i32
+            );
+            let result = rlist_to_flattree(&list);
+            assert!(result.is_err(), "ragged columns must be an error, not a panic");
+            let msg = format!("{:?}", result.unwrap_err());
+            assert!(msg.contains("parent"), "error should name the bad column, got: {}", msg);
+        }
+    }
+
+    #[test]
+    fn rlist_to_flattree_rejects_short_depth_column() {
+        test! {
+            let list = list!(
+                name = vec!["root", "A", "B"],
+                parent = vec![Rint::na(), Rint::from(0), Rint::from(0)],
+                left_child = vec![Rint::from(1), Rint::na(), Rint::na()],
+                right_child = vec![Rint::from(2), Rint::na(), Rint::na()],
+                length = vec![0.0, 1.0, 1.0],
+                depth = vec![0.0],
+                root = 0_i32
+            );
+            assert!(rlist_to_flattree(&list).is_err());
+        }
+    }
+
+    #[test]
+    fn rlist_to_flattree_rejects_out_of_range_root() {
+        test! {
+            let list = list!(
+                name = vec!["root", "A", "B"],
+                parent = vec![Rint::na(), Rint::from(0), Rint::from(0)],
+                left_child = vec![Rint::from(1), Rint::na(), Rint::na()],
+                right_child = vec![Rint::from(2), Rint::na(), Rint::na()],
+                length = vec![0.0, 1.0, 1.0],
+                depth = vec![0.0, 1.0, 1.0],
+                root = 99_i32
+            );
+            let result = rlist_to_flattree(&list);
+            assert!(result.is_err());
+            let msg = format!("{:?}", result.unwrap_err());
+            assert!(msg.contains("root"), "error should mention the root index, got: {}", msg);
+        }
+    }
+
+    #[test]
+    fn rlist_to_flattree_rejects_negative_root() {
+        test! {
+            let list = list!(
+                name = vec!["root", "A", "B"],
+                parent = vec![Rint::na(), Rint::from(0), Rint::from(0)],
+                left_child = vec![Rint::from(1), Rint::na(), Rint::na()],
+                right_child = vec![Rint::from(2), Rint::na(), Rint::na()],
+                length = vec![0.0, 1.0, 1.0],
+                depth = vec![0.0, 1.0, 1.0],
+                root = -1_i32
+            );
+            let result = rlist_to_flattree(&list);
+            assert!(result.is_err());
+            let msg = format!("{:?}", result.unwrap_err());
+            assert!(msg.contains("negative"), "error should say the root is negative, got: {}", msg);
+        }
+    }
+
+    /// A well-formed gene tree list mapped onto `well_formed_tree_list`.
+    fn well_formed_gene_tree_list(n_events: usize) -> List {
+        let events: Vec<&str> = vec!["Speciation", "Leaf", "Leaf"]
+            .into_iter()
+            .take(n_events)
+            .collect();
+        list!(
+            name = vec!["g0", "g1", "g2"],
+            parent = vec![Rint::na(), Rint::from(0), Rint::from(0)],
+            left_child = vec![Rint::from(1), Rint::na(), Rint::na()],
+            right_child = vec![Rint::from(2), Rint::na(), Rint::na()],
+            length = vec![0.0, 1.0, 1.0],
+            depth = vec![0.0, 1.0, 1.0],
+            species_node = vec!["root", "A", "B"],
+            event = events,
+            root = 0_i32,
+            species_tree = well_formed_tree_list()
+        )
+    }
+
+    #[test]
+    fn rlist_to_genetree_accepts_well_formed_list() {
+        test! {
+            let (gene_tree, species_tree, node_mapping, event_mapping) =
+                rlist_to_genetree(&well_formed_gene_tree_list(3)).unwrap();
+            assert_eq!(gene_tree.nodes.len(), 3);
+            assert_eq!(species_tree.nodes.len(), 3);
+            assert_eq!(node_mapping.len(), 3);
+            assert_eq!(event_mapping.len(), 3);
+        }
+    }
+
+    #[test]
+    fn rlist_to_genetree_rejects_short_event_column() {
+        test! {
+            // 3 names, 2 events: this is the case that used to reach the
+            // panicking `RecTree::new_owned` with mismatched mappings.
+            let result = rlist_to_genetree(&well_formed_gene_tree_list(2));
+            assert!(result.is_err(), "ragged columns must be an error, not a panic");
+            let msg = format!("{:?}", result.unwrap_err());
+            assert!(msg.contains("event"), "error should name the bad column, got: {}", msg);
+        }
+    }
+
+    /// The `#[extendr]` entry point itself must surface an R error, never a
+    /// panic, for a gene tree list whose `event` column is shorter than `name`.
+    #[test]
+    fn gene_tree_to_xml_r_rejects_mismatched_event_column() {
+        test! {
+            let result = gene_tree_to_xml_r(well_formed_gene_tree_list(2));
+            assert!(result.is_err(), "must return an R error, not abort the session");
+        }
+    }
+
+    #[test]
+    fn save_csv_r_rejects_mismatched_event_column() {
+        test! {
+            let result = save_csv_r(
+                well_formed_gene_tree_list(2),
+                "/tmp/rustree_test_should_not_be_written.csv",
+            );
+            assert!(result.is_err(), "must return an R error, not abort the session");
+        }
+    }
+
+    #[test]
+    fn rlist_to_bd_events_round_trips() {
+        test! {
+            let tree = parse_newick_to_flattree("((A:1,B:1):2,C:3);").unwrap();
+            let events = generate_events_from_tree(&tree).unwrap();
+            let list = bd_events_to_rlist(&events);
+            let back = rlist_to_bd_events(&list).unwrap();
+
+            assert_eq!(back.len(), events.len());
+            for (orig, rt) in events.iter().zip(back.iter()) {
+                assert_eq!(orig.time, rt.time);
+                assert_eq!(orig.node_id, rt.node_id);
+                assert_eq!(orig.event_type, rt.event_type);
+            }
+        }
+    }
+
+    #[test]
+    fn rlist_to_bd_events_rejects_short_column() {
+        test! {
+            let list = list!(
+                time = vec![0.0, 1.0, 1.0],
+                node_id = vec![0_i32, 1, 2],
+                event_type = vec!["Speciation", "Leaf"],
+                child1 = vec![Rint::from(1), Rint::na(), Rint::na()],
+                child2 = vec![Rint::from(2), Rint::na(), Rint::na()]
+            );
+            let result = rlist_to_bd_events(&list);
+            assert!(result.is_err(), "ragged columns must be an error, not a panic");
+            let msg = format!("{:?}", result.unwrap_err());
+            assert!(msg.contains("event_type"), "error should name the bad column, got: {}", msg);
+        }
+    }
+
+    #[test]
+    fn rlist_to_dtl_events_accepts_well_formed_list() {
+        test! {
+            let species_tree = rlist_to_flattree(&well_formed_tree_list()).unwrap();
+            let list = list!(
+                event_type = vec!["Speciation", "Leaf"],
+                time = vec![0.0, 1.0],
+                gene_id = vec![0_i32, 1],
+                species = vec!["root", "A"],
+                from_species = vec![Rstr::na(), Rstr::na()],
+                to_species = vec![Rstr::na(), Rstr::na()]
+            );
+            let events = rlist_to_dtl_events(&list, &species_tree).unwrap();
+            assert_eq!(events.len(), 2);
+        }
+    }
+
+    #[test]
+    fn rlist_to_dtl_events_rejects_short_column() {
+        test! {
+            let species_tree = rlist_to_flattree(&well_formed_tree_list()).unwrap();
+            let list = list!(
+                event_type = vec!["Speciation", "Leaf"],
+                time = vec![0.0],
+                gene_id = vec![0_i32, 1],
+                species = vec!["root", "A"],
+                from_species = vec![Rstr::na(), Rstr::na()],
+                to_species = vec![Rstr::na(), Rstr::na()]
+            );
+            let result = rlist_to_dtl_events(&list, &species_tree);
+            assert!(result.is_err(), "ragged columns must be an error, not a panic");
+            let msg = format!("{:?}", result.unwrap_err());
+            assert!(msg.contains("time"), "error should name the bad column, got: {}", msg);
+        }
+    }
+
+    /// `derive_missing_depth` used to recurse on tree depth. A caterpillar
+    /// tree list with no `depth` column forces it to walk the full parent
+    /// chain, which overflowed the native stack; the explicit-stack version
+    /// must handle it.
+    #[test]
+    fn rlist_to_flattree_derives_depths_on_a_deep_caterpillar() {
+        test! {
+            const N: usize = 100_000;
+
+            // Node i is the parent of node i+1 (a pure chain), no depth column.
+            let names: Vec<String> = (0..N).map(|i| format!("n{}", i)).collect();
+            let parents: Vec<Rint> = (0..N)
+                .map(|i| if i == 0 { Rint::na() } else { Rint::from((i - 1) as i32) })
+                .collect();
+            let left_children: Vec<Rint> = (0..N)
+                .map(|i| if i + 1 < N { Rint::from((i + 1) as i32) } else { Rint::na() })
+                .collect();
+            let right_children: Vec<Rint> = vec![Rint::na(); N];
+            let lengths: Vec<f64> = vec![1.0; N];
+
+            let list = list!(
+                name = names,
+                parent = parents,
+                left_child = left_children,
+                right_child = right_children,
+                length = lengths,
+                root = 0_i32
+            );
+
+            let tree = rlist_to_flattree(&list).expect("deep chain must not overflow the stack");
+            assert_eq!(tree.nodes.len(), N);
+            assert_eq!(tree.nodes[0].depth, Some(0.0), "root depth is 0");
+            assert_eq!(
+                tree.nodes[N - 1].depth,
+                Some((N - 1) as f64),
+                "the deepest node accumulates one unit per ancestor"
+            );
+        }
+    }
+
+    /// A cycle in the parent links must be reported, not spun on forever.
+    #[test]
+    fn rlist_to_flattree_rejects_a_parent_cycle() {
+        test! {
+            // 0 -> 1 -> 0: every node has a parent, so no node ever bottoms out.
+            let list = list!(
+                name = vec!["a", "b"],
+                parent = vec![Rint::from(1), Rint::from(0)],
+                left_child = vec![Rint::na(), Rint::na()],
+                right_child = vec![Rint::na(), Rint::na()],
+                length = vec![1.0, 1.0],
+                root = 0_i32
+            );
+            let result = rlist_to_flattree(&list);
+            assert!(result.is_err());
+            let msg = format!("{:?}", result.unwrap_err());
+            assert!(msg.contains("cycle"), "error should mention the cycle, got: {}", msg);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Python/R depth parity (shared parse/normalise contract)
+    // -----------------------------------------------------------------------
+
+    /// The R `parse_newick_r` path and the Python `parse_species_tree` path
+    /// must produce identical depths, including for a tree with a non-zero
+    /// root stem length. Both route through
+    /// `bindings_common::parse_newick_normalized`, so comparing the R helper
+    /// against that helper pins the parity down.
+    #[test]
+    fn r_and_python_agree_on_depths_with_nonzero_root_length() {
+        test! {
+            let newick = "((A:1,B:1):2,C:3):5;";
+            let r_tree = parse_newick_to_flattree(newick).unwrap();
+            let shared = crate::bindings_common::parse_newick_normalized(newick).unwrap();
+
+            let r_depths: Vec<Option<f64>> = r_tree.nodes.iter().map(|n| n.depth).collect();
+            let shared_depths: Vec<Option<f64>> = shared.nodes.iter().map(|n| n.depth).collect();
+            assert_eq!(r_depths, shared_depths);
+
+            // And the contract itself: the root stem is discarded.
+            assert_eq!(r_tree.nodes[r_tree.root].depth, Some(0.0));
+            let max_depth = r_tree
+                .nodes
+                .iter()
+                .filter_map(|n| n.depth)
+                .fold(0.0_f64, f64::max);
+            assert_eq!(max_depth, 3.0, "tree height must ignore the :5 root stem");
         }
     }
 }

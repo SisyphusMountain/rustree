@@ -114,7 +114,7 @@ impl GeneForest {
     /// species. Returns a new `GeneForest` with the pruned trees.
     pub fn sample_leaves(&self, names: &[String]) -> Result<Self, RustreeError> {
         let (sampled_species_tree, species_old_to_new) =
-            extract_induced_subtree_by_names(&self.species_tree, names)
+            extract_induced_subtree_by_names(&self.species_tree, names)?
                 .ok_or_else(|| RustreeError::Tree("Failed to sample species tree".to_string()))?;
 
         if self.gene_trees.is_empty() {
@@ -195,7 +195,7 @@ impl GeneForest {
             }
 
             let (sampled_gene_tree, gene_old_to_new) =
-                extract_induced_subtree(&rt.gene_tree, &extant_indices).ok_or_else(|| {
+                extract_induced_subtree(&rt.gene_tree, &extant_indices)?.ok_or_else(|| {
                     RustreeError::Tree("Failed to extract extant gene subtree".to_string())
                 })?;
 
@@ -261,7 +261,7 @@ fn sample_single_gene_tree(
     }
 
     let (sampled_gene_tree, gene_old_to_new) =
-        extract_induced_subtree(&rt.gene_tree, &gene_leaves_to_keep)
+        extract_induced_subtree(&rt.gene_tree, &gene_leaves_to_keep)?
             .ok_or_else(|| RustreeError::Tree("Failed to extract gene subtree".to_string()))?;
 
     let (new_node_mapping, new_event_mapping) = remap_gene_tree_indices(
@@ -374,9 +374,7 @@ mod tests {
     use crate::newick::parse_newick;
 
     fn make_species_tree(newick: &str) -> FlatTree {
-        let mut nodes = parse_newick(newick).unwrap();
-        let root = nodes.pop().unwrap();
-        let mut tree = root.to_flat_tree();
+        let mut tree = parse_newick(newick).unwrap();
         tree.assign_depths();
         tree
     }
@@ -505,40 +503,21 @@ mod tests {
     }
 
     #[test]
-    fn test_prune_to_species_tree_empty_target() {
-        let species = make_species_tree("((A:1,B:1)AB:1,C:2)root:0;");
-        let forest = GeneForest::new(species);
-
-        let empty_tree = FlatTree {
-            nodes: vec![],
-            root: 0,
-        };
-        let result = forest.prune_to_species_tree(&empty_tree);
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn test_from_rec_trees_shares_arc() {
         let species = make_species_tree("((A:1,B:1)AB:1,C:2)root:0;");
         let species_arc = Arc::new(species);
 
         let rt1 = RecTree::new(
             Arc::clone(&species_arc),
-            FlatTree {
-                nodes: vec![],
-                root: 0,
-            },
-            vec![],
-            vec![],
+            make_species_tree("g1;"),
+            vec![Some(0)],
+            vec![Event::Leaf],
         );
         let rt2 = RecTree::new(
             Arc::new(make_species_tree("(X:1,Y:1)root:0;")), // different Arc
-            FlatTree {
-                nodes: vec![],
-                root: 0,
-            },
-            vec![],
-            vec![],
+            make_species_tree("g2;"),
+            vec![Some(0)],
+            vec![Event::Leaf],
         );
 
         let forest = GeneForest::from_rec_trees(Arc::clone(&species_arc), vec![rt1, rt2]);

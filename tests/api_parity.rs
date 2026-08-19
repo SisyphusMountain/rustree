@@ -15,14 +15,14 @@
 //   [x] sample_by_names        — both via extract_induced_subtree_by_names
 //   [x] parse_recphyloxml      — both via RecTree::from_xml_file
 //   [x] induced_transfers      — both via induced_transfers module
-//   [x] name_internal_nodes    — both via FlatTree::name_internal_nodes
+//   [x] name_internal_nodes    — both via FlatTree::assign_missing_internal_node_names
 //   [x] DTL rate validation    — both via validate_dtl_rates
 //   [x] Distance type parsing  — both via parse_distance_type
 //   [x] Replacement transfer   — both via validate_replacement_transfer
 
 use rustree::bindings_common::{
-    digit_width, extract_extant_gene_tree, init_rng, is_leaf, parse_distance_type,
-    validate_dtl_rates, validate_replacement_transfer,
+    extract_extant_gene_tree, init_rng, is_leaf, parse_distance_type, validate_dtl_rates,
+    validate_replacement_transfer,
 };
 use rustree::metric_functions::DistanceType;
 
@@ -108,12 +108,12 @@ fn test_extract_extant_gene_tree() {
 
     // Build a simple species tree: (A:1,B:1):0
     let sp_nodes = parse_newick("(A:1.0,B:1.0):0.0;").unwrap();
-    let sp_tree = Arc::new(sp_nodes[0].to_flat_tree());
+    let sp_tree = Arc::new(sp_nodes);
 
     // Build a gene tree with 3 leaves: one leaf, one leaf, one loss
     // Gene tree: (g1:1, (g2:0.5, loss:0.5):0.5):0
-    let mut gene_tree = FlatTree {
-        nodes: vec![
+    let mut gene_tree = FlatTree::try_new(
+        vec![
             FlatNode {
                 name: "root".into(),
                 left_child: Some(1),
@@ -160,8 +160,9 @@ fn test_extract_extant_gene_tree() {
                 bd_event: None,
             },
         ],
-        root: 0,
-    };
+        0,
+    )
+    .unwrap();
     gene_tree.assign_depths();
 
     let node_mapping = vec![Some(0), Some(0), Some(0), Some(1), Some(1)];
@@ -177,7 +178,7 @@ fn test_extract_extant_gene_tree() {
 
     let extant = extract_extant_gene_tree(&rec_tree).unwrap();
     // Should have 2 extant leaves (g1, g2), not the loss node
-    let leaf_count = extant.nodes.iter().filter(|n| is_leaf(n)).count();
+    let leaf_count = extant.nodes().iter().filter(|n| is_leaf(n)).count();
     assert_eq!(leaf_count, 2, "Should extract exactly 2 extant leaves");
 }
 
@@ -185,15 +186,11 @@ fn test_extract_extant_gene_tree() {
 // Utility functions (shared by Python + R)
 // ============================================================================
 
-#[test]
-fn test_digit_width() {
-    assert_eq!(digit_width(0), 1);
-    assert_eq!(digit_width(9), 1);
-    assert_eq!(digit_width(10), 2);
-    assert_eq!(digit_width(99), 2);
-    assert_eq!(digit_width(100), 3);
-    assert_eq!(digit_width(1000), 4);
-}
+// `digit_width` used to exist three times, with two different specifications.
+// The `bindings_common` copy sized `n` itself and had no caller in `src`; the
+// surviving one sizes the widest INDEX, `n - 1`, which is what the zero-padded
+// `gene_NNNN` filenames actually need. It is exercised by
+// `simulation::dtl::stream::tests::digit_width_matches_the_widest_index`.
 
 #[test]
 fn test_init_rng_deterministic() {
@@ -240,16 +237,13 @@ fn test_newick_roundtrip_parity() {
     use rustree::parse_newick;
 
     let input = "((A:1.0,B:2.0):0.5,(C:1.5,D:2.5):0.3):0.0;";
-    let nodes = parse_newick(input).unwrap();
-    let tree = nodes[0].to_flat_tree();
-    let newick = tree.to_newick().unwrap();
+    let tree = parse_newick(input).unwrap();
 
     // Re-parse the output
-    let reparsed = parse_newick(&format!("{};", newick)).unwrap();
-    let tree2 = reparsed[0].to_flat_tree();
+    let tree2 = parse_newick(&tree.to_newick_record().unwrap()).unwrap();
 
     assert_eq!(tree.get_leaves().len(), tree2.get_leaves().len());
-    assert_eq!(tree.nodes.len(), tree2.nodes.len());
+    assert_eq!(tree.nodes().len(), tree2.nodes().len());
 }
 
 #[test]
@@ -258,8 +252,7 @@ fn test_pairwise_distances_parity() {
     use rustree::metric_functions::DistanceType;
     use rustree::parse_newick;
 
-    let nodes = parse_newick("((A:1.0,B:2.0):0.5,(C:1.5,D:2.5):0.3):0.0;").unwrap();
-    let tree = nodes[0].to_flat_tree();
+    let tree = parse_newick("((A:1.0,B:2.0):0.5,(C:1.5,D:2.5):0.3):0.0;").unwrap();
 
     let topo = tree
         .pairwise_distances(DistanceType::Topological, true)
@@ -278,15 +271,14 @@ fn test_pairwise_distances_parity() {
 
 #[test]
 fn test_name_internal_nodes_parity() {
-    // Both Python and R delegate to tree.name_internal_nodes()
+    // Both Python and R delegate to tree.assign_missing_internal_node_names()
     use rustree::parse_newick;
 
-    let nodes = parse_newick("((A:1.0,B:2.0):0.5,(C:1.5,D:2.5):0.3):0.0;").unwrap();
-    let mut tree = nodes[0].to_flat_tree();
-    tree.name_internal_nodes().unwrap();
+    let mut tree = parse_newick("((A:1.0,B:2.0):0.5,(C:1.5,D:2.5):0.3):0.0;").unwrap();
+    tree.assign_missing_internal_node_names().unwrap();
 
     let internal_names: Vec<&str> = tree
-        .nodes
+        .nodes()
         .iter()
         .filter(|n| n.left_child.is_some())
         .map(|n| n.name.as_str())

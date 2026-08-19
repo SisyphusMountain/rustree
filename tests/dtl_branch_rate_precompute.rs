@@ -5,14 +5,13 @@ use rustree::{parse_newick, Event, FlatTree, RecTree};
 use std::collections::BTreeSet;
 
 fn branch_test_tree() -> FlatTree {
-    let mut nodes = parse_newick("((A:1.0,B:1.0)AB:1.0,C:2.0)root:0.0;").unwrap();
-    let mut tree = nodes.pop().expect("test tree should parse").to_flat_tree();
+    let mut tree = parse_newick("((A:1.0,B:1.0)AB:1.0,C:2.0)root:0.0;").unwrap();
     tree.assign_depths();
     tree
 }
 
 fn species_index(tree: &FlatTree, name: &str) -> usize {
-    tree.nodes
+    tree.nodes()
         .iter()
         .position(|node| node.name == name)
         .unwrap_or_else(|| panic!("species {name} not found"))
@@ -25,7 +24,7 @@ fn expanded_branch_rates(
     lambda_t: f64,
     lambda_l: f64,
 ) -> BranchDTLRates {
-    let n = tree.nodes.len();
+    let n = tree.nodes().len();
     let mut origination_probability = vec![0.0; n];
     origination_probability[origin_species] = 1.0;
 
@@ -44,7 +43,7 @@ fn local_loss_branch_rates(
     loss_species: usize,
     lambda_l: f64,
 ) -> BranchDTLRates {
-    let n = tree.nodes.len();
+    let n = tree.nodes().len();
     let mut origination_probability = vec![0.0; n];
     origination_probability[origin_species] = 1.0;
 
@@ -75,7 +74,7 @@ fn rec_tree_signature(rec_tree: &RecTree) -> RecTreeSignature {
     RecTreeSignature {
         nodes: rec_tree
             .gene_tree
-            .nodes
+            .nodes()
             .iter()
             .map(|node| NodeSignature {
                 name: node.name.clone(),
@@ -149,7 +148,7 @@ fn dtl_event_signatures(events: &[DTLEvent]) -> Vec<String> {
 fn extant_leaf_species(rec_tree: &RecTree) -> BTreeSet<String> {
     rec_tree
         .gene_tree
-        .nodes
+        .nodes()
         .iter()
         .enumerate()
         .filter_map(|(idx, node)| {
@@ -158,7 +157,7 @@ fn extant_leaf_species(rec_tree: &RecTree) -> BTreeSet<String> {
                 && rec_tree.event_mapping[idx] == Event::Leaf
             {
                 rec_tree.node_mapping[idx]
-                    .map(|species| rec_tree.species_tree.nodes[species].name.clone())
+                    .map(|species| rec_tree.species_tree.nodes()[species].name.clone())
             } else {
                 None
             }

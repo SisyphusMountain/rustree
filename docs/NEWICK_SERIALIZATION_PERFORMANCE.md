@@ -14,8 +14,9 @@ They should be treated as directional rather than portable benchmark claims.
 
 ## Implemented Changes
 
-`FlatTree::to_newick()` previously converted the flat tree into a recursive
-`Node` tree and then serialized that recursive copy. The optimized path now:
+`FlatTree::to_newick()` originally converted the flat tree into a recursive
+`Node` tree and serialized that copy. `Node` has since been removed from the
+crate entirely; the current path:
 
 - Serializes directly from `FlatTree` indices.
 - Builds a preallocated byte buffer and converts it to `String` at the end.
@@ -24,16 +25,19 @@ They should be treated as directional rather than portable benchmark claims.
 - Falls back to Rust's standard `"{:.6}"` formatter for unusual values and
   half-way rounding cases, preserving byte-for-byte compatibility.
 - Uses a three-digit lookup table for faster fractional decimal output.
-- Adds `FlatTree::write_newick<W: Write>()`.
+- Adds `FlatTree::write_newick<W: Write>()` and the terminator-inclusive
+  `to_newick_record()` / `write_newick_record()`.
 - Updates Python and R `save_newick` bindings to use the faster writer path.
-- Adds tests comparing optimized flat-tree output to the previous
-  `tree.to_node().to_newick()` behavior.
+- Walks the arena with an explicit stack rather than recursing, so serialization
+  depth is bounded by heap and a cyclic arena is reported instead of hanging.
+- Asserts the output equals `format!("{:.6}", length)` for every branch length,
+  which is the invariant the fast formatter must preserve.
 
 Measured effect:
 
 | Path | Time |
 | --- | ---: |
-| Previous `FlatTree -> Node -> Newick` construction | `~0.68-0.74 s` |
+| Original `FlatTree -> Node -> Newick` construction | `~0.68-0.74 s` |
 | Optimized Newick string construction | `~0.226 s` |
 | Optimized construction plus file write | `~0.23 s` |
 

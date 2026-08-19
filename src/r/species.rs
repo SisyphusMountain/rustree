@@ -92,22 +92,17 @@ fn simulate_species_tree_r(n: i32, lambda: f64, mu: f64, seed: Robj) -> Result<L
 
 /// Parse a Newick string into a species tree.
 ///
+/// Uses the shared parse/normalise path
+/// ([`crate::bindings_common::parse_newick_normalized`]): the root stem length
+/// is zeroed before depths are assigned, matching Python's
+/// `parse_species_tree`.
+///
 /// @param newick_str A Newick formatted string
 /// @return A list containing the tree data
 /// @export
 #[extendr]
 fn parse_newick_r(newick_str: &str) -> Result<List> {
-    use crate::newick::parse_newick;
-
-    let mut nodes =
-        parse_newick(newick_str).map_err(|e| format!("Failed to parse Newick: {}", e))?;
-
-    let mut root = nodes.pop().ok_or("No tree found in Newick string")?;
-
-    root.zero_root_length();
-    root.assign_depths(0.0);
-    let tree = root.to_flat_tree();
-
+    let tree = parse_newick_to_flattree(newick_str)?;
     Ok(flattree_to_rlist(&tree))
 }
 
@@ -119,8 +114,8 @@ fn parse_newick_r(newick_str: &str) -> Result<List> {
 #[extendr]
 fn tree_to_newick_r(tree_list: List) -> Result<String> {
     let tree = rlist_to_flattree(&tree_list)?;
-    let nwk = tree.to_newick()?;
-    Ok(nwk + ";")
+    let nwk = tree.to_newick_record()?;
+    Ok(nwk)
 }
 
 /// Get the number of leaves in a tree.
@@ -276,7 +271,7 @@ fn simulate_species_tree_ape_r(
 #[extendr]
 fn name_internal_nodes_r(tree_list: List) -> Result<List> {
     let mut tree = rlist_to_flattree(&tree_list)?;
-    tree.name_internal_nodes()?;
+    tree.assign_missing_internal_node_names()?;
     Ok(flattree_to_rlist(&tree))
 }
 
@@ -316,8 +311,8 @@ fn gene_tree_num_extant_r(gene_tree_list: List) -> Result<i32> {
 #[extendr]
 fn gene_tree_to_newick_r(gene_tree_list: List) -> Result<String> {
     let (gene_tree, _, _, _) = rlist_to_genetree(&gene_tree_list)?;
-    let nwk = gene_tree.to_newick()?;
-    Ok(nwk + ";")
+    let nwk = gene_tree.to_newick_record()?;
+    Ok(nwk)
 }
 
 /// Export a gene tree to RecPhyloXML format.
@@ -329,6 +324,7 @@ fn gene_tree_to_newick_r(gene_tree_list: List) -> Result<String> {
 fn gene_tree_to_xml_r(gene_tree_list: List) -> Result<String> {
     let (gene_tree, species_tree, node_mapping, event_mapping) =
         rlist_to_genetree(&gene_tree_list)?;
-    let rec_tree = RecTree::new_owned(species_tree, gene_tree, node_mapping, event_mapping);
+    let rec_tree = RecTree::try_new_owned(species_tree, gene_tree, node_mapping, event_mapping)
+        .map_err(|e| Error::Other(e.to_string()))?;
     Ok(rec_tree.to_xml())
 }

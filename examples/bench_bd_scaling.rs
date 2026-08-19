@@ -41,7 +41,7 @@ fn main() {
             let elapsed = start.elapsed().as_secs_f64();
 
             total_time += elapsed;
-            total_nodes += tree.nodes.len();
+            total_nodes += tree.nodes().len();
         }
 
         let avg_time = total_time / runs_per_size as f64;

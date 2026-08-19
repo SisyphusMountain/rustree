@@ -3,6 +3,7 @@
 use crate::bd::{generate_events_from_tree, BDEvent, TreeEvent};
 use crate::error::RustreeError;
 use crate::node::{Event, FlatNode, FlatTree, RecTree};
+use crate::simulation::utils::sample_weighted;
 use rand::Rng;
 use std::sync::Arc;
 
@@ -280,39 +281,27 @@ pub(crate) fn select_transfer_recipient_assortative<R: Rng>(
     let time_idx = find_time_index(depths, event_time);
     let contemporaries = &contemporaneity[time_idx];
 
-    // Compute total weight over eligible recipients
-    let mut total_weight = 0.0;
-    for &sp in contemporaries {
-        if sp != donor {
-            let lca_depth = lca_depths[donor][sp];
-            let distance = 2.0 * (event_time - lca_depth);
-            total_weight += (-alpha * distance).exp();
+    // The donor gets weight 0, which `sample_weighted` skips: a lineage cannot
+    // transfer to itself, and a zero-weight item is never selected (not even by
+    // the fallback).
+    let weight = |sp: usize| {
+        if sp == donor {
+            0.0
+        } else {
+            let distance = 2.0 * (event_time - lca_depths[donor][sp]);
+            (-alpha * distance).exp()
         }
-    }
+    };
 
-    if total_weight <= 0.0 {
-        return None;
-    }
+    let total_weight: f64 = contemporaries.iter().map(|&sp| weight(sp)).sum();
 
-    // Sample from weighted distribution
-    let threshold: f64 = rng.gen::<f64>() * total_weight;
-    let mut cumulative = 0.0;
-    let mut last_eligible = None;
-
-    for &sp in contemporaries {
-        if sp != donor {
-            let lca_depth = lca_depths[donor][sp];
-            let distance = 2.0 * (event_time - lca_depth);
-            cumulative += (-alpha * distance).exp();
-            last_eligible = Some(sp);
-            if cumulative >= threshold {
-                return Some(sp);
-            }
-        }
-    }
-
-    // Fallback to last eligible recipient
-    last_eligible
+    sample_weighted(
+        contemporaries.iter().copied(),
+        |&sp| weight(sp),
+        total_weight,
+        rng,
+    )
+    .map(|(sp, _)| sp)
 }
 
 /// Maps a time value to the index of the time subdivision interval containing it.
@@ -409,10 +398,7 @@ pub(crate) fn finalize_simulation(
             RustreeError::Simulation("gene tree must have at least one root node".to_string())
         })?;
 
-    let gene_tree = FlatTree {
-        nodes: final_gene_nodes,
-        root: root_idx,
-    };
+    let gene_tree = FlatTree::try_new(final_gene_nodes, root_idx)?;
 
     RecTree::try_new(species_tree, gene_tree, final_node_mapping, event_mapping)
 }

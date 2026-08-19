@@ -4,16 +4,14 @@
 // without accumulating all trees in memory. Supports chainable convenience
 // methods like .save_xml(), .save_newick(), and .collect_all().
 
-use crate::bd::TreeEvent;
 use crate::error::RustreeError;
-use crate::node::{FlatTree, RecTree};
+use crate::node::RecTree;
 use rand::Rng;
-use std::sync::Arc;
 
 use super::event::DTLEvent;
 use super::gillespie::simulate_dtl_gillespie;
-pub(crate) use super::utils::PreparedDtlRuntime;
-use super::utils::{count_extant_genes, PreparedDtlSimulation};
+use super::utils::count_extant_genes;
+pub(crate) use super::utils::PreparedDtlSimulation;
 use super::DTLConfig;
 
 pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
@@ -29,9 +27,9 @@ pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 ///
 /// ```no_run
 /// use rustree::dtl::{simulate_dtl, DTLConfig};
-/// # use rustree::node::FlatTree;
+/// # use rustree::parse_newick;
 /// # use rand::SeedableRng;
-/// # let species_tree = FlatTree { nodes: vec![], root: 0 };
+/// # let species_tree = parse_newick("(A,B);").unwrap();
 /// # let mut rng = rand::rngs::StdRng::seed_from_u64(42);
 /// let config = DTLConfig::per_gene(0.2, 0.2, 0.1).unwrap();
 ///
@@ -42,13 +40,7 @@ pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 ///     .unwrap();
 /// ```
 pub struct DtlSimIter<'a, R: Rng> {
-    // Pre-computed state (owned)
-    species_arc: Arc<FlatTree>,
-    species_events: Vec<TreeEvent>,
-    depths: Vec<f64>,
-    contemporaneity: Vec<Vec<usize>>,
-    lca_depths: Option<Vec<Vec<f64>>>,
-    runtime: PreparedDtlRuntime,
+    prepared: PreparedDtlSimulation,
     // Simulation parameters
     origin_species: usize,
     config: DTLConfig,
@@ -70,12 +62,7 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
         rng: &'a mut R,
     ) -> Self {
         DtlSimIter {
-            species_arc: prepared.species_tree,
-            species_events: prepared.species_events,
-            depths: prepared.depths,
-            contemporaneity: prepared.contemporaneity,
-            lca_depths: prepared.lca_depths,
-            runtime: prepared.runtime,
+            prepared,
             origin_species,
             config,
             n_simulations,
@@ -113,7 +100,7 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
         let width = digit_width(self.n_simulations);
         for (i, result) in self.enumerate() {
             let (rec_tree, _events) = result?;
-            let newick = rec_tree.gene_tree.to_newick()?;
+            let newick = rec_tree.gene_tree.to_newick_record()?;
             let path = format!("{}/gene_{:0>width$}.nwk", dir, i, width = width);
             std::fs::write(&path, &newick)?;
         }
@@ -149,6 +136,13 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
 impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
     type Item = Result<(RecTree, Vec<DTLEvent>), RustreeError>;
 
+    /// Runs one Gillespie simulation per call.
+    ///
+    /// The iterator is fused on error: an error is yielded once and every
+    /// later call returns `None`. Without that, a consumer that logs the error
+    /// and keeps iterating (rather than short-circuiting with `?`, as
+    /// `collect_all` and `save_xml` do) would re-run the same failing
+    /// simulation forever.
     fn next(&mut self) -> Option<Self::Item> {
         if self.completed >= self.n_simulations {
             return None;
@@ -158,14 +152,9 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
 
         loop {
             let result = simulate_dtl_gillespie(
-                &self.species_arc,
-                &self.species_events,
-                &self.depths,
-                &self.contemporaneity,
-                self.lca_depths.as_deref(),
+                &self.prepared,
                 self.origin_species,
                 &self.config,
-                &self.runtime,
                 &mut *self.rng,
             );
 
@@ -186,6 +175,8 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
                                 self.config.lambda_d, self.config.lambda_t, self.config.lambda_l
                             )
                         };
+                        // Fuse: this error ends the stream.
+                        self.completed = self.n_simulations;
                         return Some(Err(RustreeError::Simulation(format!(
                             "Failed to generate a gene tree with extant genes after {} attempts. \
                              {}",
@@ -193,7 +184,11 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
                         ))));
                     }
                 }
-                Err(e) => return Some(Err(e)),
+                Err(e) => {
+                    // Fuse: this error ends the stream.
+                    self.completed = self.n_simulations;
+                    return Some(Err(e));
+                }
             }
         }
     }
@@ -204,11 +199,107 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
     }
 }
 
-/// Compute the number of digits needed to represent n (for zero-padded filenames).
-fn digit_width(n: usize) -> usize {
-    if n == 0 {
-        1
-    } else {
-        ((n as f64).log10().floor() as usize) + 1
+/// Width of the zero-padded index used in filenames for `n` simulations.
+///
+/// Indices run `0..n`, so the widest one is `n - 1`: `n = 10_000` yields width
+/// 4 (`gene_0000.xml` .. `gene_9999.xml`), not 5.
+pub(crate) fn digit_width(n: usize) -> usize {
+    n.saturating_sub(1).checked_ilog10().unwrap_or(0) as usize + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bd::BDEvent;
+    use crate::node::{FlatNode, FlatTree};
+    use crate::simulation::dtl::{simulate_dtl, DTLConfig};
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
+    #[test]
+    fn digit_width_matches_the_widest_index() {
+        // (n_simulations, expected width) -- width must fit the index `n - 1`.
+        for (n, expected) in [
+            (0usize, 1usize),
+            (1, 1),
+            (2, 1),
+            (9, 1),
+            (10, 1),
+            (11, 2),
+            (99, 2),
+            (100, 2),
+            (101, 3),
+            (1_000, 3),
+            (10_000, 4),
+            (10_001, 5),
+        ] {
+            assert_eq!(digit_width(n), expected, "digit_width({n})");
+        }
+    }
+
+    /// A one-species tree whose only species goes extinct, so no simulation on
+    /// it can ever produce an extant gene.
+    fn doomed_species_tree() -> FlatTree {
+        FlatTree {
+            nodes: vec![FlatNode {
+                name: "A".to_string(),
+                left_child: None,
+                right_child: None,
+                parent: None,
+                depth: Some(1.0),
+                length: 1.0,
+                bd_event: Some(BDEvent::Extinction),
+            }],
+            root: 0,
+        }
+    }
+
+    #[test]
+    fn iterator_fuses_after_an_error() {
+        let tree = doomed_species_tree();
+        let mut rng = StdRng::seed_from_u64(42);
+        let config = DTLConfig::per_gene(0.0, 0.0, 0.0).unwrap();
+
+        // `require_extant = true` on a tree with no extant species always
+        // exhausts MAX_EXTANT_ATTEMPTS.
+        let iter = simulate_dtl(&tree, &config, 3, true, &mut rng).unwrap();
+
+        // Consume with a plain `for` loop -- the shape that used to hang.
+        let mut errors = 0;
+        let mut items = 0;
+        for result in iter {
+            items += 1;
+            assert!(result.is_err(), "expected the doomed tree to fail");
+            errors += 1;
+            // Bound the loop so a regression fails instead of hanging forever.
+            assert!(items <= 8, "iterator did not terminate after an error");
+        }
+
+        assert_eq!(errors, 1, "the error should be yielded exactly once");
+    }
+
+    #[test]
+    fn size_hint_is_zero_once_the_iterator_has_fused() {
+        let tree = doomed_species_tree();
+        let mut rng = StdRng::seed_from_u64(42);
+        let config = DTLConfig::per_gene(0.0, 0.0, 0.0).unwrap();
+        let mut iter = simulate_dtl(&tree, &config, 3, true, &mut rng).unwrap();
+
+        assert_eq!(iter.size_hint(), (3, Some(3)));
+        assert!(iter.next().unwrap().is_err());
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn collect_all_still_propagates_the_error() {
+        let tree = doomed_species_tree();
+        let mut rng = StdRng::seed_from_u64(42);
+        let config = DTLConfig::per_gene(0.0, 0.0, 0.0).unwrap();
+        let err = simulate_dtl(&tree, &config, 3, true, &mut rng)
+            .unwrap()
+            .collect_all()
+            .unwrap_err();
+        assert!(err.to_string().contains("extant"), "got {err}");
     }
 }

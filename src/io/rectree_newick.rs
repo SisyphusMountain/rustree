@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::error::RustreeError;
-use crate::newick::parse_newick;
 use crate::node::{Event, RecTree};
 
 /// Errors produced while building a [`RecTree`] from Newick plus annotations.
@@ -29,12 +28,8 @@ use crate::node::{Event, RecTree};
 pub enum ReconciliationError {
     /// The species Newick string could not be parsed.
     SpeciesNewick(String),
-    /// The species Newick parsed but contained no tree.
-    EmptySpeciesNewick,
     /// The gene Newick string could not be parsed.
     GeneNewick(String),
-    /// The gene Newick parsed but contained no tree.
-    EmptyGeneNewick,
     /// A gene node is mapped to a species name absent from the species tree.
     UnknownSpecies {
         /// The species name that could not be resolved.
@@ -64,13 +59,9 @@ impl fmt::Display for ReconciliationError {
             ReconciliationError::SpeciesNewick(msg) => {
                 write!(f, "Failed to parse species Newick: {msg}")
             }
-            ReconciliationError::EmptySpeciesNewick => {
-                write!(f, "No tree found in species Newick")
-            }
             ReconciliationError::GeneNewick(msg) => {
                 write!(f, "Failed to parse gene Newick: {msg}")
             }
-            ReconciliationError::EmptyGeneNewick => write!(f, "No tree found in gene Newick"),
             ReconciliationError::UnknownSpecies { species, gene_node } => write!(
                 f,
                 "Species '{species}' (mapped from gene node '{gene_node}') not found in species tree"
@@ -96,10 +87,9 @@ impl std::error::Error for ReconciliationError {
 impl From<ReconciliationError> for RustreeError {
     fn from(err: ReconciliationError) -> Self {
         match err {
-            ReconciliationError::SpeciesNewick(_)
-            | ReconciliationError::EmptySpeciesNewick
-            | ReconciliationError::GeneNewick(_)
-            | ReconciliationError::EmptyGeneNewick => RustreeError::Parse(err.to_string()),
+            ReconciliationError::SpeciesNewick(_) | ReconciliationError::GeneNewick(_) => {
+                RustreeError::Parse(err.to_string())
+            }
             ReconciliationError::UnknownSpecies { .. }
             | ReconciliationError::InvalidEventCode { .. } => {
                 RustreeError::Validation(err.to_string())
@@ -148,9 +138,9 @@ impl RecTree {
     /// with equal input yields byte-identical trees and mappings.
     ///
     /// # Errors
-    /// Returns a [`ReconciliationError`] if either Newick string fails to parse
-    /// or is empty, if a gene node maps to an unknown species, or if an event
-    /// code is outside 0..=4.
+    /// Returns a [`ReconciliationError`] if either Newick string fails to parse,
+    /// if a gene node maps to an unknown species, or if an event code is outside
+    /// 0..=4.
     pub fn from_newick_annotations(
         sp_newick: &str,
         g_newick: &str,
@@ -158,13 +148,8 @@ impl RecTree {
         node_events: &HashMap<String, i32>,
     ) -> Result<Self, ReconciliationError> {
         // Parse species tree
-        let mut sp_nodes = parse_newick(sp_newick)
+        let sp_tree = crate::newick::parse_newick_normalized(sp_newick)
             .map_err(|e| ReconciliationError::SpeciesNewick(e.to_string()))?;
-        let sp_root = sp_nodes
-            .pop()
-            .ok_or(ReconciliationError::EmptySpeciesNewick)?;
-        let mut sp_tree = sp_root.to_flat_tree();
-        sp_tree.assign_depths();
 
         // Build species name -> index map
         let sp_name_to_idx: HashMap<&str, usize> = sp_tree
@@ -175,11 +160,8 @@ impl RecTree {
             .collect();
 
         // Parse gene tree
-        let mut g_nodes =
-            parse_newick(g_newick).map_err(|e| ReconciliationError::GeneNewick(e.to_string()))?;
-        let g_root = g_nodes.pop().ok_or(ReconciliationError::EmptyGeneNewick)?;
-        let mut g_tree = g_root.to_flat_tree();
-        g_tree.assign_depths();
+        let g_tree = crate::newick::parse_newick_normalized(g_newick)
+            .map_err(|e| ReconciliationError::GeneNewick(e.to_string()))?;
 
         let n_gene_nodes = g_tree.nodes.len();
 

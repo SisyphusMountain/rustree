@@ -13,7 +13,7 @@ fn main() {
     let mut rng = StdRng::seed_from_u64(42);
     let (mut species_tree, _) = simulate_bd_tree_bwd(1000, 1.0, 0.0, &mut rng).unwrap();
     species_tree.assign_depths();
-    println!("  ✓ Generated {} species\n", species_tree.nodes.len());
+    println!("  ✓ Generated {} species\n", species_tree.nodes().len());
 
     let n_trees = 1000;
     let mut rng = StdRng::seed_from_u64(123);
@@ -36,7 +36,7 @@ fn main() {
         .unwrap()
         .single()
         .unwrap();
-        total_nodes += rec_tree.gene_tree.nodes.len();
+        total_nodes += rec_tree.gene_tree.nodes().len();
         total_events += events.len();
     }
 
@@ -83,13 +83,13 @@ fn main() {
     for _ in 0..n_trees {
         for _ in 0..(total_nodes / n_trees) {
             // Simulate typical lookups during DTL
-            let species_idx = species_tree.root % species_tree.nodes.len();
+            let species_idx = species_tree.root() % species_tree.nodes().len();
             lookup_count += 1;
 
             // Traverse down
-            if let Some(_left) = species_tree.nodes[species_idx].left_child {
+            if let Some(_left) = species_tree.nodes()[species_idx].left_child {
                 lookup_count += 1;
-                if let Some(_right) = species_tree.nodes[species_idx].right_child {
+                if let Some(_right) = species_tree.nodes()[species_idx].right_child {
                     lookup_count += 1;
                 }
             }

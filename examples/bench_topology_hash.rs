@@ -191,7 +191,7 @@ fn run_case(case: BenchmarkCase) {
         return;
     }
 
-    let total_nodes: usize = extant_trees.iter().map(|tree| tree.nodes.len()).sum();
+    let total_nodes: usize = extant_trees.iter().map(|tree| tree.nodes().len()).sum();
 
     let labeled_start = Instant::now();
     let labeled_hashes: Vec<u64> = extant_trees

@@ -5,15 +5,11 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::process::Command;
 use std::sync::Arc;
 
 use crate::dtl::{prepare_simulation, simulate_dtl, BranchDTLRates, DTLConfig};
 use crate::node::{FlatTree, RecTree};
-use crate::sampling::{
-    extract_extant_subtree, extract_induced_subtree_by_names, find_leaf_indices_by_names,
-    mark_nodes_postorder, NodeMark,
-};
+use crate::sampling::{extract_extant_subtree, extract_induced_subtree_by_names};
 use crate::simulation::dtl::gillespie::DTLMode;
 
 use super::forest::PyGeneForest;
@@ -158,27 +154,38 @@ pub struct PySpeciesTree {
 /// happens once, in `PyDtlRequest::to_config`; these three only pick an output
 /// shape off the returned iterator.
 impl PySpeciesTree {
+    /// Simulation can retry up to `MAX_EXTANT_ATTEMPTS` times, so the GIL is
+    /// released for the duration: other Python threads keep running and
+    /// Ctrl-C is delivered as soon as the call returns.
     fn run_single(
         &self,
+        py: Python<'_>,
         request: &PyDtlRequest,
         mode: DTLMode,
         seed: Option<u64>,
     ) -> PyResult<PyGeneTree> {
         let mut rng = init_rng(seed);
         let config = request.to_config(mode)?;
+        let tree = Arc::clone(&self.tree);
+        let require_extant = request.require_extant;
 
-        let (mut rec_tree, events) =
-            simulate_dtl(&self.tree, &config, 1, request.require_extant, &mut rng)
-                .and_then(|it| it.single())
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        // Nothing inside the closure touches a Python object.
+        let (mut rec_tree, events) = py
+            .allow_threads(|| {
+                simulate_dtl(&tree, &config, 1, require_extant, &mut rng).and_then(|it| it.single())
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         rec_tree.species_tree = Arc::clone(&self.tree);
         rec_tree.dtl_events = Some(events);
         Ok(PyGeneTree { rec_tree })
     }
 
+    /// `n` is caller-controlled and unbounded, so the GIL is released for the
+    /// whole batch; nothing inside the closure touches a Python object.
     fn run_batch(
         &self,
+        py: Python<'_>,
         request: &PyDtlRequest,
         mode: DTLMode,
         n: usize,
@@ -186,11 +193,15 @@ impl PySpeciesTree {
     ) -> PyResult<PyGeneForest> {
         let mut rng = init_rng(seed);
         let config = request.to_config(mode)?;
+        let tree = Arc::clone(&self.tree);
+        let require_extant = request.require_extant;
 
-        let (rec_trees, all_events) =
-            simulate_dtl(&self.tree, &config, n, request.require_extant, &mut rng)
-                .and_then(|it| it.collect_all())
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let (rec_trees, all_events) = py
+            .allow_threads(|| {
+                simulate_dtl(&tree, &config, n, require_extant, &mut rng)
+                    .and_then(|it| it.collect_all())
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         let gene_trees: Vec<RecTree> = rec_trees
             .into_iter()
@@ -224,18 +235,14 @@ impl PySpeciesTree {
         let rng = init_rng(seed);
 
         Ok(PyDtlSimIter {
-            species_arc: prepared.species_tree,
-            species_events: prepared.species_events,
-            depths: prepared.depths,
-            contemporaneity: prepared.contemporaneity,
-            lca_depths: prepared.lca_depths,
-            runtime: prepared.runtime,
+            prepared,
             origin_species,
             config,
             n_simulations: n,
             require_extant: request.require_extant,
             rng,
             completed: 0,
+            failed: false,
         })
     }
 }
@@ -264,12 +271,13 @@ impl PySpeciesTree {
     }
 
     /// Convert the species tree to Newick format.
-    fn to_newick(&self) -> PyResult<String> {
-        let nwk = self
-            .tree
-            .to_newick()
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(nwk + ";")
+    #[pyo3(signature = (precision=None))]
+    fn to_newick(&self, precision: Option<usize>) -> PyResult<String> {
+        self.tree
+            .to_newick_record_with_precision(
+                precision.unwrap_or(crate::newick::DEFAULT_NEWICK_PRECISION),
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// Get the number of nodes in the tree.
@@ -362,6 +370,10 @@ impl PySpeciesTree {
     }
 
     /// Uniformly sample leaf names from extant species in the tree.
+    ///
+    /// Samples from the extant (`BDEvent::Leaf`) leaves; trees without
+    /// `bd_event` annotations have none, so those fall back to all structural
+    /// leaves. Both cases then share one selection path.
     #[pyo3(signature = (n=None, fraction=None, seed=None))]
     fn sample_leaf_names(
         &self,
@@ -371,42 +383,16 @@ impl PySpeciesTree {
     ) -> PyResult<Vec<String>> {
         use rand::seq::SliceRandom;
 
+        // Pick the leaf slice first, then run a single copy of the selection.
         let extant_leaves = self.tree.get_extant_leaves();
-        if extant_leaves.is_empty() {
-            // Fall back to structural leaves for trees without bd_event annotations
-            let all_leaves = self.tree.get_leaves();
-            if all_leaves.is_empty() {
-                return Err(PyValueError::new_err("Tree has no leaves"));
-            }
-            let count = match (n, fraction) {
-                (Some(n), None) => n,
-                (None, Some(f)) => {
-                    if !(0.0..=1.0).contains(&f) {
-                        return Err(PyValueError::new_err(
-                            "fraction must be between 0.0 and 1.0",
-                        ));
-                    }
-                    (all_leaves.len() as f64 * f).round() as usize
-                }
-                _ => {
-                    return Err(PyValueError::new_err(
-                        "Exactly one of 'n' or 'fraction' must be provided",
-                    ))
-                }
-            };
-            if count == 0 || count > all_leaves.len() {
-                return Err(PyValueError::new_err(format!(
-                    "Cannot sample {} leaves from {} available",
-                    count,
-                    all_leaves.len()
-                )));
-            }
-            let mut rng = init_rng(seed);
-            let names: Vec<String> = all_leaves
-                .choose_multiple(&mut rng, count)
-                .map(|n| n.name.clone())
-                .collect();
-            return Ok(names);
+        let (leaves, extant) = if extant_leaves.is_empty() {
+            (self.tree.get_leaves(), false)
+        } else {
+            (extant_leaves, true)
+        };
+
+        if leaves.is_empty() {
+            return Err(PyValueError::new_err("Tree has no leaves"));
         }
 
         let count = match (n, fraction) {
@@ -417,7 +403,7 @@ impl PySpeciesTree {
                         "fraction must be between 0.0 and 1.0",
                     ));
                 }
-                (extant_leaves.len() as f64 * f).round() as usize
+                (leaves.len() as f64 * f).round() as usize
             }
             _ => {
                 return Err(PyValueError::new_err(
@@ -425,20 +411,21 @@ impl PySpeciesTree {
                 ))
             }
         };
-        if count == 0 || count > extant_leaves.len() {
+
+        if count == 0 || count > leaves.len() {
             return Err(PyValueError::new_err(format!(
-                "Cannot sample {} leaves from {} extant leaves",
+                "Cannot sample {} leaves from {} {}",
                 count,
-                extant_leaves.len()
+                leaves.len(),
+                if extant { "extant leaves" } else { "available" }
             )));
         }
 
         let mut rng = init_rng(seed);
-        let names: Vec<String> = extant_leaves
+        Ok(leaves
             .choose_multiple(&mut rng, count)
             .map(|n| n.name.clone())
-            .collect();
-        Ok(names)
+            .collect())
     }
 
     /// Extract an induced subtree keeping only the specified leaf names.
@@ -448,6 +435,7 @@ impl PySpeciesTree {
         }
 
         let (induced_tree, _) = extract_induced_subtree_by_names(&self.tree, &names)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?
             .ok_or_else(|| PyValueError::new_err(
                 "Failed to extract induced subtree (no matching leaves found or subtree extraction failed)"
             ))?;
@@ -459,13 +447,15 @@ impl PySpeciesTree {
 
     /// Extract only extant species from the tree (remove extinct lineages).
     fn sample_extant(&self) -> PyResult<PySpeciesTree> {
-        let (extant_tree, _) = extract_extant_subtree(&self.tree).ok_or_else(|| {
-            PyValueError::new_err(
-                "No extant species found in tree. Either all lineages went extinct, \
-                 or the tree lacks bd_event annotations (trees from parse_species_tree \
-                 cannot be filtered by extinction status).",
-            )
-        })?;
+        let (extant_tree, _) = extract_extant_subtree(&self.tree)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?
+            .ok_or_else(|| {
+                PyValueError::new_err(
+                    "No extant species found in tree. Either all lineages went extinct, \
+                     or the tree lacks bd_event annotations (trees from parse_species_tree \
+                     cannot be filtered by extinction status).",
+                )
+            })?;
 
         Ok(PySpeciesTree {
             tree: Arc::new(extant_tree),
@@ -478,11 +468,8 @@ impl PySpeciesTree {
             .map_err(|e| PyValueError::new_err(format!("Failed to write Newick file: {}", e)))?;
         let mut writer = BufWriter::new(file);
         self.tree
-            .write_newick(&mut writer)
+            .write_newick_record(&mut writer)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        writer
-            .write_all(b";")
-            .map_err(|e| PyValueError::new_err(format!("Failed to write Newick file: {}", e)))?;
         writer
             .flush()
             .map_err(|e| PyValueError::new_err(format!("Failed to write Newick file: {}", e)))?;
@@ -500,6 +487,7 @@ impl PySpeciesTree {
     #[allow(clippy::too_many_arguments)]
     fn to_svg(
         &self,
+        py: Python<'_>,
         filepath: Option<&str>,
         open_browser: bool,
         internal_names: bool,
@@ -514,99 +502,63 @@ impl PySpeciesTree {
         has_descendant_color: &str,
         discard_color: &str,
     ) -> PyResult<String> {
-        let marking_nodes = sampled_species_names.is_some();
+        use crate::bindings_common::{
+            color_svg_text, sampled_node_marks, NodeMarkPalette, SvgTextClass, ThirdkindJob,
+            ThirdkindOptions,
+        };
 
-        let temp_dir = std::env::temp_dir();
-        let nwk_path = temp_dir.join("rustree_species_temp.nwk");
-        let svg_path = temp_dir.join("rustree_species_temp.svg");
-        let conf_path = temp_dir.join("rustree_species_thirdkind.conf");
+        let marks = sampled_species_names
+            .as_deref()
+            .map(|names| sampled_node_marks(&self.tree, names));
+        let palette = NodeMarkPalette {
+            keep: keep_color,
+            has_descendant: has_descendant_color,
+            discard: discard_color,
+        };
+        let newick = self.to_newick(None)?;
 
-        // Write Newick to temp file
-        let newick = self.to_newick()?;
-        fs::write(&nwk_path, &newick)
-            .map_err(|e| PyValueError::new_err(format!("Failed to write temp Newick: {}", e)))?;
-
-        // Build thirdkind config file
-        let mut conf_lines = Vec::new();
+        let mut options = ThirdkindOptions::default();
         if let Some(c) = color {
-            conf_lines.push(format!("single_gene_color:{}", c));
+            options.config("single_gene_color", c);
         }
         if let Some(s) = fontsize {
-            conf_lines.push(format!("gene_police_size:{}", s));
+            options.config("gene_police_size", s);
         }
-        fs::write(&conf_path, conf_lines.join("\n"))
-            .map_err(|e| PyValueError::new_err(format!("Failed to write config file: {}", e)))?;
-
-        // Call thirdkind
-        let mut cmd = Command::new("thirdkind");
-        cmd.arg("--input-file")
-            .arg(&nwk_path)
-            .arg("-o")
-            .arg(&svg_path)
-            .arg("-c")
-            .arg(&conf_path);
-
-        if internal_names || marking_nodes {
-            cmd.arg("-i");
-        }
-        if open_browser {
-            cmd.arg("-b");
-        }
-        if landscape {
-            cmd.arg("-L");
-        }
+        options.flag(internal_names || marks.is_some(), "-i");
+        options.flag(open_browser, "-b");
+        options.flag(landscape, "-L");
         if let Some(c) = color {
-            cmd.arg("-C").arg(c);
+            options.argument("-C", c);
         }
         if let Some(t) = thickness {
-            cmd.arg("-z").arg(t.to_string());
+            options.argument("-z", t);
         }
         if let Some(s) = symbol_size {
-            cmd.arg("-k").arg(s.to_string());
+            options.argument("-k", s);
         }
         if let Some(c) = background {
-            cmd.arg("-Q").arg(c);
+            options.argument("-Q", c);
         }
 
-        let output = cmd.output().map_err(|e| {
-            PyValueError::new_err(format!(
-                "Failed to run thirdkind. Is it installed? (`cargo install thirdkind`)\nError: {}",
-                e
-            ))
-        })?;
+        let (config, args) = options.into_parts();
+        let mut svg = py
+            .allow_threads(|| {
+                crate::bindings_common::run_thirdkind(
+                    &ThirdkindJob::newick(&newick)
+                        .with_config(&config)
+                        .with_args(args),
+                )
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PyValueError::new_err(format!(
-                "thirdkind failed: {}",
-                stderr
-            )));
-        }
-
-        let mut svg = fs::read_to_string(&svg_path)
-            .map_err(|e| PyValueError::new_err(format!("Failed to read SVG output: {}", e)))?;
-
-        // Post-process SVG to color node labels by NodeMark
-        if let Some(ref names) = sampled_species_names {
-            let keep_indices = find_leaf_indices_by_names(&self.tree, names);
-            let mut marks = vec![NodeMark::Discard; self.tree.nodes.len()];
-            mark_nodes_postorder(&self.tree, self.tree.root, &keep_indices, &mut marks);
-
+        if let Some(marks) = marks {
             for (idx, node) in self.tree.nodes.iter().enumerate() {
-                let node_color = match marks[idx] {
-                    NodeMark::Keep => keep_color,
-                    NodeMark::HasDescendant => has_descendant_color,
-                    NodeMark::Discard => discard_color,
-                };
-                let new_attr = format!("class=\"gene\" style=\"fill: {}\"", node_color);
-                let search = "class=\"gene\"";
-                let name_pattern = format!("\n{}\n</text>", node.name);
-                if let Some(pos) = svg.find(&name_pattern) {
-                    if let Some(class_start) = svg[..pos].rfind(search) {
-                        let class_end = class_start + search.len();
-                        svg = format!("{}{}{}", &svg[..class_start], &new_attr, &svg[class_end..]);
-                    }
-                }
+                color_svg_text(
+                    &mut svg,
+                    &node.name,
+                    SvgTextClass::Exact("gene"),
+                    palette.color(marks[idx]),
+                );
             }
         }
 
@@ -614,10 +566,6 @@ impl PySpeciesTree {
             fs::write(path, &svg)
                 .map_err(|e| PyValueError::new_err(format!("Failed to write SVG file: {}", e)))?;
         }
-
-        let _ = fs::remove_file(&nwk_path);
-        let _ = fs::remove_file(&svg_path);
-        let _ = fs::remove_file(&conf_path);
 
         Ok(svg)
     }
@@ -647,6 +595,7 @@ impl PySpeciesTree {
         discard_color: &str,
     ) -> PyResult<PyObject> {
         let svg = self.to_svg(
+            py,
             None,
             false,
             internal_names,
@@ -737,44 +686,19 @@ impl PySpeciesTree {
         use crate::bd::{generate_events_from_tree, generate_events_with_extinction};
         use pyo3::types::PyDict;
 
-        let mut events = match eps {
+        let events = match eps {
             Some(eps) => generate_events_with_extinction(&self.tree, eps),
             None => generate_events_from_tree(&self.tree),
         }
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        events.sort_by(|a, b| a.time.total_cmp(&b.time));
-
-        let mut times = Vec::new();
-        let mut lineages = Vec::new();
-
-        let n_extant = self
-            .tree
-            .nodes
-            .iter()
-            .filter(|n| n.left_child.is_none() && n.right_child.is_none())
-            .count();
-
-        let mut current_lineages = n_extant;
-        times.push(0.0);
-        lineages.push(current_lineages);
-
-        for event in events.iter() {
-            match event.event_type.as_str() {
-                "Leaf" => {
-                    continue;
-                }
-                "Extinction" => {
-                    current_lineages += 1;
-                }
-                "Speciation" => {
-                    current_lineages -= 1;
-                }
-                _ => continue,
-            }
-            times.push(event.time);
-            lineages.push(current_lineages);
-        }
+        // `ltt_series` owns the axis and counting contract: times run from the
+        // present at 0 backwards, and the series starts at the *extant*
+        // lineage count (extinct tips are re-added as the walk passes their
+        // extinction, so counting them up front would end the series at
+        // `1 + extinctions` instead of at the root's single lineage).
+        let (times, lineages) = crate::bindings_common::ltt_series(&events)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         let dict = PyDict::new(py);
         dict.set_item("times", times)?;
@@ -846,7 +770,7 @@ impl PySpeciesTree {
             replacement_transfer,
             require_extant,
         )?;
-        self.run_single(&request, DTLMode::PerGene, seed)
+        self.run_single(lambda_d.py(), &request, DTLMode::PerGene, seed)
     }
 
     /// Simulate multiple gene trees efficiently with shared pre-computed data.
@@ -874,7 +798,7 @@ impl PySpeciesTree {
             replacement_transfer,
             require_extant,
         )?;
-        self.run_batch(&request, DTLMode::PerGene, n, seed)
+        self.run_batch(lambda_d.py(), &request, DTLMode::PerGene, n, seed)
     }
 
     /// Simulate a gene tree using the Zombi-style per-species DTL model.
@@ -901,7 +825,7 @@ impl PySpeciesTree {
             replacement_transfer,
             require_extant,
         )?;
-        self.run_single(&request, DTLMode::PerSpecies, seed)
+        self.run_single(lambda_d.py(), &request, DTLMode::PerSpecies, seed)
     }
 
     /// Simulate multiple gene trees using the Zombi-style per-species DTL model.
@@ -929,7 +853,7 @@ impl PySpeciesTree {
             replacement_transfer,
             require_extant,
         )?;
-        self.run_batch(&request, DTLMode::PerSpecies, n, seed)
+        self.run_batch(lambda_d.py(), &request, DTLMode::PerSpecies, n, seed)
     }
 
     /// Create a lazy iterator that generates gene trees one at a time (per-gene-copy model).
@@ -1159,11 +1083,12 @@ impl PySpeciesTree {
 
         // Build the sampled tree once so we can resolve sampled-side indices to names.
         let (sampled_tree, _) = extract_induced_subtree_by_names(&self.tree, &sampled_leaf_names)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?
             .ok_or_else(|| {
-            PyValueError::new_err(
-                "Failed to extract induced subtree from sampled_leaf_names".to_string(),
-            )
-        })?;
+                PyValueError::new_err(
+                    "Failed to extract induced subtree from sampled_leaf_names".to_string(),
+                )
+            })?;
 
         let time: Vec<f64> = induced.iter().map(|t| t.time).collect();
         let gene_id: Vec<usize> = induced.iter().map(|t| t.gene_id).collect();

@@ -6,24 +6,14 @@ use rand::rngs::StdRng;
 use std::fs;
 use std::sync::Arc;
 
-use crate::bd::TreeEvent;
 use crate::dtl::{count_extant_genes, DTLConfig, DTLMode};
 use crate::error::RustreeError;
-use crate::node::{FlatTree, RecTree};
+use crate::node::RecTree;
 use crate::simulation::dtl::gillespie::simulate_dtl_gillespie;
-use crate::simulation::dtl::stream::{PreparedDtlRuntime, MAX_EXTANT_ATTEMPTS};
+use crate::simulation::dtl::stream::{digit_width, PreparedDtlSimulation, MAX_EXTANT_ATTEMPTS};
 
 use super::forest::PyGeneForest;
 use super::gene_tree::PyGeneTree;
-
-/// Compute the number of digits needed to represent n (for zero-padded filenames).
-pub(crate) fn digit_width(n: usize) -> usize {
-    if n == 0 {
-        1
-    } else {
-        ((n as f64).log10().floor() as usize) + 1
-    }
-}
 
 /// Lazy iterator for DTL gene tree simulation.
 ///
@@ -58,13 +48,7 @@ pub(crate) fn digit_width(n: usize) -> usize {
 /// ```
 #[pyclass]
 pub struct PyDtlSimIter {
-    // Pre-computed state (owned)
-    pub(crate) species_arc: Arc<FlatTree>,
-    pub(crate) species_events: Vec<TreeEvent>,
-    pub(crate) depths: Vec<f64>,
-    pub(crate) contemporaneity: Vec<Vec<usize>>,
-    pub(crate) lca_depths: Option<Vec<Vec<f64>>>,
-    pub(crate) runtime: PreparedDtlRuntime,
+    pub(crate) prepared: PreparedDtlSimulation,
     // Simulation parameters
     pub(crate) origin_species: usize,
     pub(crate) config: DTLConfig,
@@ -73,6 +57,9 @@ pub struct PyDtlSimIter {
     // Mutable state
     pub(crate) rng: StdRng,
     pub(crate) completed: usize,
+    /// Set once a simulation has failed. Fuses the iterator without pretending
+    /// the remaining simulations completed, which `completed` alone would.
+    pub(crate) failed: bool,
 }
 
 impl PyDtlSimIter {
@@ -80,22 +67,22 @@ impl PyDtlSimIter {
     ///
     /// Retries if `require_extant` is true and the tree has no extant genes.
     /// Returns `None` when all requested simulations have been completed.
+    ///
+    /// Fused on error: an error is returned once and every later call returns
+    /// `None`. Without that, `__next__` would raise the same error forever
+    /// instead of eventually raising `StopIteration`, and a Python `for` loop
+    /// that catches the exception would never terminate.
     fn next_simulation(&mut self) -> Option<Result<RecTree, RustreeError>> {
-        if self.completed >= self.n_simulations {
+        if self.failed || self.completed >= self.n_simulations {
             return None;
         }
 
         let mut attempts = 0;
         loop {
             let result = simulate_dtl_gillespie(
-                &self.species_arc,
-                &self.species_events,
-                &self.depths,
-                &self.contemporaneity,
-                self.lca_depths.as_deref(),
+                &self.prepared,
                 self.origin_species,
                 &self.config,
-                &self.runtime,
                 &mut self.rng,
             );
 
@@ -117,6 +104,8 @@ impl PyDtlSimIter {
                                 self.config.lambda_d, self.config.lambda_t, self.config.lambda_l
                             )
                         };
+                        // Fuse: this error ends the stream.
+                        self.failed = true;
                         return Some(Err(RustreeError::Simulation(format!(
                             "Failed to generate a gene tree with extant genes after {} attempts. \
                              {}",
@@ -124,7 +113,13 @@ impl PyDtlSimIter {
                         ))));
                     }
                 }
-                Err(e) => return Some(Err(e)),
+                Err(e) => {
+                    // Fuse on the flag, not on `completed`: `completed` is a
+                    // public attribute, and setting it to `n_simulations` would
+                    // report a failed run as a fully successful one.
+                    self.failed = true;
+                    return Some(Err(e));
+                }
             }
         }
     }
@@ -142,7 +137,7 @@ impl PyDtlSimIter {
     /// Each call runs one Gillespie simulation. Returns a PyGeneTree or
     /// raises StopIteration when all requested simulations are done.
     fn __next__(mut slf: PyRefMut<'_, Self>) -> PyResult<Option<PyGeneTree>> {
-        let species_arc = Arc::clone(&slf.species_arc);
+        let species_arc = Arc::clone(&slf.prepared.species_tree);
         match slf.next_simulation() {
             None => Ok(None), // StopIteration
             Some(Ok(mut rec_tree)) => {
@@ -156,7 +151,11 @@ impl PyDtlSimIter {
     /// Number of simulations remaining.
     #[getter]
     fn remaining(&self) -> usize {
-        self.n_simulations.saturating_sub(self.completed)
+        if self.failed {
+            0
+        } else {
+            self.n_simulations.saturating_sub(self.completed)
+        }
     }
 
     /// Total number of simulations requested.
@@ -179,7 +178,7 @@ impl PyDtlSimIter {
     /// # Raises
     /// ValueError if no simulations remain or the simulation fails.
     fn single(&mut self) -> PyResult<PyGeneTree> {
-        let species_arc = Arc::clone(&self.species_arc);
+        let species_arc = Arc::clone(&self.prepared.species_tree);
         match self.next_simulation() {
             None => Err(PyValueError::new_err("No simulations remaining")),
             Some(Ok(mut rec_tree)) => {
@@ -199,7 +198,7 @@ impl PyDtlSimIter {
     fn collect_all(&mut self) -> PyResult<PyGeneForest> {
         let mut trees = Vec::with_capacity(self.n_simulations.saturating_sub(self.completed));
         loop {
-            let species_arc = Arc::clone(&self.species_arc);
+            let species_arc = Arc::clone(&self.prepared.species_tree);
             match self.next_simulation() {
                 None => break,
                 Some(Ok(mut rec_tree)) => {
@@ -211,7 +210,7 @@ impl PyDtlSimIter {
         }
         Ok(PyGeneForest {
             forest: crate::node::gene_forest::GeneForest::from_rec_trees(
-                Arc::clone(&self.species_arc),
+                Arc::clone(&self.prepared.species_tree),
                 trees,
             ),
         })
@@ -230,7 +229,7 @@ impl PyDtlSimIter {
         let width = digit_width(self.n_simulations);
         let mut idx = self.completed;
         loop {
-            let species_arc = Arc::clone(&self.species_arc);
+            let species_arc = Arc::clone(&self.prepared.species_tree);
             match self.next_simulation() {
                 None => break,
                 Some(Ok(mut rec_tree)) => {
@@ -264,17 +263,17 @@ impl PyDtlSimIter {
         let width = digit_width(self.n_simulations);
         let mut idx = self.completed;
         loop {
-            let species_arc = Arc::clone(&self.species_arc);
+            let species_arc = Arc::clone(&self.prepared.species_tree);
             match self.next_simulation() {
                 None => break,
                 Some(Ok(mut rec_tree)) => {
                     rec_tree.species_tree = species_arc;
                     let newick = rec_tree
                         .gene_tree
-                        .to_newick()
+                        .to_newick_record()
                         .map_err(|e| PyValueError::new_err(e.to_string()))?;
                     let path = format!("{}/gene_{:0>width$}.nwk", dir, idx, width = width);
-                    fs::write(&path, format!("{};", newick)).map_err(|e| {
+                    fs::write(&path, &newick).map_err(|e| {
                         PyValueError::new_err(format!("Failed to write {}: {}", path, e))
                     })?;
                     idx += 1;
@@ -302,6 +301,10 @@ impl PyDtlSimIter {
     }
 
     fn __len__(&self) -> usize {
-        self.n_simulations.saturating_sub(self.completed)
+        if self.failed {
+            0
+        } else {
+            self.n_simulations.saturating_sub(self.completed)
+        }
     }
 }

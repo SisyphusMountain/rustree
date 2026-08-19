@@ -5,14 +5,12 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::process::Command;
 use std::sync::Arc;
 
 use crate::io::rectree_csv::RecTreeColumns;
 use crate::node::{remap_gene_tree_indices, Event, RecTree};
 use crate::sampling::{
     extract_extant_subtree, extract_induced_subtree, find_leaf_indices_by_names,
-    mark_nodes_postorder, NodeMark,
 };
 
 use super::reconciliation::{PyMultiSampleComparison, PyReconciliationComparison};
@@ -87,13 +85,14 @@ impl PyGeneTree {
     }
 
     /// Convert the gene tree to Newick format.
-    fn to_newick(&self) -> PyResult<String> {
-        let nwk = self
-            .rec_tree
+    #[pyo3(signature = (precision=None))]
+    fn to_newick(&self, precision: Option<usize>) -> PyResult<String> {
+        self.rec_tree
             .gene_tree
-            .to_newick()
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(nwk + ";")
+            .to_newick_record_with_precision(
+                precision.unwrap_or(crate::newick::DEFAULT_NEWICK_PRECISION),
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// Save the gene tree to a Newick file.
@@ -106,11 +105,8 @@ impl PyGeneTree {
         let mut writer = BufWriter::new(file);
         self.rec_tree
             .gene_tree
-            .write_newick(&mut writer)
+            .write_newick_record(&mut writer)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        writer
-            .write_all(b";")
-            .map_err(|e| PyValueError::new_err(format!("Failed to write Newick file: {}", e)))?;
         writer
             .flush()
             .map_err(|e| PyValueError::new_err(format!("Failed to write Newick file: {}", e)))?;
@@ -139,24 +135,31 @@ impl PyGeneTree {
 
     /// Get the number of events by type as a dictionary.
     fn count_events(&self) -> std::collections::HashMap<String, usize> {
-        let mut counts = std::collections::HashMap::new();
-        counts.insert("speciations".to_string(), 0);
-        counts.insert("duplications".to_string(), 0);
-        counts.insert("transfers".to_string(), 0);
-        counts.insert("losses".to_string(), 0);
-        counts.insert("leaves".to_string(), 0);
+        // Count into locals, then build the map once: the hot loop is a plain
+        // increment rather than a hash lookup + unwrap per node.
+        let (mut speciations, mut duplications, mut transfers, mut losses, mut leaves) =
+            (0usize, 0usize, 0usize, 0usize, 0usize);
 
         for event in &self.rec_tree.event_mapping {
             match event {
-                Event::Speciation => *counts.get_mut("speciations").unwrap() += 1,
-                Event::Duplication => *counts.get_mut("duplications").unwrap() += 1,
-                Event::Transfer => *counts.get_mut("transfers").unwrap() += 1,
-                Event::Loss => *counts.get_mut("losses").unwrap() += 1,
-                Event::Leaf => *counts.get_mut("leaves").unwrap() += 1,
+                Event::Speciation => speciations += 1,
+                Event::Duplication => duplications += 1,
+                Event::Transfer => transfers += 1,
+                Event::Loss => losses += 1,
+                Event::Leaf => leaves += 1,
             }
         }
 
-        counts
+        [
+            ("speciations", speciations),
+            ("duplications", duplications),
+            ("transfers", transfers),
+            ("losses", losses),
+            ("leaves", leaves),
+        ]
+        .into_iter()
+        .map(|(name, count)| (name.to_string(), count))
+        .collect()
     }
 
     /// Get names of extant genes (genes that survived to present).
@@ -202,6 +205,7 @@ impl PyGeneTree {
         // Extract induced gene subtree
         let (sampled_gene_tree, gene_old_to_new) =
             extract_induced_subtree(&self.rec_tree.gene_tree, &extant_indices)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?
                 .ok_or_else(|| PyValueError::new_err("Failed to extract induced subtree"))?;
 
         // Also prune the species tree to extant-only and get species_old_to_new mapping.
@@ -209,6 +213,7 @@ impl PyGeneTree {
         // which is consistent with what ALERax sees during reconciliation.
         let (sampled_species_tree, species_old_to_new) =
             extract_extant_subtree(&self.rec_tree.species_tree)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?
                 .ok_or_else(|| PyValueError::new_err("Failed to extract extant species subtree"))?;
 
         // Use the existing remap function to correctly translate both gene and species indices
@@ -222,12 +227,13 @@ impl PyGeneTree {
         .map_err(PyValueError::new_err)?;
 
         Ok(PyGeneTree {
-            rec_tree: RecTree::new(
+            rec_tree: RecTree::try_new(
                 Arc::new(sampled_species_tree),
                 sampled_gene_tree,
                 new_node_mapping,
                 new_event_mapping,
-            ),
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?,
         })
     }
 
@@ -247,6 +253,7 @@ impl PyGeneTree {
 
         let (sampled_tree, gene_old_to_new) =
             extract_induced_subtree(&self.rec_tree.gene_tree, &keep_indices)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?
                 .ok_or_else(|| PyValueError::new_err("Failed to extract induced subtree"))?;
 
         // Species tree is unchanged, so build an identity species mapping
@@ -264,12 +271,13 @@ impl PyGeneTree {
         .map_err(PyValueError::new_err)?;
 
         Ok(PyGeneTree {
-            rec_tree: RecTree::new(
+            rec_tree: RecTree::try_new(
                 Arc::clone(&self.rec_tree.species_tree),
                 sampled_tree,
                 new_node_mapping,
                 new_event_mapping,
-            ),
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?,
         })
     }
 
@@ -324,6 +332,7 @@ impl PyGeneTree {
 
         let (sampled_tree, gene_old_to_new) =
             extract_induced_subtree(&self.rec_tree.gene_tree, &keep_indices)
+                .map_err(|error| PyValueError::new_err(error.to_string()))?
                 .ok_or_else(|| PyValueError::new_err("Failed to extract induced subtree"))?;
 
         // Species tree is unchanged, so build an identity species mapping
@@ -341,12 +350,13 @@ impl PyGeneTree {
         .map_err(PyValueError::new_err)?;
 
         Ok(PyGeneTree {
-            rec_tree: RecTree::new(
+            rec_tree: RecTree::try_new(
                 Arc::clone(&self.rec_tree.species_tree),
                 sampled_tree,
                 new_node_mapping,
                 new_event_mapping,
-            ),
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?,
         })
     }
 
@@ -385,6 +395,7 @@ impl PyGeneTree {
     #[allow(clippy::too_many_arguments)]
     fn to_svg(
         &self,
+        py: Python<'_>,
         filepath: Option<&str>,
         open_browser: bool,
         gene_colors: Option<&str>,
@@ -406,231 +417,123 @@ impl PyGeneTree {
         discard_color: &str,
         color_transfers_by: Option<&str>,
     ) -> PyResult<String> {
-        let marking_nodes = sampled_species_names.is_some();
-
-        // Create temp files
-        let temp_dir = std::env::temp_dir();
-        let input_path = if gene_only {
-            temp_dir.join("rustree_gene_temp.nwk")
-        } else {
-            temp_dir.join("rustree_temp.recphyloxml")
+        use crate::bindings_common::{
+            color_svg_text, sampled_node_marks, NodeMarkPalette, SvgTextClass, ThirdkindJob,
+            ThirdkindOptions,
         };
-        let svg_path = temp_dir.join("rustree_temp.svg");
-        let conf_path = temp_dir.join("rustree_thirdkind.conf");
 
-        // Write input file: Newick for gene_only, RecPhyloXML otherwise
-        if gene_only {
-            let nwk = self.to_newick()?;
-            fs::write(&input_path, &nwk).map_err(|e| {
-                PyValueError::new_err(format!("Failed to write temp Newick: {}", e))
-            })?;
+        let species_tree = &self.rec_tree.species_tree;
+        let marks = sampled_species_names
+            .as_deref()
+            .map(|names| sampled_node_marks(species_tree, names));
+        let palette = NodeMarkPalette {
+            keep: keep_color,
+            has_descendant: has_descendant_color,
+            discard: discard_color,
+        };
+
+        let input_contents = if gene_only {
+            self.to_newick(None)?
         } else {
-            let xml = self.to_xml();
-            fs::write(&input_path, &xml)
-                .map_err(|e| PyValueError::new_err(format!("Failed to write temp XML: {}", e)))?;
-        }
+            self.to_xml()
+        };
 
-        // Build thirdkind config file for styling options
-        let mut conf_lines = Vec::new();
+        let mut options = ThirdkindOptions::default();
         if !gene_only {
             if let Some(c) = species_color {
-                conf_lines.push(format!("species_color:{}", c));
+                options.config("species_color", c);
             }
         }
         if let Some(c) = gene_colors {
-            // single_gene_color applies when one color is given
-            conf_lines.push(format!(
-                "single_gene_color:{}",
-                c.split(',').next().unwrap_or(c)
-            ));
+            options.config("single_gene_color", c.split(',').next().unwrap_or(c));
         }
         if let Some(s) = species_fontsize {
-            conf_lines.push(format!("species_police_size:{}", s));
+            options.config("species_police_size", s);
         }
         if let Some(s) = gene_fontsize {
-            conf_lines.push(format!("gene_police_size:{}", s));
+            options.config("gene_police_size", s);
         }
 
-        // Write transfer color config entries based on NodeMark
-        if let Some(ref names) = sampled_species_names {
-            if let Some(color_by) = color_transfers_by {
-                let species_tree = &self.rec_tree.species_tree;
-                let keep_indices = find_leaf_indices_by_names(species_tree, names);
-                let mut marks = vec![NodeMark::Discard; species_tree.nodes.len()];
-                mark_nodes_postorder(species_tree, species_tree.root, &keep_indices, &mut marks);
-
-                let config_key = match color_by {
-                    "donor" => "transfer_donor_color",
-                    _ => "transfer_color", // "recipient" or any other value defaults to recipient
-                };
-                for (idx, node) in species_tree.nodes.iter().enumerate() {
-                    let color = match marks[idx] {
-                        NodeMark::Keep => keep_color,
-                        NodeMark::HasDescendant => has_descendant_color,
-                        NodeMark::Discard => discard_color,
-                    };
-                    conf_lines.push(format!("{}:{}:{}", config_key, node.name, color));
-                }
+        if let (Some(marks), Some(color_by)) = (marks.as_ref(), color_transfers_by) {
+            let config_key = match color_by {
+                "donor" => "transfer_donor_color",
+                _ => "transfer_color",
+            };
+            for (idx, node) in species_tree.nodes.iter().enumerate() {
+                options.config(
+                    config_key,
+                    format!("{}:{}", node.name, palette.color(marks[idx])),
+                );
             }
         }
 
-        fs::write(&conf_path, conf_lines.join("\n"))
-            .map_err(|e| PyValueError::new_err(format!("Failed to write config file: {}", e)))?;
-
-        // Call thirdkind with config file + CLI-only flags
-        let mut cmd = Command::new("thirdkind");
-        cmd.arg("-f")
-            .arg(&input_path)
-            .arg("-o")
-            .arg(&svg_path)
-            .arg("-c")
-            .arg(&conf_path);
-
-        if open_browser {
-            cmd.arg("-b");
-        }
-        if internal_gene_names {
-            cmd.arg("-i");
-        }
+        options.flag(open_browser, "-b");
+        options.flag(internal_gene_names, "-i");
         if !gene_only {
-            if internal_species_names || marking_nodes {
-                cmd.arg("-I");
-            }
-            if fill_species {
-                cmd.arg("-P");
-            }
+            options.flag(internal_species_names || marks.is_some(), "-I");
+            options.flag(fill_species, "-P");
         }
-        if landscape {
-            cmd.arg("-L");
-        }
-        // -C supports comma-separated multi-color (config only handles single)
+        options.flag(landscape, "-L");
         if let Some(c) = gene_colors {
-            cmd.arg("-C").arg(c);
+            options.argument("-C", c);
         }
         if let Some(t) = gene_thickness {
-            cmd.arg("-z").arg(t.to_string());
+            options.argument("-z", t);
         }
         if !gene_only {
             if let Some(t) = species_thickness {
-                cmd.arg("-Z").arg(t.to_string());
+                options.argument("-Z", t);
             }
         }
         if let Some(s) = symbol_size {
-            cmd.arg("-k").arg(s.to_string());
+            options.argument("-k", s);
         }
         if let Some(c) = background {
-            cmd.arg("-Q").arg(c);
+            options.argument("-Q", c);
         }
 
-        let output = cmd.output().map_err(|e| {
-            PyValueError::new_err(format!(
-                "Failed to run thirdkind. Is it installed? (`cargo install thirdkind`)\nError: {}",
-                e
-            ))
-        })?;
+        let job = if gene_only {
+            ThirdkindJob::newick(&input_contents)
+        } else {
+            ThirdkindJob::recphyloxml(&input_contents)
+        };
+        let (config, args) = options.into_parts();
+        let mut svg = py
+            .allow_threads(|| {
+                crate::bindings_common::run_thirdkind(&job.with_config(&config).with_args(args))
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PyValueError::new_err(format!(
-                "thirdkind failed: {}",
-                stderr
-            )));
-        }
-
-        // Read SVG output
-        let mut svg = fs::read_to_string(&svg_path)
-            .map_err(|e| PyValueError::new_err(format!("Failed to read SVG output: {}", e)))?;
-
-        // Post-process SVG to color species node labels by NodeMark
-        if let Some(ref names) = sampled_species_names {
-            let species_tree = &self.rec_tree.species_tree;
-            let keep_indices = find_leaf_indices_by_names(species_tree, names);
-            let mut marks = vec![NodeMark::Discard; species_tree.nodes.len()];
-            mark_nodes_postorder(species_tree, species_tree.root, &keep_indices, &mut marks);
-
+        if let Some(marks) = marks {
             for (idx, node) in species_tree.nodes.iter().enumerate() {
-                let color = match marks[idx] {
-                    NodeMark::Keep => keep_color,
-                    NodeMark::HasDescendant => has_descendant_color,
-                    NodeMark::Discard => discard_color,
-                };
-                let new_attr = format!("class=\"species\" style=\"fill: {}\"", color);
-                let search = "class=\"species\"";
-                let name_pattern = format!("\n{}\n</text>", node.name);
-                if let Some(pos) = svg.find(&name_pattern) {
-                    if let Some(class_start) = svg[..pos].rfind(&search) {
-                        let class_end = class_start + search.len();
-                        svg = format!("{}{}{}", &svg[..class_start], &new_attr, &svg[class_end..]);
-                    }
-                }
-            }
-
-            // Also color gene node labels by the NodeMark of their mapped species.
-            let mut species_color_map: HashMap<String, &str> = HashMap::new();
-            for (idx, node) in species_tree.nodes.iter().enumerate() {
-                let c = match marks[idx] {
-                    NodeMark::Keep => keep_color,
-                    NodeMark::HasDescendant => has_descendant_color,
-                    NodeMark::Discard => discard_color,
-                };
-                species_color_map.insert(node.name.clone(), c);
+                color_svg_text(
+                    &mut svg,
+                    &node.name,
+                    SvgTextClass::Exact("species"),
+                    palette.color(marks[idx]),
+                );
             }
 
             for (gene_idx, gene_node) in self.rec_tree.gene_tree.nodes.iter().enumerate() {
                 if gene_node.name.is_empty() {
                     continue;
                 }
-                let species_name = match self.rec_tree.node_mapping[gene_idx] {
-                    Some(sp_idx) => &species_tree.nodes[sp_idx].name,
-                    None => continue,
+                let Some(species_idx) = self.rec_tree.node_mapping[gene_idx] else {
+                    continue;
                 };
-                let color = match species_color_map.get(species_name) {
-                    Some(c) => *c,
-                    None => continue,
-                };
-                let name_pattern = format!("\n{}\n</text>", gene_node.name);
-                if let Some(pos) = svg.find(&name_pattern) {
-                    if let Some(tag_start) = svg[..pos].rfind("<text") {
-                        let tag_content = &svg[tag_start..pos];
-                        if tag_content.contains("class=\"gene")
-                            || tag_content.contains("class=\"node_")
-                        {
-                            if let Some(class_rel) = tag_content.find("class=\"") {
-                                let class_abs = tag_start + class_rel;
-                                let class_val_start = class_abs + 7;
-                                if let Some(class_val_end) = svg[class_val_start..].find('"') {
-                                    let old_class =
-                                        &svg[class_val_start..class_val_start + class_val_end];
-                                    let new_attr = format!(
-                                        "class=\"{}\" style=\"fill: {}\"",
-                                        old_class, color
-                                    );
-                                    let replace_start = class_abs;
-                                    let replace_end = class_val_start + class_val_end + 1;
-                                    svg = format!(
-                                        "{}{}{}",
-                                        &svg[..replace_start],
-                                        &new_attr,
-                                        &svg[replace_end..]
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
+                color_svg_text(
+                    &mut svg,
+                    &gene_node.name,
+                    SvgTextClass::Prefixes(&["gene", "node_"]),
+                    palette.color(marks[species_idx]),
+                );
             }
         }
 
-        // Save to user-specified path if provided
         if let Some(path) = filepath {
             fs::write(path, &svg)
                 .map_err(|e| PyValueError::new_err(format!("Failed to write SVG file: {}", e)))?;
         }
-
-        // Cleanup temp files
-        let _ = fs::remove_file(&input_path);
-        let _ = fs::remove_file(&svg_path);
-        let _ = fs::remove_file(&conf_path);
 
         Ok(svg)
     }
@@ -675,6 +578,7 @@ impl PyGeneTree {
         color_transfers_by: Option<&str>,
     ) -> PyResult<PyObject> {
         let svg = self.to_svg(
+            py,
             None,
             false,
             gene_colors,
@@ -985,52 +889,4 @@ pub fn from_reconciliation(
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
     Ok(PyGeneTree { rec_tree })
-}
-
-/// An induced transfer: a transfer event projected onto a sampled species tree.
-#[pyclass]
-#[derive(Clone)]
-pub struct PyInducedTransfer {
-    /// Time of the transfer event
-    #[pyo3(get)]
-    pub time: f64,
-
-    /// Gene tree node index
-    #[pyo3(get)]
-    pub gene_id: usize,
-
-    /// Donor species index in the complete tree
-    #[pyo3(get)]
-    pub from_species_complete: usize,
-
-    /// Recipient species index in the complete tree
-    #[pyo3(get)]
-    pub to_species_complete: usize,
-
-    /// Induced donor: index in the sampled tree (None if projection fails)
-    #[pyo3(get)]
-    pub from_species_sampled: Option<usize>,
-
-    /// Induced recipient: index in the sampled tree (None if projection fails)
-    #[pyo3(get)]
-    pub to_species_sampled: Option<usize>,
-}
-
-#[pymethods]
-impl PyInducedTransfer {
-    fn __repr__(&self) -> String {
-        let from_sampled = self
-            .from_species_sampled
-            .map(|i| i.to_string())
-            .unwrap_or_else(|| "None".to_string());
-        let to_sampled = self
-            .to_species_sampled
-            .map(|i| i.to_string())
-            .unwrap_or_else(|| "None".to_string());
-        format!(
-            "InducedTransfer(time={:.3}, gene_id={}, from_complete={}, to_complete={}, from_sampled={}, to_sampled={})",
-            self.time, self.gene_id, self.from_species_complete, self.to_species_complete,
-            from_sampled, to_sampled
-        )
-    }
 }

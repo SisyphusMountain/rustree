@@ -1,4 +1,4 @@
-use rustree::comparison::compare_nodes;
+use rustree::comparison::compare_trees;
 use rustree::newick::parse_newick;
 use rustree::sampling::{extract_induced_subtree, find_leaf_indices_by_names};
 use std::fs;
@@ -13,14 +13,11 @@ fn test_extract_induced_subtree_keep_cd() {
     let newick_path = PathBuf::from("tests/test_tree.nwk");
     let newick_str = fs::read_to_string(newick_path).expect("Failed to read Newick file");
 
-    // Parse the Newick string into a Node tree
-    let mut node_tree = parse_newick(&newick_str).expect("Failed to parse Newick string");
-    let mut root_node = node_tree.pop().unwrap();
+    // Parse the Newick string into a tree
+    let mut flat_tree = parse_newick(&newick_str).expect("Failed to parse Newick string");
 
-    // Convert the Node tree to a FlatTree
-    root_node.zero_root_length();
-    root_node.assign_depths(0.0);
-    let flat_tree = root_node.to_flat_tree();
+    flat_tree.zero_root_length();
+    flat_tree.assign_depths();
 
     // Keep only leaves C and D
     let leaves_to_keep =
@@ -28,26 +25,24 @@ fn test_extract_induced_subtree_keep_cd() {
 
     // Extract induced subtree
     let (induced, _) = extract_induced_subtree(&flat_tree, &leaves_to_keep)
+        .expect("Subtree extraction should be valid")
         .expect("Failed to extract induced subtree");
 
     // Reconstruct the tree
-    let mut reconstructed_tree = induced.to_node();
-    reconstructed_tree.assign_depths(0.0);
+    let mut reconstructed_tree = induced;
+    reconstructed_tree.assign_depths();
     let newick_result = reconstructed_tree
-        .to_newick()
-        .expect("Failed to convert to Newick")
-        + ";";
+        .to_newick_record()
+        .expect("Failed to convert to Newick");
     println!("Resulting Newick string: {}", newick_result);
 
     // Read expected tree from test_tree_F.nwk
     let expected_path = PathBuf::from("tests/test_tree_F.nwk");
     let expected_newick =
         fs::read_to_string(expected_path).expect("Failed to read expected Newick file");
-    let mut expected_tree = parse_newick(&expected_newick)
-        .expect("Failed to parse expected Newick string")
-        .pop()
-        .unwrap();
-    expected_tree.assign_depths(0.0);
+    let mut expected_tree =
+        parse_newick(&expected_newick).expect("Failed to parse expected Newick string");
+    expected_tree.assign_depths();
 
     // Display both trees
     let recon_newick = reconstructed_tree
@@ -62,10 +57,10 @@ fn test_extract_induced_subtree_keep_cd() {
     println!("Expected Newick string: {}", expected_recon_newick);
 
     // Compare the reconstructed tree and the expected tree
-    match compare_nodes(&reconstructed_tree, &expected_tree, false, 0.0) {
+    match compare_trees(&reconstructed_tree, &expected_tree, false, 0.0) {
         Ok(true) => println!("Reconstructed tree matches the expected tree."),
         Ok(false) => {
-            println!("Reconstructed Node: {:?}", reconstructed_tree);
+            println!("Reconstructed tree: {:?}", reconstructed_tree);
             println!("Expected Node: {:?}", expected_tree);
             panic!("Reconstructed tree does not match the expected tree.");
         }

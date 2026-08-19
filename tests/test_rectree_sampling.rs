@@ -6,11 +6,10 @@ use std::sync::Arc;
 
 /// Helper to create a simple species tree for testing
 fn make_species_tree(newick: &str) -> rustree::FlatTree {
-    let mut nodes = parse_newick(newick).unwrap();
-    let mut root = nodes.pop().unwrap();
-    root.zero_root_length();
-    root.assign_depths(0.0);
-    root.to_flat_tree()
+    let mut tree = parse_newick(newick).unwrap();
+    tree.zero_root_length();
+    tree.assign_depths();
+    tree
 }
 
 /// Helper: build a single-tree GeneForest, sample, and return the sampled forest
@@ -42,10 +41,10 @@ fn test_compute_lca_simple() {
     let tree = make_species_tree("((A:1,B:1)AB:1,C:2)Root:0;");
 
     // Find indices
-    let a_idx = tree.nodes.iter().position(|n| n.name == "A").unwrap();
-    let b_idx = tree.nodes.iter().position(|n| n.name == "B").unwrap();
-    let c_idx = tree.nodes.iter().position(|n| n.name == "C").unwrap();
-    let ab_idx = tree.nodes.iter().position(|n| n.name == "AB").unwrap();
+    let a_idx = tree.nodes().iter().position(|n| n.name == "A").unwrap();
+    let b_idx = tree.nodes().iter().position(|n| n.name == "B").unwrap();
+    let c_idx = tree.nodes().iter().position(|n| n.name == "C").unwrap();
+    let ab_idx = tree.nodes().iter().position(|n| n.name == "AB").unwrap();
 
     // Test LCA(A, B) = AB
     let lca_ab = compute_lca(&tree, a_idx, b_idx).unwrap();
@@ -53,11 +52,11 @@ fn test_compute_lca_simple() {
 
     // Test LCA(A, C) = Root
     let lca_ac = compute_lca(&tree, a_idx, c_idx).unwrap();
-    assert_eq!(lca_ac, tree.root, "LCA(A, C) should be Root");
+    assert_eq!(lca_ac, tree.root(), "LCA(A, C) should be Root");
 
     // Test LCA(B, C) = Root
     let lca_bc = compute_lca(&tree, b_idx, c_idx).unwrap();
-    assert_eq!(lca_bc, tree.root, "LCA(B, C) should be Root");
+    assert_eq!(lca_bc, tree.root(), "LCA(B, C) should be Root");
 }
 
 #[test]
@@ -65,28 +64,28 @@ fn test_build_leaf_pair_lca_map() {
     let tree = make_species_tree("((A:1,B:1)AB:1,C:2)Root:0;");
     let lca_map = build_leaf_pair_lca_map(&tree);
 
-    let ab_idx = tree.nodes.iter().position(|n| n.name == "AB").unwrap();
+    let ab_idx = tree.nodes().iter().position(|n| n.name == "AB").unwrap();
 
     // Check that both orderings resolve via lca_map_get
     assert_eq!(lca_map_get(&lca_map, "A", "B"), Some(ab_idx));
     assert_eq!(lca_map_get(&lca_map, "B", "A"), Some(ab_idx));
 
     // Check that (A, C) maps to Root
-    assert_eq!(lca_map_get(&lca_map, "A", "C"), Some(tree.root));
+    assert_eq!(lca_map_get(&lca_map, "A", "C"), Some(tree.root()));
 }
 
 #[test]
 fn test_get_descendant_leaf_names() {
     let tree = make_species_tree("((A:1,B:1)AB:1,C:2)Root:0;");
 
-    let ab_idx = tree.nodes.iter().position(|n| n.name == "AB").unwrap();
+    let ab_idx = tree.nodes().iter().position(|n| n.name == "AB").unwrap();
     let leaves = get_descendant_leaf_names(&tree, ab_idx).unwrap();
 
     assert_eq!(leaves.len(), 2);
     assert!(leaves.contains(&"A".to_string()));
     assert!(leaves.contains(&"B".to_string()));
 
-    let root_leaves = get_descendant_leaf_names(&tree, tree.root).unwrap();
+    let root_leaves = get_descendant_leaf_names(&tree, tree.root()).unwrap();
     assert_eq!(root_leaves.len(), 3);
     assert!(root_leaves.contains(&"A".to_string()));
     assert!(root_leaves.contains(&"B".to_string()));
@@ -103,29 +102,29 @@ fn test_sample_species_leaves_simple() {
 
     // Map gene nodes to species nodes
     let a_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "A")
         .unwrap();
     let b_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "B")
         .unwrap();
     let c_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "C")
         .unwrap();
 
     // Find the internal nodes by structure (parent of A and B)
-    let ab_idx = species_tree.nodes[a_idx].parent.unwrap();
+    let ab_idx = species_tree.nodes()[a_idx].parent.unwrap();
 
     // Simple mapping: map each gene directly to corresponding species
-    let mut node_mapping: Vec<Option<usize>> = vec![Some(0); gene_tree.nodes.len()];
-    let mut event_mapping = vec![Event::Speciation; gene_tree.nodes.len()];
+    let mut node_mapping: Vec<Option<usize>> = vec![Some(0); gene_tree.nodes().len()];
+    let mut event_mapping = vec![Event::Speciation; gene_tree.nodes().len()];
 
-    for (idx, node) in gene_tree.nodes.iter().enumerate() {
+    for (idx, node) in gene_tree.nodes().iter().enumerate() {
         if node.left_child.is_none() && node.right_child.is_none() {
             // Leaf - map to species by name pattern
             if node.name.contains("gA") {
@@ -158,14 +157,14 @@ fn test_sample_species_leaves_simple() {
 
     // Should have 3 species nodes: A, B, AB
     assert_eq!(
-        sampled_rt.species_tree.nodes.len(),
+        sampled_rt.species_tree.nodes().len(),
         3,
         "Sampled species tree should have 3 nodes"
     );
 
     // Should have 3 gene nodes: gA, gB, g1
     assert_eq!(
-        sampled_rt.gene_tree.nodes.len(),
+        sampled_rt.gene_tree.nodes().len(),
         3,
         "Sampled gene tree should have 3 nodes"
     );
@@ -173,7 +172,7 @@ fn test_sample_species_leaves_simple() {
     // Verify all gene leaves are present
     let gene_leaves: Vec<String> = sampled_rt
         .gene_tree
-        .nodes
+        .nodes()
         .iter()
         .filter(|n| n.left_child.is_none() && n.right_child.is_none())
         .map(|n| n.name.clone())
@@ -193,26 +192,26 @@ fn test_sample_species_leaves_single_species() {
     let gene_tree = make_species_tree("((gA:1,gB:1):1,gC:2):0;");
 
     let a_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "A")
         .unwrap();
     let b_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "B")
         .unwrap();
     let c_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "C")
         .unwrap();
     let ab_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "AB")
         .unwrap();
-    let root_idx = species_tree.root;
+    let root_idx = species_tree.root();
 
     let node_mapping = vec![
         Some(root_idx),
@@ -242,11 +241,11 @@ fn test_sample_species_leaves_single_species() {
     let sampled_rt = sampled.get(0).unwrap();
 
     // Should have 1 species node
-    assert_eq!(sampled_rt.species_tree.nodes.len(), 1);
+    assert_eq!(sampled_rt.species_tree.nodes().len(), 1);
 
     // Should have 1 gene node (gA)
-    assert_eq!(sampled_rt.gene_tree.nodes.len(), 1);
-    assert_eq!(sampled_rt.gene_tree.nodes[0].name, "gA");
+    assert_eq!(sampled_rt.gene_tree.nodes().len(), 1);
+    assert_eq!(sampled_rt.gene_tree.nodes()[0].name, "gA");
 }
 
 #[test]
@@ -255,29 +254,29 @@ fn test_sample_species_leaves_all_species() {
     let gene_tree = make_species_tree("((gA:1,gB:1):1,gC:2):0;");
 
     let a_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "A")
         .unwrap();
     let b_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "B")
         .unwrap();
     let c_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "C")
         .unwrap();
     let ab_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "AB")
         .unwrap();
-    let root_idx = species_tree.root;
+    let root_idx = species_tree.root();
 
-    let original_species_len = species_tree.nodes.len();
-    let original_gene_len = gene_tree.nodes.len();
+    let original_species_len = species_tree.nodes().len();
+    let original_gene_len = gene_tree.nodes().len();
 
     let node_mapping = vec![
         Some(root_idx),
@@ -307,8 +306,8 @@ fn test_sample_species_leaves_all_species() {
     let sampled_rt = sampled.get(0).unwrap();
 
     // Should have same number of nodes as original
-    assert_eq!(sampled_rt.species_tree.nodes.len(), original_species_len);
-    assert_eq!(sampled_rt.gene_tree.nodes.len(), original_gene_len);
+    assert_eq!(sampled_rt.species_tree.nodes().len(), original_species_len);
+    assert_eq!(sampled_rt.gene_tree.nodes().len(), original_gene_len);
 }
 
 #[test]
@@ -320,21 +319,21 @@ fn test_sample_species_leaves_with_duplication() {
     let gene_tree = make_species_tree("((gA1:0.5,gA2:0.5):0.5,gB:1):0;");
 
     let a_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "A")
         .unwrap();
     let b_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "B")
         .unwrap();
 
     // Build mappings based on gene tree structure
-    let mut node_mapping: Vec<Option<usize>> = vec![Some(0); gene_tree.nodes.len()];
-    let mut event_mapping = vec![Event::Speciation; gene_tree.nodes.len()];
+    let mut node_mapping: Vec<Option<usize>> = vec![Some(0); gene_tree.nodes().len()];
+    let mut event_mapping = vec![Event::Speciation; gene_tree.nodes().len()];
 
-    for (idx, node) in gene_tree.nodes.iter().enumerate() {
+    for (idx, node) in gene_tree.nodes().iter().enumerate() {
         if node.left_child.is_none() && node.right_child.is_none() {
             // Leaf nodes
             if node.name.contains("gA") {
@@ -348,8 +347,8 @@ fn test_sample_species_leaves_with_duplication() {
             // Internal nodes - find which one is the duplication
             let left_child_idx = node.left_child.unwrap();
             let right_child_idx = node.right_child.unwrap();
-            let left_name = &gene_tree.nodes[left_child_idx].name;
-            let right_name = &gene_tree.nodes[right_child_idx].name;
+            let left_name = &gene_tree.nodes()[left_child_idx].name;
+            let right_name = &gene_tree.nodes()[right_child_idx].name;
 
             if left_name.contains("gA") && right_name.contains("gA") {
                 // This is the duplication node (parent of two A genes)
@@ -357,7 +356,7 @@ fn test_sample_species_leaves_with_duplication() {
                 event_mapping[idx] = Event::Duplication;
             } else {
                 // Root speciation node
-                node_mapping[idx] = Some(species_tree.root);
+                node_mapping[idx] = Some(species_tree.root());
                 event_mapping[idx] = Event::Speciation;
             }
         }
@@ -376,10 +375,10 @@ fn test_sample_species_leaves_with_duplication() {
     let sampled_rt = sampled.get(0).unwrap();
 
     // Should have 3 species nodes: A, B, and their parent
-    assert_eq!(sampled_rt.species_tree.nodes.len(), 3);
+    assert_eq!(sampled_rt.species_tree.nodes().len(), 3);
 
     // Should have all 5 gene nodes since we're keeping both A and B
-    assert_eq!(sampled_rt.gene_tree.nodes.len(), 5);
+    assert_eq!(sampled_rt.gene_tree.nodes().len(), 5);
 
     // Check that duplication event is preserved
     let dup_count = sampled_rt
@@ -396,17 +395,17 @@ fn test_sample_species_leaves_no_matching_genes() {
     let gene_tree = make_species_tree("(gA:1,gB:1):0;");
 
     let a_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "A")
         .unwrap();
     let b_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "B")
         .unwrap();
     let ab_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "AB")
         .unwrap();
@@ -436,16 +435,16 @@ fn test_sample_species_leaves_invalid_species() {
     let gene_tree = make_species_tree("(gA:1,gB:1):0;");
 
     let a_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "A")
         .unwrap();
     let b_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "B")
         .unwrap();
-    let root_idx = species_tree.root;
+    let root_idx = species_tree.root();
 
     let node_mapping = vec![Some(root_idx), Some(a_idx), Some(b_idx)];
     let event_mapping = vec![Event::Speciation, Event::Leaf, Event::Leaf];
@@ -472,21 +471,21 @@ fn test_sample_preserves_event_types() {
     let gene_tree = make_species_tree("((gA1:0.5,gA2:0.5):0.5,gB:1):0;");
 
     let a_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "A")
         .unwrap();
     let b_idx = species_tree
-        .nodes
+        .nodes()
         .iter()
         .position(|n| n.name == "B")
         .unwrap();
 
     // Build mappings based on gene tree structure
-    let mut node_mapping: Vec<Option<usize>> = vec![Some(0); gene_tree.nodes.len()];
-    let mut event_mapping = vec![Event::Speciation; gene_tree.nodes.len()];
+    let mut node_mapping: Vec<Option<usize>> = vec![Some(0); gene_tree.nodes().len()];
+    let mut event_mapping = vec![Event::Speciation; gene_tree.nodes().len()];
 
-    for (idx, node) in gene_tree.nodes.iter().enumerate() {
+    for (idx, node) in gene_tree.nodes().iter().enumerate() {
         if node.left_child.is_none() && node.right_child.is_none() {
             // Leaf nodes
             if node.name.contains("gA") {
@@ -500,8 +499,8 @@ fn test_sample_preserves_event_types() {
             // Internal nodes
             let left_child_idx = node.left_child.unwrap();
             let right_child_idx = node.right_child.unwrap();
-            let left_name = &gene_tree.nodes[left_child_idx].name;
-            let right_name = &gene_tree.nodes[right_child_idx].name;
+            let left_name = &gene_tree.nodes()[left_child_idx].name;
+            let right_name = &gene_tree.nodes()[right_child_idx].name;
 
             if left_name.contains("gA") && right_name.contains("gA") {
                 // Duplication node

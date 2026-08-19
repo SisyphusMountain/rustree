@@ -17,19 +17,19 @@ fn test_bd_tree_basic() {
     let (tree, events) = simulate_bd_tree_bwd(n, lambda, mu, &mut rng).unwrap();
 
     // Structural assertions: tree should have nodes and valid root
-    assert!(!tree.nodes.is_empty());
-    assert!(tree.root < tree.nodes.len());
+    assert!(!tree.nodes().is_empty());
+    assert!(tree.root() < tree.nodes().len());
 
     // Count leaf and internal nodes
     let leaf_count = tree
-        .nodes
+        .nodes()
         .iter()
         .filter(|node| node.left_child.is_none() && node.right_child.is_none())
         .count();
-    let internal_count = tree.nodes.len() - leaf_count;
+    let internal_count = tree.nodes().len() - leaf_count;
 
     // Binary tree: internal nodes have exactly 2 children, leaves have 0
-    for node in &tree.nodes {
+    for node in tree.nodes() {
         let has_left = node.left_child.is_some();
         let has_right = node.right_child.is_some();
         assert!(
@@ -50,10 +50,10 @@ fn test_bd_tree_basic() {
     );
 
     // Parent-child consistency: every child's parent points back
-    for (i, node) in tree.nodes.iter().enumerate() {
+    for (i, node) in tree.nodes().iter().enumerate() {
         if let Some(left) = node.left_child {
             assert_eq!(
-                tree.nodes[left].parent,
+                tree.nodes()[left].parent,
                 Some(i),
                 "Left child's parent mismatch at node {}",
                 i
@@ -61,7 +61,7 @@ fn test_bd_tree_basic() {
         }
         if let Some(right) = node.right_child {
             assert_eq!(
-                tree.nodes[right].parent,
+                tree.nodes()[right].parent,
                 Some(i),
                 "Right child's parent mismatch at node {}",
                 i
@@ -71,7 +71,7 @@ fn test_bd_tree_basic() {
 
     // Root has no parent
     assert!(
-        tree.nodes[tree.root].parent.is_none(),
+        tree.nodes()[tree.root()].parent.is_none(),
         "Root should have no parent"
     );
 
@@ -102,7 +102,7 @@ fn test_bd_tree_traversal() {
         node_count += 1;
     }
 
-    assert_eq!(node_count, tree.nodes.len());
+    assert_eq!(node_count, tree.nodes().len());
 }
 
 #[test]
@@ -127,13 +127,13 @@ fn test_bd_tree_pure_birth() {
     // In a pure birth process, there should be no extinct lineages
     // So we should have exactly 2n-1 nodes (n leaves + n-1 internal nodes)
     let leaf_count = tree
-        .nodes
+        .nodes()
         .iter()
         .filter(|node| node.left_child.is_none() && node.right_child.is_none())
         .count();
 
     let internal_count = tree
-        .nodes
+        .nodes()
         .iter()
         .filter(|node| node.left_child.is_some() || node.right_child.is_some())
         .count();
@@ -160,7 +160,7 @@ fn test_bd_tree_pure_birth() {
     // For pure birth, all leaves should be extant (not extinct)
     // We should have n leaves numbered 0 to n-1
     let extant_leaves = tree
-        .nodes
+        .nodes()
         .iter()
         .filter(|node| node.left_child.is_none() && node.right_child.is_none())
         .filter(|node| {
@@ -193,25 +193,21 @@ fn test_bd_newick_roundtrip() {
     let newick_str = format!("{};", newick);
 
     // Re-parse the Newick string
-    let parsed_nodes = parse_newick(&newick_str).expect("Failed to re-parse Newick");
-    assert_eq!(parsed_nodes.len(), 1, "Should parse exactly one tree");
-
-    // Convert back to FlatTree and compare structure
-    let reparsed_tree = parsed_nodes[0].to_flat_tree();
+    let reparsed_tree = parse_newick(&newick_str).expect("Failed to re-parse Newick");
     assert_eq!(
-        reparsed_tree.nodes.len(),
-        tree.nodes.len(),
+        reparsed_tree.nodes().len(),
+        tree.nodes().len(),
         "Roundtrip should preserve node count"
     );
 
     // Count leaves in both
     let original_leaves = tree
-        .nodes
+        .nodes()
         .iter()
         .filter(|n| n.left_child.is_none() && n.right_child.is_none())
         .count();
     let reparsed_leaves = reparsed_tree
-        .nodes
+        .nodes()
         .iter()
         .filter(|n| n.left_child.is_none() && n.right_child.is_none())
         .count();
@@ -255,9 +251,9 @@ fn test_bd_tree_single_species() {
     let mut rng = StdRng::seed_from_u64(42);
     let (tree, _events) = simulate_bd_tree_bwd(1, 1.0, 0.0, &mut rng).unwrap();
     // Single species: just one leaf node
-    assert_eq!(tree.nodes.len(), 1);
-    assert!(tree.nodes[0].left_child.is_none());
-    assert!(tree.nodes[0].right_child.is_none());
+    assert_eq!(tree.nodes().len(), 1);
+    assert!(tree.nodes()[0].left_child.is_none());
+    assert!(tree.nodes()[0].right_child.is_none());
 }
 
 #[test]
@@ -265,5 +261,5 @@ fn test_bd_tree_two_species() {
     let mut rng = StdRng::seed_from_u64(42);
     let (tree, _events) = simulate_bd_tree_bwd(2, 1.0, 0.0, &mut rng).unwrap();
     // Two species: root + 2 leaves = 3 nodes
-    assert_eq!(tree.nodes.len(), 3);
+    assert_eq!(tree.nodes().len(), 3);
 }

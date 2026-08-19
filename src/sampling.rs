@@ -4,6 +4,12 @@ use crate::error::RustreeError;
 use crate::node::{FlatNode, FlatTree};
 use std::collections::{HashMap, HashSet};
 
+/// An induced tree paired with its old-index-to-new-index mapping.
+pub type InducedSubtree = (FlatTree, Vec<Option<usize>>);
+
+/// The fallible result of an induced-subtree request.
+pub type InducedSubtreeResult = Result<Option<InducedSubtree>, RustreeError>;
+
 /// Status of a node during induced subtree extraction.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum NodeMark {
@@ -32,13 +38,17 @@ pub(crate) enum NodeMark {
 /// A new `FlatTree` containing only the induced subtree, or `None` if no leaves are kept.
 /// The returned `Vec<Option<usize>>` maps original node indices to new node indices
 /// (`old_to_new[old_idx] = Some(new_idx)` for kept nodes, `None` for discarded/collapsed nodes).
-#[must_use]
+///
+/// # Errors
+///
+/// Returns an error if the requested leaves would produce an invalid tree,
+/// notably an unnamed singleton leaf.
 pub fn extract_induced_subtree(
     tree: &FlatTree,
     keep_leaf_indices: &HashSet<usize>,
-) -> Option<(FlatTree, Vec<Option<usize>>)> {
+) -> InducedSubtreeResult {
     if keep_leaf_indices.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     // Step 1: Mark all nodes (postorder traversal)
@@ -47,7 +57,7 @@ pub fn extract_induced_subtree(
 
     // If root is discarded, no valid subtree
     if marks[tree.root] == NodeMark::Discard {
-        return None;
+        return Ok(None);
     }
 
     // Step 2: Build the induced tree (preorder traversal)
@@ -65,64 +75,81 @@ pub fn extract_induced_subtree(
     );
 
     if new_nodes.is_empty() {
-        return None;
+        return Ok(None);
     }
 
-    let mut induced_tree = FlatTree {
-        nodes: new_nodes,
-        root: 0, // Root is always first node added
-    };
+    // The root is always the first node added.
+    let mut induced_tree = FlatTree::try_new(new_nodes, 0)?;
 
     // Recalculate depths from branch lengths (original depths are invalid after collapsing)
     induced_tree.assign_depths();
 
-    Some((induced_tree, old_to_new))
+    Ok(Some((induced_tree, old_to_new)))
 }
 
 /// Marks nodes using postorder traversal (children before parents).
+///
+/// Uses an explicit stack rather than recursion, so tree depth never consumes
+/// call stack (deep caterpillar trees used to abort the process here).
 pub(crate) fn mark_nodes_postorder(
     tree: &FlatTree,
     node_idx: usize,
     keep_leaves: &HashSet<usize>,
     marks: &mut [NodeMark],
 ) {
-    let node = &tree.nodes[node_idx];
+    // Two-phase stack: `false` means "children not expanded yet",
+    // `true` means "children are done, compute this node's mark".
+    let mut stack = vec![(node_idx, false)];
 
-    // Process children first (postorder)
-    let left_mark = node.left_child.map(|c| {
-        mark_nodes_postorder(tree, c, keep_leaves, marks);
-        marks[c]
-    });
-    let right_mark = node.right_child.map(|c| {
-        mark_nodes_postorder(tree, c, keep_leaves, marks);
-        marks[c]
-    });
+    while let Some((idx, children_done)) = stack.pop() {
+        let node = &tree.nodes[idx];
 
-    // Determine this node's mark
-    let is_leaf = node.left_child.is_none() && node.right_child.is_none();
+        if !children_done {
+            stack.push((idx, true));
+            // Push children so that the left subtree is fully processed first,
+            // matching the previous recursive order.
+            if let Some(right) = node.right_child {
+                stack.push((right, false));
+            }
+            if let Some(left) = node.left_child {
+                stack.push((left, false));
+            }
+            continue;
+        }
 
-    if is_leaf {
-        // Leaf: keep if in the set
-        marks[node_idx] = if keep_leaves.contains(&node_idx) {
-            NodeMark::Keep
+        let left_mark = node.left_child.map(|c| marks[c]);
+        let right_mark = node.right_child.map(|c| marks[c]);
+
+        // Determine this node's mark
+        let is_leaf = node.left_child.is_none() && node.right_child.is_none();
+
+        if is_leaf {
+            // Leaf: keep if in the set
+            marks[idx] = if keep_leaves.contains(&idx) {
+                NodeMark::Keep
+            } else {
+                NodeMark::Discard
+            };
         } else {
-            NodeMark::Discard
-        };
-    } else {
-        // Internal node: check children
-        let left_has_kept = matches!(left_mark, Some(NodeMark::Keep | NodeMark::HasDescendant));
-        let right_has_kept = matches!(right_mark, Some(NodeMark::Keep | NodeMark::HasDescendant));
+            // Internal node: check children
+            let left_has_kept = matches!(left_mark, Some(NodeMark::Keep | NodeMark::HasDescendant));
+            let right_has_kept =
+                matches!(right_mark, Some(NodeMark::Keep | NodeMark::HasDescendant));
 
-        marks[node_idx] = match (left_has_kept, right_has_kept) {
-            (true, true) => NodeMark::Keep, // MRCA of kept leaves
-            (true, false) | (false, true) => NodeMark::HasDescendant, // Will be collapsed
-            (false, false) => NodeMark::Discard, // Nothing to keep
-        };
+            marks[idx] = match (left_has_kept, right_has_kept) {
+                (true, true) => NodeMark::Keep, // MRCA of kept leaves
+                (true, false) | (false, true) => NodeMark::HasDescendant, // Will be collapsed
+                (false, false) => NodeMark::Discard, // Nothing to keep
+            };
+        }
     }
 }
 
 /// Builds the induced tree using preorder traversal.
 /// Skips HasDescendant nodes and accumulates their branch lengths.
+///
+/// Uses an explicit stack of `(old index, new parent, accumulated length)`
+/// rather than recursion, so tree depth never consumes call stack.
 fn build_induced_tree(
     tree: &FlatTree,
     node_idx: usize,
@@ -132,65 +159,58 @@ fn build_induced_tree(
     new_nodes: &mut Vec<FlatNode>,
     old_to_new: &mut [Option<usize>],
 ) {
-    let node = &tree.nodes[node_idx];
-    let mark = marks[node_idx];
+    let mut stack = vec![(node_idx, new_parent, accumulated_length)];
 
-    match mark {
-        NodeMark::Discard => {
-            // Skip entirely
-        }
-        NodeMark::HasDescendant => {
-            // Skip this node, but continue to children with accumulated length
-            let new_length = accumulated_length + node.length;
-            if let Some(left) = node.left_child {
-                build_induced_tree(
-                    tree, left, new_parent, new_length, marks, new_nodes, old_to_new,
-                );
+    while let Some((idx, parent, accumulated)) = stack.pop() {
+        let node = &tree.nodes[idx];
+
+        match marks[idx] {
+            NodeMark::Discard => {
+                // Skip entirely
             }
-            if let Some(right) = node.right_child {
-                build_induced_tree(
-                    tree, right, new_parent, new_length, marks, new_nodes, old_to_new,
-                );
-            }
-        }
-        NodeMark::Keep => {
-            // Create new node
-            let new_idx = new_nodes.len();
-            old_to_new[node_idx] = Some(new_idx);
-
-            new_nodes.push(FlatNode {
-                name: node.name.clone(),
-                left_child: None, // Will be set when processing children
-                right_child: None,
-                parent: new_parent,
-                depth: None,
-                length: accumulated_length + node.length,
-                bd_event: node.bd_event, // Preserve event type from original node
-            });
-
-            // Update parent's child pointer
-            if let Some(parent_idx) = new_parent {
-                if new_nodes[parent_idx].left_child.is_none() {
-                    new_nodes[parent_idx].left_child = Some(new_idx);
-                } else {
-                    new_nodes[parent_idx].right_child = Some(new_idx);
+            NodeMark::HasDescendant => {
+                // Skip this node, but continue to children with accumulated length
+                let new_length = accumulated + node.length;
+                // Push right first so the left subtree is emitted first,
+                // matching the previous recursive order.
+                if let Some(right) = node.right_child {
+                    stack.push((right, parent, new_length));
+                }
+                if let Some(left) = node.left_child {
+                    stack.push((left, parent, new_length));
                 }
             }
+            NodeMark::Keep => {
+                // Create new node
+                let new_idx = new_nodes.len();
+                old_to_new[idx] = Some(new_idx);
 
-            // Process children
-            if let Some(left) = node.left_child {
-                build_induced_tree(tree, left, Some(new_idx), 0.0, marks, new_nodes, old_to_new);
-            }
-            if let Some(right) = node.right_child {
-                build_induced_tree(
-                    tree,
-                    right,
-                    Some(new_idx),
-                    0.0,
-                    marks,
-                    new_nodes,
-                    old_to_new,
-                );
+                new_nodes.push(FlatNode {
+                    name: node.name.clone(),
+                    left_child: None, // Will be set when processing children
+                    right_child: None,
+                    parent,
+                    depth: None,
+                    length: accumulated + node.length,
+                    bd_event: node.bd_event, // Preserve event type from original node
+                });
+
+                // Update parent's child pointer
+                if let Some(parent_idx) = parent {
+                    if new_nodes[parent_idx].left_child.is_none() {
+                        new_nodes[parent_idx].left_child = Some(new_idx);
+                    } else {
+                        new_nodes[parent_idx].right_child = Some(new_idx);
+                    }
+                }
+
+                // Process children
+                if let Some(right) = node.right_child {
+                    stack.push((right, Some(new_idx), 0.0));
+                }
+                if let Some(left) = node.left_child {
+                    stack.push((left, Some(new_idx), 0.0));
+                }
             }
         }
     }
@@ -241,11 +261,10 @@ pub fn find_all_leaf_indices(tree: &FlatTree) -> Vec<usize> {
 ///
 /// # Returns
 /// A new `FlatTree` containing only the induced subtree, or `None` if no matching leaves found.
-#[must_use]
 pub fn extract_induced_subtree_by_names(
     tree: &FlatTree,
     leaf_names: &[String],
-) -> Option<(FlatTree, Vec<Option<usize>>)> {
+) -> InducedSubtreeResult {
     let keep_indices = find_leaf_indices_by_names(tree, leaf_names);
     extract_induced_subtree(tree, &keep_indices)
 }
@@ -312,19 +331,21 @@ pub fn find_extant_leaf_indices(tree: &FlatTree) -> HashSet<usize> {
 ///
 /// // Extract only extant species (removes extinct lineages)
 /// let (extant_tree, mapping) = extract_extant_subtree(&tree)
+///     .expect("Extraction must produce a valid tree")
 ///     .expect("Should have extant species");
 ///
 /// // extant_tree has exactly 20 leaves (all extant)
-/// assert_eq!(extant_tree.nodes.iter()
+/// assert_eq!(extant_tree.nodes().iter()
 ///     .filter(|n| n.left_child.is_none() && n.right_child.is_none())
 ///     .count(), 20);
 /// ```
-#[must_use]
-pub fn extract_extant_subtree(tree: &FlatTree) -> Option<(FlatTree, Vec<Option<usize>>)> {
+pub fn extract_extant_subtree(tree: &FlatTree) -> InducedSubtreeResult {
     let extant_indices = find_extant_leaf_indices(tree);
-    let (extant_tree, mapping) = extract_induced_subtree(tree, &extant_indices)?;
+    let Some((extant_tree, mapping)) = extract_induced_subtree(tree, &extant_indices)? else {
+        return Ok(None);
+    };
 
-    Some((extant_tree, mapping))
+    Ok(Some((extant_tree, mapping)))
 }
 
 /// Computes the Lowest Common Ancestor (LCA) of two nodes in a tree.
@@ -536,8 +557,7 @@ mod tests {
     use crate::newick::parse_newick;
 
     fn make_tree(newick: &str) -> FlatTree {
-        let mut nodes = parse_newick(newick).unwrap();
-        nodes.pop().unwrap().to_flat_tree()
+        parse_newick(newick).unwrap()
     }
 
     #[test]
@@ -546,7 +566,7 @@ mod tests {
         let tree = make_tree("((A:1,B:1):1,C:2):0;");
         let leaves: HashSet<usize> = find_all_leaf_indices(&tree).into_iter().collect();
 
-        let (induced, _) = extract_induced_subtree(&tree, &leaves).unwrap();
+        let (induced, _) = extract_induced_subtree(&tree, &leaves).unwrap().unwrap();
         assert_eq!(induced.nodes.len(), 5); // 3 leaves + 2 internal
     }
 
@@ -556,7 +576,7 @@ mod tests {
         let tree = make_tree("((A:1,B:1):1,C:2):0;");
         let keep = find_leaf_indices_by_names(&tree, &["A".to_string(), "B".to_string()]);
 
-        let (induced, _) = extract_induced_subtree(&tree, &keep).unwrap();
+        let (induced, _) = extract_induced_subtree(&tree, &keep).unwrap().unwrap();
         assert_eq!(induced.nodes.len(), 3); // A, B, and their parent
     }
 
@@ -566,7 +586,7 @@ mod tests {
         let tree = make_tree("((A:1,B:1):1,C:2):0;");
         let keep = find_leaf_indices_by_names(&tree, &["A".to_string(), "C".to_string()]);
 
-        let (induced, _) = extract_induced_subtree(&tree, &keep).unwrap();
+        let (induced, _) = extract_induced_subtree(&tree, &keep).unwrap().unwrap();
         assert_eq!(induced.nodes.len(), 3); // A, C, and root
 
         // A should have length 2 (1 + 1 from collapsed node)
@@ -579,10 +599,19 @@ mod tests {
         let tree = make_tree("((A:1,B:1):1,C:2):0;");
         let keep = find_leaf_indices_by_names(&tree, &["A".to_string()]);
 
-        let (induced, _) = extract_induced_subtree(&tree, &keep).unwrap();
+        let (induced, _) = extract_induced_subtree(&tree, &keep).unwrap().unwrap();
         assert_eq!(induced.nodes.len(), 1); // Just A
         assert_eq!(induced.nodes[0].name, "A");
         assert_eq!(induced.nodes[0].length, 2.0); // 1 + 1
+    }
+
+    #[test]
+    fn test_extract_rejects_unnamed_singleton() {
+        let tree = make_tree("(,A);");
+        let keep = HashSet::from([1]);
+
+        let error = extract_induced_subtree(&tree, &keep).unwrap_err();
+        assert!(error.to_string().contains("must have a leaf name"));
     }
 
     #[test]
@@ -590,7 +619,106 @@ mod tests {
         let tree = make_tree("((A:1,B:1):1,C:2):0;");
         let keep: HashSet<usize> = HashSet::new();
 
-        assert!(extract_induced_subtree(&tree, &keep).is_none());
+        assert!(extract_induced_subtree(&tree, &keep).unwrap().is_none());
+    }
+
+    /// Builds a caterpillar arena of `depth` internal nodes (so `depth + 1`
+    /// leaves) without recursion and without going through the parser.
+    fn caterpillar(depth: usize) -> FlatTree {
+        assert!(depth >= 1);
+        let leaf_base = depth;
+        let mut nodes = Vec::with_capacity(2 * depth + 1);
+
+        for i in 0..depth {
+            nodes.push(FlatNode {
+                name: format!("I{i}"),
+                left_child: Some(if i + 1 < depth { i + 1 } else { 2 * depth }),
+                right_child: Some(leaf_base + i),
+                parent: if i == 0 { None } else { Some(i - 1) },
+                depth: None,
+                length: 1.0,
+                bd_event: None,
+            });
+        }
+        for i in 0..depth {
+            nodes.push(FlatNode {
+                name: format!("R{i}"),
+                left_child: None,
+                right_child: None,
+                parent: Some(i),
+                depth: None,
+                length: 1.0,
+                bd_event: None,
+            });
+        }
+        nodes.push(FlatNode {
+            name: "L".to_string(),
+            left_child: None,
+            right_child: None,
+            parent: Some(depth - 1),
+            depth: None,
+            length: 1.0,
+            bd_event: None,
+        });
+
+        FlatTree::try_new(nodes, 0).unwrap()
+    }
+
+    #[test]
+    fn test_extract_induced_subtree_on_deep_caterpillar() {
+        // Recursive marking/building used to abort the process (SIGABRT, not a
+        // catchable panic) at roughly this depth.
+        const DEPTH: usize = 50_000;
+        let tree = caterpillar(DEPTH);
+
+        let all: HashSet<usize> = find_all_leaf_indices(&tree).into_iter().collect();
+        assert_eq!(all.len(), DEPTH + 1);
+        let (full, _) = extract_induced_subtree(&tree, &all)
+            .unwrap()
+            .expect("all leaves kept");
+        assert_eq!(full.nodes.len(), tree.nodes.len());
+
+        // Keeping the innermost leaf and the outermost one collapses every
+        // intermediate node into the accumulated branch length.
+        let keep = find_leaf_indices_by_names(&tree, &["L".to_string(), "R0".to_string()]);
+        let (induced, _) = extract_induced_subtree(&tree, &keep)
+            .unwrap()
+            .expect("two leaves kept");
+        assert_eq!(induced.nodes.len(), 3);
+        let l = induced.nodes.iter().find(|n| n.name == "L").unwrap();
+        assert_eq!(l.length, DEPTH as f64);
+    }
+
+    #[test]
+    fn test_mark_nodes_postorder_matches_expected_marks() {
+        let tree = make_tree("((A:1,B:1):1,C:2):0;");
+        let keep = find_leaf_indices_by_names(&tree, &["A".to_string(), "C".to_string()]);
+        let mut marks = vec![NodeMark::Discard; tree.nodes.len()];
+        mark_nodes_postorder(&tree, tree.root, &keep, &mut marks);
+
+        for (idx, node) in tree.nodes.iter().enumerate() {
+            let expected = match node.name.as_str() {
+                "A" | "C" => NodeMark::Keep,
+                "B" => NodeMark::Discard,
+                // The (A,B) ancestor keeps only A, the root is the MRCA.
+                _ if node.parent.is_some() => NodeMark::HasDescendant,
+                _ => NodeMark::Keep,
+            };
+            assert_eq!(marks[idx], expected, "node {} ({})", idx, node.name);
+        }
+    }
+
+    #[test]
+    fn test_induced_subtree_preserves_child_order() {
+        // Left children must still be emitted before right children so the
+        // rebuilt topology is identical to the recursive implementation's.
+        let tree = make_tree("((A:1,B:1):1,(C:1,D:1):1):0;");
+        let all: HashSet<usize> = find_all_leaf_indices(&tree).into_iter().collect();
+        let (induced, _) = extract_induced_subtree(&tree, &all).unwrap().unwrap();
+
+        let names: Vec<&str> = induced.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, vec!["", "", "A", "B", "", "C", "D"]);
+        assert_eq!(induced.to_newick().unwrap(), tree.to_newick().unwrap());
     }
 
     #[test]
@@ -627,8 +755,9 @@ mod tests {
         let (tree, _) = simulate_bd_tree_bwd(20, 1.0, 0.5, &mut rng).unwrap();
 
         // Extract extant subtree
-        let (extant_tree, mapping) =
-            extract_extant_subtree(&tree).expect("Should have extant species");
+        let (extant_tree, mapping) = extract_extant_subtree(&tree)
+            .unwrap()
+            .expect("Should have extant species");
 
         // Count leaves in extant tree
         let extant_leaf_count = extant_tree
@@ -661,7 +790,9 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(123);
         let (tree, _) = simulate_bd_tree_bwd(15, 1.0, 0.0, &mut rng).unwrap();
 
-        let (extant_tree, _) = extract_extant_subtree(&tree).expect("Should have extant species");
+        let (extant_tree, _) = extract_extant_subtree(&tree)
+            .unwrap()
+            .expect("Should have extant species");
 
         // With mu=0, no extinctions → all leaves are extant
         let original_leaves = tree

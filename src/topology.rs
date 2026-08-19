@@ -89,7 +89,7 @@ impl FlatTree {
 
 /// Build an exact canonical key for the labeled unrooted topology.
 pub fn unrooted_topology_key(tree: &FlatTree) -> Result<UnrootedTopologyKey, RustreeError> {
-    validate_nonempty(tree)?;
+    validate_root(tree)?;
 
     let (leaf_names, leaf_ids, is_leaf) = canonical_leaf_order(tree)?;
     let (adjacency, active) = contracted_adjacency(tree, &is_leaf)?;
@@ -138,18 +138,18 @@ pub fn unrooted_topology_hash(tree: &FlatTree) -> Result<u64, RustreeError> {
 
 /// Build an exact canonical key for the unlabeled unrooted topology.
 pub fn unrooted_shape_key(tree: &FlatTree) -> Result<UnrootedShapeKey, RustreeError> {
-    validate_nonempty(tree)?;
+    validate_root(tree)?;
 
     let contractible = vec![true; tree.nodes.len()];
     let (adjacency, active) = contract_adjacency(build_adjacency(tree), contractible);
 
     let centers = tree_centers(&adjacency, &active)?;
     let shape = match centers.as_slice() {
-        [center] => rooted_shape(&adjacency, *center, None),
+        [center] => rooted_shape(&adjacency, &active, *center, None),
         [left, right] => {
             let mut children = vec![
-                rooted_shape(&adjacency, *left, Some(*right)),
-                rooted_shape(&adjacency, *right, Some(*left)),
+                rooted_shape(&adjacency, &active, *left, Some(*right)),
+                rooted_shape(&adjacency, &active, *right, Some(*left)),
             ];
             children.sort();
             UnlabeledShape::Node(children)
@@ -170,10 +170,7 @@ pub fn unrooted_shape_hash(tree: &FlatTree) -> Result<u64, RustreeError> {
     unrooted_shape_key(tree).map(|key| key.hash64())
 }
 
-fn validate_nonempty(tree: &FlatTree) -> Result<(), RustreeError> {
-    if tree.nodes.is_empty() {
-        return Err(RustreeError::Tree("Cannot hash an empty tree".to_string()));
-    }
+fn validate_root(tree: &FlatTree) -> Result<(), RustreeError> {
     if tree.root >= tree.nodes.len() {
         return Err(RustreeError::Tree(format!(
             "Tree root index {} is out of bounds for {} nodes",
@@ -305,16 +302,23 @@ fn first_active(active: &[bool]) -> Option<usize> {
     active.iter().position(|is_active| *is_active)
 }
 
-fn rooted_order(
+/// Iterative depth-first traversal of the contracted tree.
+///
+/// `root_parent` is the neighbor of `root` that must not be entered (used when
+/// rooting on an edge between the two centers of the tree); it is recorded as
+/// the parent of `root` but never visited.
+fn rooted_order_from(
     adjacency: &[Vec<usize>],
     active: &[bool],
     root: usize,
-) -> Result<RootedTraversal, RustreeError> {
-    let active_count = active.iter().filter(|is_active| **is_active).count();
+    root_parent: Option<usize>,
+) -> RootedTraversal {
     let mut parent = vec![None; adjacency.len()];
-    let mut order = Vec::with_capacity(active_count);
+    let mut visited = vec![false; adjacency.len()];
+    let mut order = Vec::new();
     let mut stack = vec![root];
-    parent[root] = Some(root);
+    visited[root] = true;
+    parent[root] = root_parent;
 
     while let Some(node_idx) = stack.pop() {
         order.push(node_idx);
@@ -322,15 +326,25 @@ fn rooted_order(
             if !active[neighbor] || Some(neighbor) == parent[node_idx] {
                 continue;
             }
-            if parent[neighbor].is_some() {
+            if visited[neighbor] {
                 continue;
             }
+            visited[neighbor] = true;
             parent[neighbor] = Some(node_idx);
             stack.push(neighbor);
         }
     }
 
-    parent[root] = None;
+    (parent, order)
+}
+
+fn rooted_order(
+    adjacency: &[Vec<usize>],
+    active: &[bool],
+    root: usize,
+) -> Result<RootedTraversal, RustreeError> {
+    let active_count = active.iter().filter(|is_active| **is_active).count();
+    let (parent, order) = rooted_order_from(adjacency, active, root, None);
 
     if order.len() != active_count {
         return Err(RustreeError::Tree(format!(
@@ -343,18 +357,18 @@ fn rooted_order(
     Ok((parent, order))
 }
 
-fn bit_word_count(bit_count: usize) -> usize {
+pub(crate) fn bit_word_count(bit_count: usize) -> usize {
     (bit_count.saturating_add(63)) / 64
 }
 
-fn set_bit(words: &mut [u64], bit: usize) {
+pub(crate) fn set_bit(words: &mut [u64], bit: usize) {
     if words.is_empty() {
         return;
     }
     words[bit / 64] |= 1_u64 << (bit % 64);
 }
 
-fn or_assign(dst: &mut [u64], src: &[u64]) {
+pub(crate) fn or_assign(dst: &mut [u64], src: &[u64]) {
     for (dst_word, src_word) in dst.iter_mut().zip(src.iter()) {
         *dst_word |= *src_word;
     }
@@ -375,7 +389,7 @@ fn complement_bitset(words: &[u64], leaf_count: usize) -> Vec<u64> {
     complement
 }
 
-fn normalized_split(words: &[u64], leaf_count: usize) -> Option<Vec<u64>> {
+pub(crate) fn normalized_split(words: &[u64], leaf_count: usize) -> Option<Vec<u64>> {
     let size = popcount(words);
     if size <= 1 || size + 1 >= leaf_count {
         return None;
@@ -480,25 +494,41 @@ fn tree_centers(adjacency: &[Vec<usize>], active: &[bool]) -> Result<Vec<usize>,
         .collect())
 }
 
+/// Builds the canonical shape of the subtree rooted at `node_idx`, entered from
+/// `parent` (which is never traversed).
+///
+/// Iterative: a depth-first order is computed first, then the shapes are filled
+/// in bottom-up by walking that order in reverse, so tree depth never consumes
+/// call stack.
 fn rooted_shape(
     adjacency: &[Vec<usize>],
+    active: &[bool],
     node_idx: usize,
-    parent: Option<usize>,
+    parent_neighbor: Option<usize>,
 ) -> UnlabeledShape {
-    let mut children = Vec::new();
-    for &neighbor in &adjacency[node_idx] {
-        if Some(neighbor) == parent {
-            continue;
+    let (parent, order) = rooted_order_from(adjacency, active, node_idx, parent_neighbor);
+    let mut shapes: Vec<Option<UnlabeledShape>> = vec![None; adjacency.len()];
+
+    for &current in order.iter().rev() {
+        let mut children = Vec::new();
+        for &neighbor in &adjacency[current] {
+            if parent[neighbor] != Some(current) {
+                continue;
+            }
+            if let Some(shape) = shapes[neighbor].take() {
+                children.push(shape);
+            }
         }
-        children.push(rooted_shape(adjacency, neighbor, Some(node_idx)));
+
+        shapes[current] = Some(if children.is_empty() {
+            UnlabeledShape::Leaf
+        } else {
+            children.sort();
+            UnlabeledShape::Node(children)
+        });
     }
 
-    if children.is_empty() {
-        UnlabeledShape::Leaf
-    } else {
-        children.sort();
-        UnlabeledShape::Node(children)
-    }
+    shapes[node_idx].take().unwrap_or(UnlabeledShape::Leaf)
 }
 
 fn stable_hash64<T: Hash>(value: &T) -> u64 {
@@ -593,8 +623,7 @@ mod tests {
     use crate::newick::parse_newick;
 
     fn flat_tree(newick: &str) -> crate::node::FlatTree {
-        let mut nodes = parse_newick(newick).expect("failed to parse test tree");
-        nodes.pop().expect("missing root").to_flat_tree()
+        parse_newick(newick).expect("failed to parse test tree")
     }
 
     #[test]
@@ -638,6 +667,30 @@ mod tests {
 
         assert_eq!(key1, key2);
         assert_eq!(key1.hash64(), key2.hash64());
+    }
+
+    #[test]
+    fn unlabeled_key_handles_deep_caterpillars() {
+        // `rooted_shape` used to recurse once per level. Kept modest here so
+        // the derived (still recursive) `Hash`/`Drop` of `UnlabeledShape` stay
+        // within the default test stack; `tests/deep_trees_sampling.rs` pushes
+        // this to 100_000 levels on an explicitly sized stack.
+        const DEPTH: usize = 2_000;
+        let mut newick = String::with_capacity(DEPTH * 16);
+        for _ in 0..=DEPTH {
+            newick.push('(');
+        }
+        newick.push_str("L0:1,R0:1)");
+        for level in 1..=DEPTH {
+            newick.push_str(":1,R");
+            newick.push_str(&level.to_string());
+            newick.push_str(":1)");
+        }
+        newick.push(';');
+
+        let key = unrooted_shape_key(&flat_tree(&newick)).expect("deep shape key should succeed");
+        let same = unrooted_shape_key(&flat_tree(&newick)).unwrap();
+        assert_eq!(key, same);
     }
 
     #[test]

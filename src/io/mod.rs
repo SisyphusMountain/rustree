@@ -22,9 +22,10 @@
 //!   ([`RecTreeColumns`]), which is also what the Python and R bindings hand to
 //!   pandas and `data.frame`.
 //!
-//! Newick *serialization* does not live here: it sits with the parser as
-//! inherent `to_newick` methods in [`crate::newick`]. `rectree_newick` is about
-//! assembling a reconciliation, not about the Newick grammar itself.
+//! Newick *serialization* does not live here: it sits with the reader as the
+//! inherent `to_newick` / `to_newick_record` methods in [`crate::newick`].
+//! `rectree_newick` is about assembling a reconciliation, not about the Newick
+//! grammar itself.
 
 pub mod csv;
 pub mod recphyloxml;

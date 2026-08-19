@@ -1,5 +1,111 @@
 use crate::error::RustreeError;
-use crate::node::FlatTree;
+use crate::node::{FlatNode, FlatTree};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ChildSide {
+    Left,
+    Right,
+}
+
+impl ChildSide {
+    fn child(self, node: &FlatNode) -> Option<usize> {
+        match self {
+            Self::Left => node.left_child,
+            Self::Right => node.right_child,
+        }
+    }
+
+    fn set_child(self, node: &mut FlatNode, child: Option<usize>) {
+        match self {
+            Self::Left => node.left_child = child,
+            Self::Right => node.right_child = child,
+        }
+    }
+
+    fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+fn child_side(node: &FlatNode, child_idx: usize) -> Option<ChildSide> {
+    match (
+        node.left_child == Some(child_idx),
+        node.right_child == Some(child_idx),
+    ) {
+        (true, false) => Some(ChildSide::Left),
+        (false, true) => Some(ChildSide::Right),
+        _ => None,
+    }
+}
+
+fn child_link(
+    flat_tree: &FlatTree,
+    parent_idx: usize,
+    child_idx: usize,
+    context: &str,
+) -> Result<ChildSide, RustreeError> {
+    let parent = flat_tree.nodes.get(parent_idx).ok_or_else(|| {
+        RustreeError::Index(format!(
+            "{context}: Parent index {parent_idx} out of bounds."
+        ))
+    })?;
+
+    child_side(parent, child_idx).ok_or_else(|| {
+        RustreeError::Tree(format!(
+            "{context}: Parent {parent_idx} does not list node {child_idx} as exactly one child."
+        ))
+    })
+}
+
+fn replace_child(
+    flat_tree: &mut FlatTree,
+    parent_idx: usize,
+    expected_child_idx: usize,
+    replacement_idx: usize,
+    context: &str,
+) -> Result<(), RustreeError> {
+    let side = child_link(flat_tree, parent_idx, expected_child_idx, context)?;
+    side.set_child(&mut flat_tree.nodes[parent_idx], Some(replacement_idx));
+    Ok(())
+}
+
+fn validated_parent_link(
+    flat_tree: &FlatTree,
+    node_idx: usize,
+    context: &str,
+) -> Result<Option<usize>, RustreeError> {
+    let node = flat_tree.nodes.get(node_idx).ok_or_else(|| {
+        RustreeError::Index(format!("{context}: Node index {node_idx} out of bounds."))
+    })?;
+
+    match node.parent {
+        Some(parent_idx) => {
+            child_link(flat_tree, parent_idx, node_idx, context)?;
+            Ok(Some(parent_idx))
+        }
+        None if node_idx == flat_tree.root => Ok(None),
+        None => Err(RustreeError::Tree(format!(
+            "{context}: Node {node_idx} has no parent but is not the tree root ({}).",
+            flat_tree.root
+        ))),
+    }
+}
+
+fn only_child(node: &FlatNode, node_idx: usize) -> Result<(ChildSide, usize), RustreeError> {
+    match (node.left_child, node.right_child) {
+        (Some(child_idx), None) => Ok((ChildSide::Left, child_idx)),
+        (None, Some(child_idx)) => Ok((ChildSide::Right, child_idx)),
+        (None, None) => Err(RustreeError::Tree(format!(
+            "Attach error: Detached node P ({node_idx}) has no children."
+        ))),
+        (Some(_), Some(_)) => Err(RustreeError::Tree(format!(
+            "Attach error: Detached node P ({node_idx}) should only have one child."
+        ))),
+    }
+}
 
 /// Validates ancestry relationship. Returns true if ancestor_idx is an ancestor of descendant_idx.
 pub fn is_ancestor(flat_tree: &FlatTree, potential_ancestor_idx: usize, node_idx: usize) -> bool {
@@ -45,94 +151,77 @@ pub fn is_ancestor(flat_tree: &FlatTree, potential_ancestor_idx: usize, node_idx
 /// Assumes `node_to_detach_idx` is valid and not the root (checked by `spr_topology`).
 /// Uses `Result` for errors like missing sibling (violates binary assumption).
 fn detach(flat_tree: &mut FlatTree, node_to_detach_idx: usize) -> Result<usize, RustreeError> {
-    // 1. Get parent P. Error if non-root node has no parent (consistency issue).
-    let parent_idx = flat_tree[node_to_detach_idx].parent.ok_or_else(|| {
+    let moving_node = flat_tree.nodes.get(node_to_detach_idx).ok_or_else(|| {
+        RustreeError::Index(format!(
+            "Node index {node_to_detach_idx} out of bounds during detach."
+        ))
+    })?;
+    let parent_idx = moving_node.parent.ok_or_else(|| {
         RustreeError::Tree(format!(
             "detach consistency error: Non-root node {} has no parent.",
             node_to_detach_idx
         ))
     })?;
 
-    // 2. Get sibling S and identify if N was left/right child. Error if no sibling.
-    let (sibling_idx, n_was_left) = {
-        let p_node = &flat_tree[parent_idx];
-        match (p_node.left_child, p_node.right_child) {
-            (Some(left_idx), Some(right_idx)) if left_idx == node_to_detach_idx => {
-                (right_idx, true) // N is left, S is right
+    let parent = flat_tree.nodes.get(parent_idx).ok_or_else(|| {
+        RustreeError::Index(format!(
+            "detach consistency error: Parent index {parent_idx} out of bounds."
+        ))
+    })?;
+    let moving_side = child_side(parent, node_to_detach_idx).ok_or_else(|| {
+        RustreeError::Tree(format!(
+            "detach consistency error: Node {} is not a child of its claimed parent {} or parent is malformed. L:{:?}, R:{:?}",
+            node_to_detach_idx, parent_idx, parent.left_child, parent.right_child
+        ))
+    })?;
+    let sibling_side = moving_side.opposite();
+    let sibling_idx = sibling_side.child(parent).ok_or_else(|| {
+        RustreeError::Tree(format!(
+            "detach error: Parent P ({parent_idx}) of node N ({node_to_detach_idx}) is missing its {} child (sibling). Tree must be binary.",
+            match sibling_side {
+                ChildSide::Left => "left",
+                ChildSide::Right => "right",
             }
-            (Some(left_idx), Some(right_idx)) if right_idx == node_to_detach_idx => {
-                (left_idx, false) // N is right, S is left
-            }
-            // Cases where N isn't actually a child of P (consistency error)
-            (Some(l), _) if l == node_to_detach_idx => {
-                return Err(RustreeError::Tree(format!(
-                    "detach error: Parent P ({}) of node N ({}) is missing its right child (sibling). Tree must be binary.",
-                    parent_idx, node_to_detach_idx
-                )));
-            }
-            (_, Some(r)) if r == node_to_detach_idx => {
-                return Err(RustreeError::Tree(format!(
-                    "detach error: Parent P ({}) of node N ({}) is missing its left child (sibling). Tree must be binary.",
-                    parent_idx, node_to_detach_idx
-                )));
-            }
-            _ => {
-                // N is not a child of P, or P is malformed
-                return Err(RustreeError::Tree(format!(
-                    "detach consistency error: Node {} is not a child of its claimed parent {} or parent is malformed. L:{:?}, R:{:?}",
-                    node_to_detach_idx, parent_idx, p_node.left_child, p_node.right_child
-                )));
-            }
-        }
-    }; // sibling_idx is now usize
+        ))
+    })?;
+    if flat_tree.nodes.get(sibling_idx).is_none() {
+        return Err(RustreeError::Index(format!(
+            "detach consistency error: Sibling index {sibling_idx} out of bounds."
+        )));
+    }
 
-    // 3. Get grandparent G (as Option<usize>)
-    let grandparent_idx_opt = flat_tree[parent_idx].parent; // This is inherently Option
+    let grandparent_idx = parent.parent;
+    if let Some(grandparent_idx) = grandparent_idx {
+        child_link(
+            flat_tree,
+            grandparent_idx,
+            parent_idx,
+            "detach consistency error",
+        )?;
+    }
 
-    // 4. Promote sibling S.
-    match grandparent_idx_opt {
+    match grandparent_idx {
         Some(gp_idx) => {
-            // G exists. Update G's child pointer from P to S.
-            let gp_node = &mut flat_tree.nodes[gp_idx];
-            // Use if-else-if, matching on Option is safer
-            if gp_node.left_child == Some(parent_idx) {
-                gp_node.left_child = Some(sibling_idx);
-            } else if gp_node.right_child == Some(parent_idx) {
-                gp_node.right_child = Some(sibling_idx);
-            } else {
-                // G doesn't point to P - consistency error
-                return Err(RustreeError::Tree(format!(
-                    "detach consistency error: Grandparent {} does not list parent {} as a child.",
-                    gp_idx, parent_idx
-                )));
-            }
-            // Update S's parent to G.
+            replace_child(
+                flat_tree,
+                gp_idx,
+                parent_idx,
+                sibling_idx,
+                "detach consistency error",
+            )?;
             flat_tree.nodes[sibling_idx].parent = Some(gp_idx);
         }
         None => {
-            // G doesn't exist (P was child of root). S becomes the new root.
             flat_tree.root = sibling_idx;
-            flat_tree.nodes[sibling_idx].parent = None; // Root has no parent
+            flat_tree.nodes[sibling_idx].parent = None;
         }
     }
 
-    // 5. Isolate the P -> N subtree.
-    {
-        let p_node = &mut flat_tree.nodes[parent_idx];
-        p_node.parent = None; // P is now detached root
-        if n_was_left {
-            // N was left child, remove P's pointer to S (which was right)
-            p_node.right_child = None;
-            // p_node.left_child remains Some(node_to_detach_idx)
-        } else {
-            // N was right child, remove P's pointer to S (which was left)
-            p_node.left_child = None;
-            // p_node.right_child remains Some(node_to_detach_idx)
-        }
-    }
-    // N's parent remains Some(parent_idx).
+    let parent = &mut flat_tree.nodes[parent_idx];
+    parent.parent = None;
+    sibling_side.set_child(parent, None);
 
-    Ok(parent_idx) // Return the index of P, the root of the detached subtree
+    Ok(parent_idx)
 }
 
 /// Attaches a detached subtree (rooted at `P` = `detached_root_idx`)
@@ -143,14 +232,13 @@ fn attach(
     detached_root_idx: usize,
     target_node_idx: usize,
 ) -> Result<(), RustreeError> {
-    // 1. Validate P's state (detached, one child N) and find N.
-    let original_donor_n_idx = {
+    let occupied_side = {
         let p_node = flat_tree.nodes.get(detached_root_idx).ok_or_else(|| {
             RustreeError::Index(format!(
                 "Detached root index {} out of bounds.",
                 detached_root_idx
             ))
-        })?; // Use get for bounds check
+        })?;
 
         if p_node.parent.is_some() {
             return Err(RustreeError::Tree(format!(
@@ -159,105 +247,33 @@ fn attach(
             )));
         }
 
-        match (p_node.left_child, p_node.right_child) {
-            (Some(n_idx), None) => n_idx, // N is left child
-            (None, Some(n_idx)) => n_idx, // N is right child
-            (None, None) => {
-                return Err(RustreeError::Tree(format!(
-                    "Attach error: Detached node P ({}) has no children.",
-                    detached_root_idx
-                )))
-            }
-            (Some(_), Some(_)) => {
-                return Err(RustreeError::Tree(format!(
-                    "Attach error: Detached node P ({}) should only have one child.",
-                    detached_root_idx
-                )))
-            }
-        }
-    }; // original_donor_n_idx is usize
+        only_child(p_node, detached_root_idx)?.0
+    };
 
-    // 2. Get original parent of R (`RP`) as Option<usize>. Check R exists.
-    let recipient_parent_idx_opt = flat_tree
-        .nodes
-        .get(target_node_idx)
-        .ok_or_else(|| {
-            RustreeError::Index(format!(
-                "Target node index {} out of bounds.",
-                target_node_idx
-            ))
-        })?
-        .parent; // Get R's parent Option
+    let recipient_parent_idx =
+        validated_parent_link(flat_tree, target_node_idx, "Attach consistency error")?;
 
-    // 3. Link RP to P (or set P as new root).
-    match recipient_parent_idx_opt {
+    match recipient_parent_idx {
         Some(rp_idx) => {
-            // RP exists. Update RP's child pointer from R to P.
-            let rp_node = &mut flat_tree.nodes[rp_idx]; // rp_idx must be valid if R pointed to it
-            if rp_node.left_child == Some(target_node_idx) {
-                rp_node.left_child = Some(detached_root_idx);
-            } else if rp_node.right_child == Some(target_node_idx) {
-                rp_node.right_child = Some(detached_root_idx);
-            } else {
-                // R points to RP, but RP doesn't point back - consistency error
-                return Err(RustreeError::Tree(format!(
-                    "Attach consistency error: Recipient's parent {} does not list recipient {} as child.",
-                    rp_idx, target_node_idx
-                )));
-            }
-            // Update P's parent to RP.
+            replace_child(
+                flat_tree,
+                rp_idx,
+                target_node_idx,
+                detached_root_idx,
+                "Attach consistency error",
+            )?;
             flat_tree.nodes[detached_root_idx].parent = Some(rp_idx);
         }
         None => {
-            // RP doesn't exist. R must have been the root. Make P the new root.
-            if target_node_idx != flat_tree.root {
-                // R had no parent but wasn't root - consistency error
-                return Err(RustreeError::Tree(format!(
-                    "Attach consistency error: Target node {} has no parent but was not the tree root ({}).",
-                    target_node_idx, flat_tree.root
-                )));
-            }
             flat_tree.root = detached_root_idx;
-            flat_tree.nodes[detached_root_idx].parent = None; // P is new root, has no parent
+            flat_tree.nodes[detached_root_idx].parent = None;
         }
     }
 
-    // 4. Link P to R. Find the None slot in P and place R there.
-    {
-        let p_node = &mut flat_tree.nodes[detached_root_idx];
-        match (p_node.left_child, p_node.right_child) {
-            // Case 1: N was left, right must be None (validated in step 1)
-            (Some(n_idx), None) if n_idx == original_donor_n_idx => {
-                p_node.right_child = Some(target_node_idx);
-            }
-            // Case 2: N was right, left must be None (validated in step 1)
-            (None, Some(n_idx)) if n_idx == original_donor_n_idx => {
-                p_node.left_child = Some(target_node_idx);
-            }
-            // Error cases (should not happen if step 1 passed)
-            (Some(l), Some(r)) => {
-                return Err(RustreeError::Tree(format!(
-                    "Attach consistency error: P ({}) has two children ({:?}, {:?}) before linking R.",
-                    detached_root_idx, l, r
-                )));
-            }
-            (None, None) => {
-                return Err(RustreeError::Tree(format!(
-                    "Attach consistency error: P ({}) lost its child N ({}) before linking R.",
-                    detached_root_idx, original_donor_n_idx
-                )));
-            }
-            // Case where N identified in step 1 is not actually P's child anymore
-            _ => {
-                return Err(RustreeError::Tree(format!(
-                    "Attach consistency error: Child structure of P ({}) changed unexpectedly. L:{:?}, R:{:?}",
-                    detached_root_idx, p_node.left_child, p_node.right_child
-                )));
-            }
-        }
-    }
-
-    // 5. Link R to P. Update R's parent pointer.
+    occupied_side.opposite().set_child(
+        &mut flat_tree.nodes[detached_root_idx],
+        Some(target_node_idx),
+    );
     flat_tree.nodes[target_node_idx].parent = Some(detached_root_idx);
 
     Ok(())
@@ -270,8 +286,8 @@ fn attach(
 /// Rules & Limitations:
 /// - Moved node `N` cannot be the root.
 /// - Recipient `R` can be the root (P becomes new root).
-/// - Cycle Prevention: Recipient `R` cannot be an ancestor of Donor `N`.
-/// - Descendants OK: Recipient `R` can be a descendant of `N` or `P`.
+/// - Cycle prevention: Recipient `R` cannot be a descendant of donor `N`.
+/// - Ancestors of `N` and descendants of `N`'s sibling remain valid recipients.
 /// - Trivial Moves (R is sibling of N) result in no change.
 pub fn spr_topology(
     flat_tree: &mut FlatTree,
@@ -335,10 +351,46 @@ pub fn spr_topology(
         return Ok(()); // Valid move, no change needed
     }
 
+    // Check the recipient's reverse parent link before detaching anything. The
+    // attach step then cannot discover a pre-existing inconsistency after the
+    // donor subtree has already been modified.
+    validated_parent_link(flat_tree, recipient_idx, "SPR attach consistency error")?;
+
     // --- Perform the SPR move ---
     // Use `?` to propagate potential errors from detach/attach
     let detached_parent_idx = detach(flat_tree, moving_node_index)?;
     attach(flat_tree, detached_parent_idx, recipient_idx)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::newick::parse_newick;
+
+    fn topology(tree: &FlatTree) -> (usize, Vec<(Option<usize>, Option<usize>, Option<usize>)>) {
+        (
+            tree.root,
+            tree.nodes
+                .iter()
+                .map(|node| (node.parent, node.left_child, node.right_child))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn inconsistent_recipient_is_rejected_before_detaching() {
+        let mut tree = parse_newick("((A,B),(C,D));").unwrap();
+        let donor = tree.find_node_index("A").unwrap();
+        let recipient = tree.find_node_index("C").unwrap();
+
+        // Claim that C is attached directly to the root, without updating the
+        // root's child pointers, to model malformed caller-provided topology.
+        tree.nodes[recipient].parent = Some(tree.root);
+        let before = topology(&tree);
+
+        assert!(spr_topology(&mut tree, donor, recipient).is_err());
+        assert_eq!(topology(&tree), before);
+    }
 }

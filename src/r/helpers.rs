@@ -1,18 +1,14 @@
 // Internal helper functions (not exported to R)
 
 /// Helper: parse a Newick string into a FlatTree with depths assigned.
+///
+/// Delegates to [`crate::bindings_common::parse_newick_normalized`], the single
+/// shared parse/normalise path: the root stem length is zeroed before depths
+/// are assigned, so `"(A:1,B:1):5;"` gives root depth `0.0` and leaf depth
+/// `1.0`. The Python `parse_species_tree` uses the same helper, so both
+/// bindings turn a given Newick file into exactly the same tree.
 fn parse_newick_to_flattree(newick: &str) -> Result<FlatTree> {
-    use crate::newick::parse_newick;
-
-    let mut nodes = parse_newick(newick)
-        .map_err(|e| format!("Failed to parse Newick: {}", e))?;
-    let mut root = nodes.pop()
-        .ok_or("No tree found in Newick string")?;
-    root.zero_root_length();
-    root.assign_depths(0.0);
-    let mut tree = root.to_flat_tree();
-    tree.assign_depths();
-    Ok(tree)
+    crate::bindings_common::parse_newick_normalized(newick).map_err(|e| Error::Other(e.to_string()))
 }
 
 /// Helper: create an StdRng from an optional R seed value.
@@ -32,7 +28,11 @@ fn extract_alpha(transfer_alpha: &Robj) -> Result<Option<f64>> {
     if transfer_alpha.is_null() || transfer_alpha.is_na() {
         Ok(None)
     } else {
-        Ok(Some(transfer_alpha.as_real().ok_or("transfer_alpha must be a number")?))
+        Ok(Some(
+            transfer_alpha
+                .as_real()
+                .ok_or("transfer_alpha must be a number")?,
+        ))
     }
 }
 
@@ -41,7 +41,11 @@ fn extract_replacement(replacement_transfer: &Robj) -> Result<Option<f64>> {
     if replacement_transfer.is_null() || replacement_transfer.is_na() {
         Ok(None)
     } else {
-        Ok(Some(replacement_transfer.as_real().ok_or("replacement_transfer must be a number")?))
+        Ok(Some(
+            replacement_transfer
+                .as_real()
+                .ok_or("replacement_transfer must be a number")?,
+        ))
     }
 }
 
@@ -52,13 +56,8 @@ fn make_branch_rates(
     lambda_l: Vec<f64>,
     origination_probability: Vec<f64>,
 ) -> Result<crate::dtl::BranchDTLRates> {
-    crate::dtl::BranchDTLRates::new(
-        lambda_d,
-        lambda_t,
-        lambda_l,
-        origination_probability,
-    )
-    .map_err(|e| Error::Other(e.to_string()))
+    crate::dtl::BranchDTLRates::new(lambda_d, lambda_t, lambda_l, origination_probability)
+        .map_err(|e| Error::Other(e.to_string()))
 }
 
 /// Which rate model a DTL call selected.

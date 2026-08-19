@@ -2,95 +2,235 @@
 // + Reconciliation accuracy comparison (clade-based).
 
 use crate::error::RustreeError;
-use crate::node::{rectree::Event, FlatTree, Node, RecTree};
-use crate::sampling::{get_descendant_leaf_names, mark_nodes_postorder, NodeMark};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::node::{rectree::Event, FlatTree, RecTree};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 // ============================================================================
 // Topology comparison (existing)
 // ============================================================================
 
-/// Returns the lexicographically smallest leaf name in the subtree.
-/// Used for canonical child ordering to avoid exponential comparison.
-fn min_leaf_name(node: &Node) -> &str {
-    match (&node.left_child, &node.right_child) {
-        (None, None) => &node.name,
-        (Some(left), Some(right)) => {
-            let l = min_leaf_name(left);
-            let r = min_leaf_name(right);
-            if l <= r {
-                l
-            } else {
-                r
-            }
-        }
-        (Some(child), None) | (None, Some(child)) => min_leaf_name(child),
+/// The children of a node, in `[left, right]` order, without heap allocation.
+///
+/// A `FlatTree` node has either zero or two children, so a two-slot buffer is
+/// always enough; `children_of` is called several times per node during a
+/// comparison, and a `Vec` per call showed up as pure allocator noise.
+#[derive(Clone, Copy, Debug)]
+struct Children {
+    buf: [usize; 2],
+    len: usize,
+}
+
+impl Children {
+    fn as_slice(&self) -> &[usize] {
+        &self.buf[..self.len]
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [usize] {
+        &mut self.buf[..self.len]
     }
 }
 
-/// Recursively compares two Node objects (ignoring the order of children).
+/// Returns the child indices of `index`, in `[left, right]` order.
 ///
-/// Uses canonical child ordering (by minimum leaf name) to achieve O(n)
-/// comparison instead of the O(2^h) worst case of trying both orderings.
-pub fn compare_nodes(
-    n1: &Node,
-    n2: &Node,
+/// Child indices are validated here so that every caller can index the arena
+/// with them directly; a corrupt arena yields `RustreeError::Index` rather than
+/// panicking somewhere further downstream.
+fn children_of(tree: &FlatTree, index: usize) -> Result<Children, RustreeError> {
+    let node = tree.nodes.get(index).ok_or_else(|| {
+        RustreeError::Index(format!(
+            "Node index {index} is out of bounds for comparison"
+        ))
+    })?;
+    let mut children = Children {
+        buf: [0; 2],
+        len: 0,
+    };
+    for child in [node.left_child, node.right_child].into_iter().flatten() {
+        if child >= tree.nodes.len() {
+            return Err(RustreeError::Index(format!(
+                "Node {index} has child index {child}, which is out of bounds for comparison"
+            )));
+        }
+        children.buf[children.len] = child;
+        children.len += 1;
+    }
+    Ok(children)
+}
+
+/// For every node, the index of the node holding the lexicographically smallest
+/// leaf name in its subtree.
+///
+/// Used to order siblings canonically so that comparison is O(n) rather than
+/// the O(2^h) of trying both child orderings at every internal node. Computed
+/// in one iterative post-order sweep, so tree depth costs heap, not call stack.
+fn min_leaf_indices(tree: &FlatTree) -> Result<Vec<usize>, RustreeError> {
+    let n = tree.nodes.len();
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    let mut stack = vec![tree.root];
+    while let Some(index) = stack.pop() {
+        if order.len() > n {
+            return Err(RustreeError::Tree(
+                "Cycle detected while comparing trees".to_string(),
+            ));
+        }
+        order.push(index);
+        stack.extend_from_slice(children_of(tree, index)?.as_slice());
+    }
+
+    // Reversing yields an order in which every node follows its descendants.
+    let mut min_leaf = vec![usize::MAX; n];
+    for &index in order.iter().rev() {
+        let children = children_of(tree, index)?;
+        min_leaf[index] = match children.len {
+            0 => index,
+            _ => children
+                .as_slice()
+                .iter()
+                .map(|&c| min_leaf[c])
+                .min_by(|&a, &b| tree.nodes[a].name.cmp(&tree.nodes[b].name))
+                .unwrap_or(index),
+        };
+    }
+    Ok(min_leaf)
+}
+
+/// Returns a leaf name that occurs on more than one leaf, if any.
+///
+/// Scanned in arena order so the reported name is deterministic.
+/// Unnamed leaves are exempt: the Newick grammar admits them (`(,)`) and
+/// RecPhyloXML clades default to an empty name, so rejecting them would refuse
+/// trees this crate itself produces. They remain subject to the ambiguity
+/// described on [`compare_trees`], which is the behaviour that predates the
+/// uniqueness check.
+fn duplicate_leaf_name(tree: &FlatTree) -> Option<String> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(tree.nodes.len());
+    for node in &tree.nodes {
+        if node.left_child.is_none()
+            && node.right_child.is_none()
+            && !node.name.is_empty()
+            && !seen.insert(&node.name)
+        {
+            return Some(node.name.clone());
+        }
+    }
+    None
+}
+
+/// Compares two trees for equality, ignoring the order of children.
+///
+/// # Precondition: leaf names must be unique
+///
+/// Sibling subtrees are matched by the name of their smallest leaf, which is
+/// only a well-defined pairing when leaf names are unique. Two sibling subtrees
+/// sharing their smallest leaf name cannot be told apart by that key, and the
+/// comparison would then silently pair them in arena order and report equal
+/// trees as different. Rather than return that wrong answer, a tree with a
+/// repeated leaf name is rejected with `RustreeError::Validation`.
+///
+/// Unnamed leaves (an empty name) are exempt from this check, since the Newick
+/// grammar admits them and RecPhyloXML clades default to one; a tree carrying
+/// several of them can still return a false negative when siblings are flipped,
+/// which is the long-standing behaviour.
+///
+/// (Trying both pairings on a tie instead would be exponential in the number of
+/// tied siblings, and every caller in this crate compares trees whose leaves are
+/// genuinely distinct taxa, so the precondition is cheap to meet and cheap to
+/// check. Internal node names may repeat freely.)
+///
+/// The traversal is iterative and therefore safe at any depth.
+///
+/// When `use_lengths` is true, branch lengths must additionally agree to within
+/// `tol`.
+pub fn compare_trees(
+    t1: &FlatTree,
+    t2: &FlatTree,
     use_lengths: bool,
     tol: f64,
 ) -> Result<bool, RustreeError> {
-    if n1.name != n2.name {
-        return Ok(false);
-    }
-
-    if use_lengths && (n1.length - n2.length).abs() > tol {
-        return Ok(false);
-    }
-
-    // Collect non-None children for each node.
-    let mut children1 = Vec::new();
-    if let Some(child) = &n1.left_child {
-        children1.push(child.as_ref());
-    }
-    if let Some(child) = &n1.right_child {
-        children1.push(child.as_ref());
-    }
-
-    let mut children2 = Vec::new();
-    if let Some(child) = &n2.left_child {
-        children2.push(child.as_ref());
-    }
-    if let Some(child) = &n2.right_child {
-        children2.push(child.as_ref());
-    }
-
-    if children1.len() != children2.len() {
-        return Ok(false);
-    }
-
-    match children1.len() {
-        0 => Ok(true),
-        2 => {
-            // Sort children by min leaf name for canonical ordering
-            children1.sort_by_key(|c| min_leaf_name(c));
-            children2.sort_by_key(|c| min_leaf_name(c));
-            Ok(compare_nodes(children1[0], children2[0], use_lengths, tol)?
-                && compare_nodes(children1[1], children2[1], use_lengths, tol)?)
+    for tree in [t1, t2] {
+        if let Some(name) = duplicate_leaf_name(tree) {
+            return Err(RustreeError::Validation(format!(
+                "compare_trees requires unique leaf names, but leaf name '{name}' occurs more \
+                 than once; sibling subtrees cannot be matched unambiguously"
+            )));
         }
-        n => Err(RustreeError::Tree(format!(
-            "Invalid binary tree: node '{}' has {} children (expected 0 or 2)",
-            n1.name, n
-        ))),
     }
+
+    let min1 = min_leaf_indices(t1)?;
+    let min2 = min_leaf_indices(t2)?;
+
+    let mut stack = vec![(t1.root, t2.root)];
+    let mut visited = 0usize;
+    let limit = t1.nodes.len();
+
+    while let Some((a, b)) = stack.pop() {
+        // Bounds before the cycle guard, so that a corrupt or empty arena is
+        // reported as the index error it is rather than as a spurious cycle.
+        let na = t1.nodes.get(a).ok_or_else(|| {
+            RustreeError::Index(format!("Node index {a} is out of bounds for comparison"))
+        })?;
+        let nb = t2.nodes.get(b).ok_or_else(|| {
+            RustreeError::Index(format!("Node index {b} is out of bounds for comparison"))
+        })?;
+
+        visited += 1;
+        if visited > limit {
+            return Err(RustreeError::Tree(
+                "Cycle detected while comparing trees".to_string(),
+            ));
+        }
+
+        if na.name != nb.name {
+            return Ok(false);
+        }
+        if use_lengths && (na.length - nb.length).abs() > tol {
+            return Ok(false);
+        }
+
+        let mut ca = children_of(t1, a)?;
+        let mut cb = children_of(t2, b)?;
+        if ca.len != cb.len {
+            return Ok(false);
+        }
+
+        match ca.len {
+            0 => continue,
+            2 => {
+                ca.as_mut_slice()
+                    .sort_by(|&x, &y| t1.nodes[min1[x]].name.cmp(&t1.nodes[min1[y]].name));
+                cb.as_mut_slice()
+                    .sort_by(|&x, &y| t2.nodes[min2[x]].name.cmp(&t2.nodes[min2[y]].name));
+                stack.push((ca.buf[0], cb.buf[0]));
+                stack.push((ca.buf[1], cb.buf[1]));
+            }
+            k => {
+                return Err(RustreeError::Tree(format!(
+                    "Invalid binary tree: node '{}' has {} children (expected 0 or 2)",
+                    na.name, k
+                )))
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Convenience wrapper for topology-only comparison (ignores branch lengths).
-pub fn compare_nodes_topology(n1: &Node, n2: &Node) -> Result<bool, RustreeError> {
-    compare_nodes(n1, n2, false, 0.0)
+///
+/// Shares the unique-leaf-name precondition of [`compare_trees`].
+pub fn compare_trees_topology(t1: &FlatTree, t2: &FlatTree) -> Result<bool, RustreeError> {
+    compare_trees(t1, t2, false, 0.0)
 }
 
 // ============================================================================
 // Reconciliation accuracy comparison
 // ============================================================================
+
+/// Value of [`NodeComparison::inferred_node_idx`] on consensus rows, which
+/// summarise many samples and therefore have no single inferred node.
+///
+/// The Python binding decodes this sentinel into `None`, so the field stays a
+/// plain `usize` rather than an `Option<usize>`.
+pub const NO_SINGLE_INFERRED_NODE: usize = usize::MAX;
 
 /// Per-node comparison detail.
 #[derive(Clone, Debug)]
@@ -101,7 +241,7 @@ pub struct NodeComparison {
     pub truth_node_idx: usize,
     /// Node name in the truth gene tree
     pub truth_node_name: String,
-    /// Node index in the inferred gene tree
+    /// Node index in the inferred gene tree, or [`NO_SINGLE_INFERRED_NODE`]
     pub inferred_node_idx: usize,
     /// Node name in the inferred gene tree
     pub inferred_node_name: String,
@@ -132,7 +272,7 @@ pub struct ReconciliationComparison {
     pub correct_both: usize,
     /// Number of nodes where both sides had species info
     pub mappings_evaluated: usize,
-    /// Per-node comparison details
+    /// Per-node comparison details, ordered by clade
     pub node_details: Vec<NodeComparison>,
     /// Confusion matrix: (truth_event, predicted_event) -> count
     pub event_confusion: HashMap<(Event, Event), usize>,
@@ -146,7 +286,83 @@ pub struct ReconciliationComparison {
     pub unmatched_inferred_clades: usize,
 }
 
+/// One clade matched between the truth and the inferred (or consensus) side.
+struct MatchedNode<'a> {
+    clade: &'a BTreeSet<String>,
+    truth_node_idx: usize,
+    truth_node_name: String,
+    inferred_node_idx: usize,
+    inferred_node_name: String,
+    truth_species: Option<String>,
+    inferred_species: Option<String>,
+    truth_event: &'a Event,
+    inferred_event: &'a Event,
+    truth_species_clade: Option<&'a BTreeSet<String>>,
+    inferred_species_clade: Option<&'a BTreeSet<String>>,
+}
+
 impl ReconciliationComparison {
+    /// An all-zero comparison for a truth tree with `leaf_total` extant leaves.
+    fn empty(leaf_total: usize) -> Self {
+        Self {
+            nodes_compared: 0,
+            correct_mappings: 0,
+            correct_events: 0,
+            correct_both: 0,
+            mappings_evaluated: 0,
+            node_details: Vec::new(),
+            event_confusion: HashMap::new(),
+            leaf_correct: 0,
+            leaf_total,
+            unmatched_truth_clades: 0,
+            unmatched_inferred_clades: 0,
+        }
+    }
+
+    /// Scores one matched clade and appends its per-node row.
+    fn record(&mut self, matched: MatchedNode<'_>) {
+        self.nodes_compared += 1;
+
+        let event_correct = matched.truth_event == matched.inferred_event;
+        let mapping_correct = match (matched.truth_species_clade, matched.inferred_species_clade) {
+            (Some(truth_clade), Some(inferred_clade)) => {
+                self.mappings_evaluated += 1;
+                let correct = truth_clade == inferred_clade;
+                if correct {
+                    self.correct_mappings += 1;
+                }
+                Some(correct)
+            }
+            _ => None,
+        };
+
+        if event_correct {
+            self.correct_events += 1;
+        }
+        if event_correct && mapping_correct == Some(true) {
+            self.correct_both += 1;
+        }
+
+        *self
+            .event_confusion
+            .entry((matched.truth_event.clone(), matched.inferred_event.clone()))
+            .or_insert(0) += 1;
+
+        self.node_details.push(NodeComparison {
+            clade: matched.clade.clone(),
+            truth_node_idx: matched.truth_node_idx,
+            truth_node_name: matched.truth_node_name,
+            inferred_node_idx: matched.inferred_node_idx,
+            inferred_node_name: matched.inferred_node_name,
+            truth_species: matched.truth_species,
+            inferred_species: matched.inferred_species,
+            truth_event: matched.truth_event.clone(),
+            inferred_event: matched.inferred_event.clone(),
+            mapping_correct,
+            event_correct,
+        });
+    }
+
     /// Fraction of correctly inferred species mappings.
     pub fn mapping_accuracy(&self) -> f64 {
         if self.mappings_evaluated == 0 {
@@ -201,57 +417,49 @@ fn extant_leaf_indices(tree: &FlatTree, event_mapping: &[Event]) -> HashSet<usiz
         .collect()
 }
 
-/// Collect names of leaves with Event::Leaf (extant genes).
-fn extant_leaf_names(tree: &FlatTree, event_mapping: &[Event]) -> BTreeSet<String> {
-    extant_leaf_indices(tree, event_mapping)
-        .iter()
-        .map(|&i| tree.nodes[i].name.clone())
-        .collect()
-}
-
 /// Build a mapping from clade (set of extant leaf names) to node index.
 ///
-/// Uses `mark_nodes_postorder` from sampling to identify nodes with extant
-/// descendants, then `get_descendant_leaf_names` to compute each node's clade
-/// (filtered to extant leaves only).
+/// One post-order sweep accumulating each node's extant descendants into its
+/// parent, in the same shape as `build_species_clades`. Accumulating leaf
+/// *indices* rather than matching on names means a loss or extinct leaf that
+/// happens to share a name with an extant leaf is not counted into any clade.
+///
+/// A node with no extant descendants gets no entry, which is exactly the set of
+/// nodes a `mark_nodes_postorder` sweep would mark `Discard`.
 ///
 /// When multiple nodes share the same clade (e.g., SL/DL chains in ALERax),
-/// keeps the most rootward one (last inserted overwrites in postorder).
+/// keeps the most rootward one (post-order, so the last insert wins).
+///
+/// The map is ordered, so everything downstream of it — including the
+/// `node_details` row order that becomes the pandas DataFrame row order — is
+/// reproducible from run to run.
 fn build_extant_clade_map(
     tree: &FlatTree,
     event_mapping: &[Event],
-) -> HashMap<BTreeSet<String>, usize> {
+) -> BTreeMap<BTreeSet<String>, usize> {
     let extant_indices = extant_leaf_indices(tree, event_mapping);
-    let extant_names: HashSet<String> = extant_indices
-        .iter()
-        .map(|&i| tree.nodes[i].name.clone())
-        .collect();
+    let mut clades: Vec<BTreeSet<String>> = vec![BTreeSet::new(); tree.nodes.len()];
+    let mut map = BTreeMap::new();
 
-    // Mark which nodes have extant descendants (reuse sampling infrastructure)
-    let mut marks = vec![NodeMark::Discard; tree.nodes.len()];
-    mark_nodes_postorder(tree, tree.root, &extant_indices, &mut marks);
-
-    // For each node with extant descendants, compute its extant clade
-    let postorder = tree.postorder_indices();
-    let mut map = HashMap::new();
-    for &idx in &postorder {
-        if marks[idx] == NodeMark::Discard {
-            continue;
+    for idx in tree.postorder_indices() {
+        let node = &tree.nodes[idx];
+        let mut clade = BTreeSet::new();
+        if node.left_child.is_none() && node.right_child.is_none() {
+            if extant_indices.contains(&idx) {
+                clade.insert(node.name.clone());
+            }
+        } else {
+            for child in [node.left_child, node.right_child].into_iter().flatten() {
+                clade.extend(clades[child].iter().cloned());
+            }
         }
-        // get_descendant_leaf_names returns ALL leaves; filter to extant only
-        // Safety: idx comes from tree.postorder_indices(), so it is a valid tree node index
-        let all_descendants = get_descendant_leaf_names(tree, idx)
-            .expect("internal error: postorder index should be valid");
-        let clade: BTreeSet<String> = all_descendants
-            .into_iter()
-            .filter(|name| extant_names.contains(name))
-            .collect();
 
         if !clade.is_empty() {
-            // Postorder: children before parents. Overwriting keeps most rootward.
-            map.insert(clade, idx);
+            map.insert(clade.clone(), idx);
         }
+        clades[idx] = clade;
     }
+
     map
 }
 
@@ -284,13 +492,112 @@ fn build_species_clades(species_tree: &FlatTree) -> Vec<BTreeSet<String>> {
     clades
 }
 
-/// Get species clade for a gene node, or None if mapping is absent.
-fn species_clade_for(
-    rec_tree: &RecTree,
-    gene_node_idx: usize,
-    species_clades: &[BTreeSet<String>],
-) -> Option<BTreeSet<String>> {
-    rec_tree.node_mapping[gene_node_idx].map(|sp_idx| species_clades[sp_idx].clone())
+/// Everything about one reconciliation that a comparison needs, computed once.
+///
+/// `compare_reconciliations_multi` compares one truth against many samples, so
+/// the truth side is prepared once and reused instead of being rebuilt per
+/// sample.
+struct PreparedRec<'a> {
+    rec: &'a RecTree,
+    /// Names of the extant (Event::Leaf) gene leaves.
+    extant: BTreeSet<String>,
+    /// Extant leaf name -> gene node index, first match in arena order.
+    extant_leaf_by_name: HashMap<String, usize>,
+    /// Extant-leaf clade -> most rootward gene node carrying it.
+    clade_map: BTreeMap<BTreeSet<String>, usize>,
+    /// Leaf-name clade of every species node, for cross-tree mapping equality.
+    species_clades: Vec<BTreeSet<String>>,
+}
+
+impl<'a> PreparedRec<'a> {
+    fn new(rec: &'a RecTree) -> Self {
+        let extant_indices = extant_leaf_indices(&rec.gene_tree, &rec.event_mapping);
+        let mut sorted_indices: Vec<usize> = extant_indices.iter().copied().collect();
+        sorted_indices.sort_unstable();
+
+        let mut extant = BTreeSet::new();
+        let mut extant_leaf_by_name = HashMap::with_capacity(sorted_indices.len());
+        for idx in sorted_indices {
+            let name = &rec.gene_tree.nodes[idx].name;
+            extant.insert(name.clone());
+            extant_leaf_by_name.entry(name.clone()).or_insert(idx);
+        }
+
+        Self {
+            rec,
+            extant,
+            extant_leaf_by_name,
+            clade_map: build_extant_clade_map(&rec.gene_tree, &rec.event_mapping),
+            species_clades: build_species_clades(&rec.species_tree),
+        }
+    }
+
+    /// Species clade of a gene node, or None if the mapping is absent.
+    fn species_clade(&self, gene_node_idx: usize) -> Option<&BTreeSet<String>> {
+        self.rec.node_mapping[gene_node_idx].map(|sp_idx| &self.species_clades[sp_idx])
+    }
+
+    fn species_name(&self, gene_node_idx: usize) -> Option<String> {
+        species_name_for(self.rec, gene_node_idx)
+    }
+
+    fn event(&self, gene_node_idx: usize) -> &Event {
+        &self.rec.event_mapping[gene_node_idx]
+    }
+
+    fn node_name(&self, gene_node_idx: usize) -> String {
+        self.rec.gene_tree.nodes[gene_node_idx].name.clone()
+    }
+}
+
+/// Stable ordinal of an event.
+///
+/// `Event` lives in `node::rectree` and derives no `Ord`, so votes are keyed on
+/// this ordinal instead. It is exhaustive on purpose: adding a variant there is
+/// a compile error here.
+pub(crate) fn event_rank(event: &Event) -> u8 {
+    match event {
+        Event::Speciation => 0,
+        Event::Duplication => 1,
+        Event::Transfer => 2,
+        Event::Loss => 3,
+        Event::Leaf => 4,
+    }
+}
+
+/// Inverse of [`event_rank`]; only ever called on ranks it produced.
+fn event_from_rank(rank: u8) -> Event {
+    match rank {
+        0 => Event::Speciation,
+        1 => Event::Duplication,
+        2 => Event::Transfer,
+        3 => Event::Loss,
+        _ => Event::Leaf,
+    }
+}
+
+/// Returns the key with the most votes.
+///
+/// **Tie-break:** the smallest key in the map's own ordering wins — the
+/// lexicographically smallest species clade, or the lowest [`event_rank`]
+/// (speciation < duplication < transfer < loss < leaf). Ties are routine (a
+/// 50/50 split over an even number of samples), so this must not be left to
+/// iteration order: `HashMap` + `max_by_key` returned the *last* maximum in
+/// hash order, which reseeds per process and made the consensus — and therefore
+/// `correct_events` and `mapping_accuracy()` — differ between runs of the same
+/// binary on the same input.
+fn majority_vote<K: Ord + Clone>(votes: &BTreeMap<K, usize>) -> Option<K> {
+    let mut best: Option<(&K, usize)> = None;
+    for (key, &count) in votes {
+        let better = match best {
+            Some((_, best_count)) => count > best_count,
+            None => true,
+        };
+        if better {
+            best = Some((key, count));
+        }
+    }
+    best.map(|(key, _)| key.clone())
 }
 
 // ============================================================================
@@ -308,63 +615,37 @@ pub fn compare_reconciliations(
     truth: &RecTree,
     inferred: &RecTree,
 ) -> Result<ReconciliationComparison, RustreeError> {
-    // Verify same extant leaf sets
-    let truth_extant = extant_leaf_names(&truth.gene_tree, &truth.event_mapping);
-    let inf_extant = extant_leaf_names(&inferred.gene_tree, &inferred.event_mapping);
+    compare_prepared(&PreparedRec::new(truth), &PreparedRec::new(inferred))
+}
 
-    if truth_extant != inf_extant {
-        let only_truth: Vec<_> = truth_extant.difference(&inf_extant).take(5).collect();
-        let only_inf: Vec<_> = inf_extant.difference(&truth_extant).take(5).collect();
+fn compare_prepared(
+    truth: &PreparedRec<'_>,
+    inferred: &PreparedRec<'_>,
+) -> Result<ReconciliationComparison, RustreeError> {
+    // Verify same extant leaf sets
+    if truth.extant != inferred.extant {
+        let only_truth: Vec<_> = truth.extant.difference(&inferred.extant).take(5).collect();
+        let only_inf: Vec<_> = inferred.extant.difference(&truth.extant).take(5).collect();
         return Err(RustreeError::Validation(format!(
             "Extant leaf sets differ: truth has {}, inferred has {}. \
              Only in truth (first 5): {:?}. Only in inferred (first 5): {:?}",
-            truth_extant.len(),
-            inf_extant.len(),
+            truth.extant.len(),
+            inferred.extant.len(),
             only_truth,
             only_inf
         )));
     }
 
-    // Build clade maps for gene trees
-    let truth_clades = build_extant_clade_map(&truth.gene_tree, &truth.event_mapping);
-    let inf_clades = build_extant_clade_map(&inferred.gene_tree, &inferred.event_mapping);
-
-    // Precompute species clades for clade-based comparison.
-    // This handles the case where truth and inferred reference different species tree
-    // instances (e.g., truth from simulation vs ALERax's parsed species tree).
-    let truth_sp_clades = build_species_clades(&truth.species_tree);
-    let inf_sp_clades = build_species_clades(&inferred.species_tree);
-
-    let mut comparison = ReconciliationComparison {
-        nodes_compared: 0,
-        correct_mappings: 0,
-        correct_events: 0,
-        correct_both: 0,
-        mappings_evaluated: 0,
-        node_details: Vec::new(),
-        event_confusion: HashMap::new(),
-        leaf_correct: 0,
-        leaf_total: truth_extant.len(),
-        unmatched_truth_clades: 0,
-        unmatched_inferred_clades: 0,
-    };
+    let mut comparison = ReconciliationComparison::empty(truth.extant.len());
 
     // Leaf mapping sanity check (by species clade)
-    for leaf_name in &truth_extant {
-        let truth_leaf_idx = truth
-            .gene_tree
-            .nodes
-            .iter()
-            .position(|n| n.name == *leaf_name);
-        let inf_leaf_idx = inferred
-            .gene_tree
-            .nodes
-            .iter()
-            .position(|n| n.name == *leaf_name);
+    for leaf_name in &truth.extant {
+        let truth_leaf_idx = truth.extant_leaf_by_name.get(leaf_name);
+        let inf_leaf_idx = inferred.extant_leaf_by_name.get(leaf_name);
 
-        if let (Some(ti), Some(ii)) = (truth_leaf_idx, inf_leaf_idx) {
-            let truth_sp_clade = species_clade_for(truth, ti, &truth_sp_clades);
-            let inf_sp_clade = species_clade_for(inferred, ii, &inf_sp_clades);
+        if let (Some(&ti), Some(&ii)) = (truth_leaf_idx, inf_leaf_idx) {
+            let truth_sp_clade = truth.species_clade(ti);
+            let inf_sp_clade = inferred.species_clade(ii);
             if truth_sp_clade.is_some() && truth_sp_clade == inf_sp_clade {
                 comparison.leaf_correct += 1;
             }
@@ -372,67 +653,32 @@ pub fn compare_reconciliations(
     }
 
     // Compare internal + leaf nodes by clade
-    for (clade, &truth_idx) in &truth_clades {
-        if let Some(&inf_idx) = inf_clades.get(clade) {
-            comparison.nodes_compared += 1;
-
-            let truth_event = &truth.event_mapping[truth_idx];
-            let inf_event = &inferred.event_mapping[inf_idx];
-
-            // Compare species mappings by clade (robust across different species tree instances)
-            let truth_sp_clade = species_clade_for(truth, truth_idx, &truth_sp_clades);
-            let inf_sp_clade = species_clade_for(inferred, inf_idx, &inf_sp_clades);
-
-            // Keep names for display purposes
-            let truth_sp = species_name_for(truth, truth_idx);
-            let inf_sp = species_name_for(inferred, inf_idx);
-
-            let event_correct = truth_event == inf_event;
-            let mapping_correct = match (&truth_sp_clade, &inf_sp_clade) {
-                (Some(tc), Some(ic)) => {
-                    comparison.mappings_evaluated += 1;
-                    let correct = tc == ic;
-                    if correct {
-                        comparison.correct_mappings += 1;
-                    }
-                    Some(correct)
-                }
-                _ => None,
-            };
-
-            if event_correct {
-                comparison.correct_events += 1;
-            }
-            if event_correct && mapping_correct == Some(true) {
-                comparison.correct_both += 1;
-            }
-
-            *comparison
-                .event_confusion
-                .entry((truth_event.clone(), inf_event.clone()))
-                .or_insert(0) += 1;
-
-            comparison.node_details.push(NodeComparison {
-                clade: clade.clone(),
-                truth_node_idx: truth_idx,
-                truth_node_name: truth.gene_tree.nodes[truth_idx].name.clone(),
-                inferred_node_idx: inf_idx,
-                inferred_node_name: inferred.gene_tree.nodes[inf_idx].name.clone(),
-                truth_species: truth_sp,
-                inferred_species: inf_sp,
-                truth_event: truth_event.clone(),
-                inferred_event: inf_event.clone(),
-                mapping_correct,
-                event_correct,
-            });
-        } else {
+    for (clade, &truth_idx) in &truth.clade_map {
+        let Some(&inf_idx) = inferred.clade_map.get(clade) else {
             comparison.unmatched_truth_clades += 1;
-        }
+            continue;
+        };
+
+        comparison.record(MatchedNode {
+            clade,
+            truth_node_idx: truth_idx,
+            truth_node_name: truth.node_name(truth_idx),
+            inferred_node_idx: inf_idx,
+            inferred_node_name: inferred.node_name(inf_idx),
+            truth_species: truth.species_name(truth_idx),
+            inferred_species: inferred.species_name(inf_idx),
+            truth_event: truth.event(truth_idx),
+            inferred_event: inferred.event(inf_idx),
+            // Compare species mappings by clade, which is robust to truth and
+            // inferred referencing different species tree instances.
+            truth_species_clade: truth.species_clade(truth_idx),
+            inferred_species_clade: inferred.species_clade(inf_idx),
+        });
     }
 
     // Count inferred clades not in truth
-    for clade in inf_clades.keys() {
-        if !truth_clades.contains_key(clade) {
+    for clade in inferred.clade_map.keys() {
+        if !truth.clade_map.contains_key(clade) {
             comparison.unmatched_inferred_clades += 1;
         }
     }
@@ -444,7 +690,8 @@ pub fn compare_reconciliations(
 ///
 /// Computes per-sample metrics and a consensus comparison where
 /// the species mapping and event for each clade are determined by
-/// majority vote across all samples.
+/// majority vote across all samples (see [`majority_vote`] for how ties are
+/// resolved).
 pub fn compare_reconciliations_multi(
     truth: &RecTree,
     samples: &[RecTree],
@@ -455,100 +702,68 @@ pub fn compare_reconciliations_multi(
         ));
     }
 
-    // Per-sample comparisons
-    let per_sample: Vec<ReconciliationComparison> = samples
-        .iter()
-        .map(|s| compare_reconciliations(truth, s))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    // Mean accuracies
-    let mean_mapping_accuracy = if per_sample.is_empty() {
-        0.0
-    } else {
-        per_sample.iter().map(|c| c.mapping_accuracy()).sum::<f64>() / per_sample.len() as f64
-    };
-    let mean_event_accuracy = if per_sample.is_empty() {
-        0.0
-    } else {
-        per_sample.iter().map(|c| c.event_accuracy()).sum::<f64>() / per_sample.len() as f64
-    };
-
-    // Build consensus: majority vote per clade
-    let truth_clades = build_extant_clade_map(&truth.gene_tree, &truth.event_mapping);
-    let truth_extant = extant_leaf_names(&truth.gene_tree, &truth.event_mapping);
-    let truth_sp_clades = build_species_clades(&truth.species_tree);
+    // The truth side is identical for every sample, so prepare it once instead
+    // of rebuilding its clade map, extant set and species clades per sample.
+    let truth_prepared = PreparedRec::new(truth);
 
     // For each clade, collect votes across samples using species clades (not names)
-    let mut species_clade_votes: HashMap<BTreeSet<String>, HashMap<BTreeSet<String>, usize>> =
-        HashMap::new();
-    let mut species_name_for_clade: HashMap<BTreeSet<String>, HashMap<BTreeSet<String>, String>> =
-        HashMap::new();
-    let mut event_votes: HashMap<BTreeSet<String>, HashMap<Event, usize>> = HashMap::new();
+    let mut species_clade_votes: BTreeMap<BTreeSet<String>, BTreeMap<BTreeSet<String>, usize>> =
+        BTreeMap::new();
+    let mut species_name_for_clade: BTreeMap<BTreeSet<String>, BTreeMap<BTreeSet<String>, String>> =
+        BTreeMap::new();
+    let mut event_votes: BTreeMap<BTreeSet<String>, BTreeMap<u8, usize>> = BTreeMap::new();
+    let mut per_sample: Vec<ReconciliationComparison> = Vec::with_capacity(samples.len());
 
+    // One pass per sample: score it and collect its votes off the same prepared
+    // side, then drop it, so only one sample's clade map is alive at a time.
     for sample in samples {
-        let inf_clade_map = build_extant_clade_map(&sample.gene_tree, &sample.event_mapping);
-        let sample_sp_clades = build_species_clades(&sample.species_tree);
+        let sample = PreparedRec::new(sample);
+        per_sample.push(compare_prepared(&truth_prepared, &sample)?);
 
-        for (clade, &inf_idx) in &inf_clade_map {
-            if !truth_clades.contains_key(clade) {
+        for (clade, &inf_idx) in &sample.clade_map {
+            if !truth_prepared.clade_map.contains_key(clade) {
                 continue; // Only vote on clades present in truth
             }
 
-            if let Some(sp_clade) = species_clade_for(sample, inf_idx, &sample_sp_clades) {
+            if let Some(sp_clade) = sample.species_clade(inf_idx) {
                 *species_clade_votes
                     .entry(clade.clone())
                     .or_default()
                     .entry(sp_clade.clone())
                     .or_insert(0) += 1;
                 // Store the species name for display
-                if let Some(sp_name) = species_name_for(sample, inf_idx) {
+                if let Some(sp_name) = sample.species_name(inf_idx) {
                     species_name_for_clade
                         .entry(clade.clone())
                         .or_default()
-                        .entry(sp_clade)
+                        .entry(sp_clade.clone())
                         .or_insert(sp_name);
                 }
             }
 
-            let event = &sample.event_mapping[inf_idx];
             *event_votes
                 .entry(clade.clone())
                 .or_default()
-                .entry(event.clone())
+                .entry(event_rank(sample.event(inf_idx)))
                 .or_insert(0) += 1;
         }
     }
 
+    // Mean accuracies
+    let mean_mapping_accuracy =
+        per_sample.iter().map(|c| c.mapping_accuracy()).sum::<f64>() / per_sample.len() as f64;
+    let mean_event_accuracy =
+        per_sample.iter().map(|c| c.event_accuracy()).sum::<f64>() / per_sample.len() as f64;
+
     // Build consensus comparison
-    let mut consensus = ReconciliationComparison {
-        nodes_compared: 0,
-        correct_mappings: 0,
-        correct_events: 0,
-        correct_both: 0,
-        mappings_evaluated: 0,
-        node_details: Vec::new(),
-        event_confusion: HashMap::new(),
-        leaf_correct: 0,
-        leaf_total: truth_extant.len(),
-        unmatched_truth_clades: 0,
-        unmatched_inferred_clades: 0,
-    };
+    let mut consensus = ReconciliationComparison::empty(truth_prepared.extant.len());
 
     // Leaf sanity check (same as single sample, using first sample)
     consensus.leaf_correct = per_sample[0].leaf_correct;
 
-    for (clade, &truth_idx) in &truth_clades {
-        let truth_event = &truth.event_mapping[truth_idx];
-        let truth_sp = species_name_for(truth, truth_idx);
-        let truth_sp_clade_opt = species_clade_for(truth, truth_idx, &truth_sp_clades);
-
+    for (clade, &truth_idx) in &truth_prepared.clade_map {
         // Get majority-vote species clade
-        let consensus_sp_clade = species_clade_votes.get(clade).and_then(|votes| {
-            votes
-                .iter()
-                .max_by_key(|(_, &count)| count)
-                .map(|(sc, _)| sc.clone())
-        });
+        let consensus_sp_clade = species_clade_votes.get(clade).and_then(majority_vote);
         // Get the display name for the winning species clade
         let consensus_sp = consensus_sp_clade.as_ref().and_then(|sc| {
             species_name_for_clade
@@ -557,57 +772,29 @@ pub fn compare_reconciliations_multi(
         });
 
         // Get majority-vote event
-        let consensus_event = event_votes.get(clade).and_then(|votes| {
-            votes
-                .iter()
-                .max_by_key(|(_, &count)| count)
-                .map(|(ev, _)| ev.clone())
-        });
+        let consensus_event = event_votes
+            .get(clade)
+            .and_then(majority_vote)
+            .map(event_from_rank);
 
-        if let Some(ref cons_event) = consensus_event {
-            consensus.nodes_compared += 1;
-
-            let event_correct = truth_event == cons_event;
-            let mapping_correct = match (&truth_sp_clade_opt, &consensus_sp_clade) {
-                (Some(tc), Some(cc)) => {
-                    consensus.mappings_evaluated += 1;
-                    let correct = tc == cc;
-                    if correct {
-                        consensus.correct_mappings += 1;
-                    }
-                    Some(correct)
-                }
-                _ => None,
-            };
-
-            if event_correct {
-                consensus.correct_events += 1;
-            }
-            if event_correct && mapping_correct == Some(true) {
-                consensus.correct_both += 1;
-            }
-
-            *consensus
-                .event_confusion
-                .entry((truth_event.clone(), cons_event.clone()))
-                .or_insert(0) += 1;
-
-            consensus.node_details.push(NodeComparison {
-                clade: clade.clone(),
-                truth_node_idx: truth_idx,
-                truth_node_name: truth.gene_tree.nodes[truth_idx].name.clone(),
-                inferred_node_idx: usize::MAX, // no single inferred node for consensus
-                inferred_node_name: String::new(),
-                truth_species: truth_sp,
-                inferred_species: consensus_sp,
-                truth_event: truth_event.clone(),
-                inferred_event: cons_event.clone(),
-                mapping_correct,
-                event_correct,
-            });
-        } else {
+        let Some(cons_event) = consensus_event else {
             consensus.unmatched_truth_clades += 1;
-        }
+            continue;
+        };
+
+        consensus.record(MatchedNode {
+            clade,
+            truth_node_idx: truth_idx,
+            truth_node_name: truth_prepared.node_name(truth_idx),
+            inferred_node_idx: NO_SINGLE_INFERRED_NODE,
+            inferred_node_name: String::new(),
+            truth_species: truth_prepared.species_name(truth_idx),
+            inferred_species: consensus_sp,
+            truth_event: truth_prepared.event(truth_idx),
+            inferred_event: &cons_event,
+            truth_species_clade: truth_prepared.species_clade(truth_idx),
+            inferred_species_clade: consensus_sp_clade.as_ref(),
+        });
     }
 
     Ok(MultiSampleComparison {
@@ -986,11 +1173,236 @@ mod tests {
         assert_eq!(result.consensus.event_accuracy(), 1.0);
     }
 
+    /// A 50/50 split between two samples must resolve the same way on every
+    /// run of the process, not according to hash-map iteration order.
+    #[test]
+    fn test_consensus_is_deterministic_under_ties() {
+        let sp = Arc::new(make_species_tree());
+        let truth = make_truth_gene_tree(&sp);
+
+        // Two samples that disagree on both the event and the species mapping
+        // of the duplication node, giving a perfect tie on both votes.
+        let s1 = make_truth_gene_tree(&sp);
+        let mut s2 = make_truth_gene_tree(&sp);
+        s2.event_mapping[1] = Event::Transfer;
+        s2.node_mapping[1] = Some(2); // species B instead of A
+
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for _ in 0..50 {
+            let result = compare_reconciliations_multi(&truth, &[s1.clone(), s2.clone()]).unwrap();
+            let rendered: Vec<String> = result
+                .consensus
+                .node_details
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{:?}=>{:?}/{:?}",
+                        d.clade, d.inferred_event, d.inferred_species
+                    )
+                })
+                .collect();
+            seen.insert(format!(
+                "{}|{}|{:?}",
+                result.consensus.correct_events, result.consensus.correct_mappings, rendered
+            ));
+        }
+
+        assert_eq!(
+            seen.len(),
+            1,
+            "consensus must not depend on hash iteration order, saw {} distinct outcomes: {:#?}",
+            seen.len(),
+            seen
+        );
+
+        // And the documented tie-break: lowest event rank, smallest species clade.
+        let result = compare_reconciliations_multi(&truth, &[s1, s2]).unwrap();
+        let dup_clade: BTreeSet<String> = ["A_1".to_string(), "A_2".to_string()].into();
+        let row = result
+            .consensus
+            .node_details
+            .iter()
+            .find(|d| d.clade == dup_clade)
+            .expect("duplication clade should be in the consensus");
+        assert_eq!(row.inferred_event, Event::Duplication);
+        assert_eq!(row.inferred_species.as_deref(), Some("A"));
+        assert_eq!(row.inferred_node_idx, NO_SINGLE_INFERRED_NODE);
+    }
+
+    #[test]
+    fn test_node_details_are_ordered_by_clade() {
+        let sp = Arc::new(make_species_tree());
+        let truth = make_truth_gene_tree(&sp);
+        let inferred = make_truth_gene_tree(&sp);
+
+        let result = compare_reconciliations(&truth, &inferred).unwrap();
+        let clades: Vec<&BTreeSet<String>> = result.node_details.iter().map(|d| &d.clade).collect();
+        let mut sorted = clades.clone();
+        sorted.sort();
+        assert_eq!(
+            clades, sorted,
+            "per-node rows drive the DataFrame row order and must be sorted by clade"
+        );
+    }
+
+    /// A non-extant leaf that happens to share a name with an extant leaf must
+    /// not be counted into any clade.
+    #[test]
+    fn test_clade_map_ignores_non_extant_leaf_sharing_a_name() {
+        // ((A_1, A_1[lost]) , B_1): the lost leaf reuses the extant leaf's name.
+        let gene_tree = FlatTree {
+            nodes: vec![
+                FlatNode {
+                    name: "root".into(),
+                    left_child: Some(1),
+                    right_child: Some(4),
+                    parent: None,
+                    depth: None,
+                    length: 0.0,
+                    bd_event: None,
+                },
+                FlatNode {
+                    name: "dup_A".into(),
+                    left_child: Some(2),
+                    right_child: Some(3),
+                    parent: Some(0),
+                    depth: None,
+                    length: 0.5,
+                    bd_event: None,
+                },
+                FlatNode {
+                    name: "A_1".into(),
+                    left_child: None,
+                    right_child: None,
+                    parent: Some(1),
+                    depth: None,
+                    length: 0.5,
+                    bd_event: None,
+                },
+                FlatNode {
+                    name: "A_1".into(), // same name, but a loss
+                    left_child: None,
+                    right_child: None,
+                    parent: Some(1),
+                    depth: None,
+                    length: 0.5,
+                    bd_event: None,
+                },
+                FlatNode {
+                    name: "B_1".into(),
+                    left_child: None,
+                    right_child: None,
+                    parent: Some(0),
+                    depth: None,
+                    length: 1.0,
+                    bd_event: None,
+                },
+            ],
+            root: 0,
+        };
+        let event_mapping = vec![
+            Event::Speciation,
+            Event::Duplication,
+            Event::Leaf,
+            Event::Loss,
+            Event::Leaf,
+        ];
+
+        let clade_map = build_extant_clade_map(&gene_tree, &event_mapping);
+        let a1: BTreeSet<String> = ["A_1".to_string()].into();
+
+        // The lost leaf (index 3) has no extant descendant, so it gets no entry
+        // at all, and {A_1} still resolves to the extant leaf's own subtree —
+        // here the duplication node, which is the most rootward node whose
+        // extant clade is exactly {A_1}.
+        assert_eq!(clade_map[&a1], 1);
+        assert_eq!(clade_map.len(), 3); // {A_1}, {B_1}, {A_1,B_1}
+    }
+
+    /// Two identically named leaves make the smallest-leaf-name sibling key
+    /// ambiguous, so the comparison refuses rather than reporting equal trees
+    /// as different.
+    #[test]
+    fn test_compare_trees_accepts_unnamed_leaves() {
+        // `(,)` is valid Newick and RecPhyloXML clades default to an empty
+        // name, so unnamed leaves must not trip the uniqueness check.
+        let tree = crate::newick::parse_newick("((,),(A,B));").unwrap();
+        assert!(compare_trees(&tree, &tree, false, 1e-9).unwrap());
+    }
+
+    #[test]
+    fn test_compare_trees_rejects_duplicate_leaf_names() {
+        // ((X,Y),(X,Z)) versus the same tree with the two subtrees swapped.
+        let build = |flipped: bool| {
+            // node 1 is the "L" subtree, node 4 is the "R" subtree
+            let (first, second) = if flipped {
+                (4usize, 1usize)
+            } else {
+                (1usize, 4usize)
+            };
+            let mut nodes = vec![FlatNode {
+                name: "root".into(),
+                left_child: Some(first),
+                right_child: Some(second),
+                parent: None,
+                depth: None,
+                length: 0.0,
+                bd_event: None,
+            }];
+            for (parent_name, leaves) in [("L", ["X", "Y"]), ("R", ["X", "Z"])] {
+                let parent_idx = nodes.len();
+                nodes.push(FlatNode {
+                    name: parent_name.into(),
+                    left_child: Some(parent_idx + 1),
+                    right_child: Some(parent_idx + 2),
+                    parent: Some(0),
+                    depth: None,
+                    length: 1.0,
+                    bd_event: None,
+                });
+                for leaf in leaves {
+                    nodes.push(FlatNode {
+                        name: leaf.into(),
+                        left_child: None,
+                        right_child: None,
+                        parent: Some(parent_idx),
+                        depth: None,
+                        length: 1.0,
+                        bd_event: None,
+                    });
+                }
+            }
+            FlatTree::try_new(nodes, 0).unwrap()
+        };
+
+        let straight = build(false);
+        let flipped = build(true);
+
+        let err = compare_trees(&straight, &flipped, false, 0.0).unwrap_err();
+        assert!(
+            matches!(&err, RustreeError::Validation(msg) if msg.contains("unique leaf names")),
+            "unexpected error: {err:?}"
+        );
+
+        // Also rejected when comparing a tree against itself, so the
+        // precondition is never silently assumed.
+        assert!(compare_trees(&straight, &straight, false, 0.0).is_err());
+    }
+
+    #[test]
+    fn test_compare_trees_still_accepts_flipped_siblings_with_unique_leaves() {
+        let mut a = make_species_tree();
+        let b = make_species_tree();
+        a.nodes[0].left_child = Some(2);
+        a.nodes[0].right_child = Some(1);
+        assert!(compare_trees(&a, &b, true, 1e-12).unwrap());
+    }
+
     #[test]
     fn test_extant_leaf_names() {
         let sp = Arc::new(make_species_tree());
         let truth = make_truth_gene_tree(&sp);
-        let names = extant_leaf_names(&truth.gene_tree, &truth.event_mapping);
+        let names = PreparedRec::new(&truth).extant;
         assert_eq!(names.len(), 3);
         assert!(names.contains("A_1"));
         assert!(names.contains("A_2"));

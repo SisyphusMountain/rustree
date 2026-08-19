@@ -5,18 +5,17 @@
 
 use crate::bd::{BDEvent, TreeEvent};
 use crate::error::RustreeError;
-use crate::node::{Event, FlatTree, RecTree};
+use crate::node::{Event, RecTree};
 use rand::Rng;
-use std::sync::Arc;
 
 use super::event::DTLEvent;
 use super::state::SimulationState;
 use super::utils::{
     finalize_simulation, find_time_index, select_transfer_recipient,
-    select_transfer_recipient_assortative, PreparedDtlRuntime,
+    select_transfer_recipient_assortative, PreparedDtlSimulation,
 };
 use super::DTLConfig;
-use crate::simulation::utils::draw_waiting_time;
+use crate::simulation::utils::{draw_waiting_time, sample_weighted};
 
 /// Determines how DTL event rates scale with the simulation state, and so what
 /// the rates in a [`DTLConfig`] mean.
@@ -34,114 +33,205 @@ pub enum DTLMode {
     PerSpecies,
 }
 
-/// Total rate at which DTL events are proposed at `current_time`.
-///
-/// With per-branch rates the per-branch totals are read from the prepared
-/// runtime (and, for `PerSpecies`, from its per-interval sums) instead of
-/// being recomputed on every step; without them a single scalar rate applies
-/// to every branch.
-fn total_event_rate(
-    mode: DTLMode,
-    state: &SimulationState<'_>,
-    depths: &[f64],
-    contemporaneity: &[Vec<usize>],
-    current_time: f64,
-    config: &DTLConfig,
-    runtime: &PreparedDtlRuntime,
-) -> f64 {
-    match mode {
-        DTLMode::PerGene => {
-            if let Some(branch_total_rates) = runtime.branch_total_rates.as_ref() {
-                state.total_gene_weighted_rate(|species| branch_total_rates[species])
-            } else {
-                state.total_gene_copies() as f64 * config.branch_total_rate(0)
+/// Immutable inputs shared by every step of one Gillespie run.
+struct GillespieContext<'a> {
+    prepared: &'a PreparedDtlSimulation,
+    config: &'a DTLConfig,
+}
+
+impl GillespieContext<'_> {
+    /// Total rate at which DTL events are proposed at `current_time`.
+    fn total_event_rate(&self, state: &SimulationState<'_>, current_time: f64) -> f64 {
+        let runtime = &self.prepared.runtime;
+        match self.config.mode {
+            DTLMode::PerGene => {
+                if runtime.branch_total_rates.is_some() {
+                    state.total_gene_weighted_rate()
+                } else {
+                    state.total_gene_copies() as f64 * self.config.branch_total_rate(0)
+                }
+            }
+            DTLMode::PerSpecies => {
+                let time_idx = find_time_index(&self.prepared.depths, current_time);
+                if let Some(interval_rates) = runtime.per_species_interval_total_rates.as_ref() {
+                    interval_rates[time_idx]
+                } else {
+                    self.prepared.contemporaneity[time_idx].len() as f64
+                        * self.config.branch_total_rate(0)
+                }
             }
         }
-        DTLMode::PerSpecies => {
-            let time_idx = find_time_index(depths, current_time);
-            if let Some(interval_rates) = runtime.per_species_interval_total_rates.as_ref() {
-                interval_rates[time_idx]
-            } else {
-                contemporaneity[time_idx].len() as f64 * config.branch_total_rate(0)
+    }
+
+    /// Pick the `(species, gene)` pair affected by a proposed DTL event.
+    fn select_affected_gene<R: Rng>(
+        &self,
+        state: &SimulationState<'_>,
+        current_time: f64,
+        rng: &mut R,
+    ) -> Option<(usize, usize)> {
+        let runtime = &self.prepared.runtime;
+        match self.config.mode {
+            DTLMode::PerGene => {
+                if runtime.branch_total_rates.is_some() {
+                    state.random_gene_copy_weighted(rng)
+                } else {
+                    state.random_gene_copy(rng)
+                }
             }
+            DTLMode::PerSpecies => {
+                let time_idx = find_time_index(&self.prepared.depths, current_time);
+                let alive_species = &self.prepared.contemporaneity[time_idx];
+                if alive_species.is_empty() {
+                    return None;
+                }
+
+                let species = if let Some(branch_total_rates) = runtime.branch_total_rates.as_ref()
+                {
+                    let total_rate = runtime
+                        .per_species_interval_total_rates
+                        .as_ref()
+                        .map_or_else(
+                            || {
+                                alive_species
+                                    .iter()
+                                    .map(|&species| branch_total_rates[species])
+                                    .sum::<f64>()
+                            },
+                            |rates| rates[time_idx],
+                        );
+                    sample_weighted(
+                        alive_species.iter().copied(),
+                        |&species| branch_total_rates[species],
+                        total_rate,
+                        rng,
+                    )?
+                    .0
+                } else {
+                    alive_species[rng.gen_range(0..alive_species.len())]
+                };
+
+                state
+                    .genes_per_species
+                    .get(&species)
+                    .filter(|genes| !genes.is_empty())
+                    .map(|genes| (species, genes[rng.gen_range(0..genes.len())]))
+            }
+        }
+    }
+
+    fn transfer_recipient<R: Rng>(
+        &self,
+        donor: usize,
+        current_time: f64,
+        rng: &mut R,
+    ) -> Option<usize> {
+        match (
+            self.config.transfer_alpha,
+            self.prepared.lca_depths.as_deref(),
+        ) {
+            (Some(alpha), Some(lca_depths)) => select_transfer_recipient_assortative(
+                &self.prepared.depths,
+                &self.prepared.contemporaneity,
+                lca_depths,
+                current_time,
+                donor,
+                alpha,
+                rng,
+            ),
+            _ => select_transfer_recipient(
+                &self.prepared.depths,
+                &self.prepared.contemporaneity,
+                current_time,
+                donor,
+                rng,
+            ),
+        }
+    }
+
+    /// Apply one proposed DTL event. A proposal may be a no-op when no valid
+    /// affected gene or transfer recipient exists.
+    fn process_dtl_event<R: Rng>(
+        &self,
+        state: &mut SimulationState<'_>,
+        current_time: f64,
+        rng: &mut R,
+    ) {
+        let Some((species, gene)) = self.select_affected_gene(state, current_time, rng) else {
+            return;
+        };
+        let (lambda_d, lambda_t, lambda_l) = self.config.branch_event_rates(species);
+        let total_rate = lambda_d + lambda_t + lambda_l;
+        if total_rate <= 0.0 {
+            return;
+        }
+
+        let event_draw = rng.gen::<f64>() * total_rate;
+        if event_draw < lambda_d {
+            state.handle_duplication(gene, species, current_time);
+        } else if event_draw < lambda_d + lambda_t {
+            let Some(recipient) = self.transfer_recipient(species, current_time, rng) else {
+                return;
+            };
+            let replace = self
+                .config
+                .replacement_transfer
+                .is_some_and(|probability| probability > 0.0 && rng.gen::<f64>() < probability);
+            let vertical_recipient_parent = replace
+                .then(|| state.random_gene_in_species(recipient, rng))
+                .flatten();
+            if let Some(victim) = vertical_recipient_parent {
+                state.handle_loss(victim, recipient, current_time);
+            }
+            state.handle_transfer(
+                gene,
+                species,
+                recipient,
+                current_time,
+                vertical_recipient_parent,
+            );
+        } else {
+            state.handle_loss(gene, species, current_time);
         }
     }
 }
 
-/// Picks the `(species, gene)` pair that the proposed DTL event applies to.
-///
-/// In `PerSpecies` mode a species is drawn first (weighted by its branch total
-/// rate when per-branch rates are in use), then a gene copy within it; the
-/// event fails (returns `None`) when the drawn species currently holds no gene
-/// copies, or when no species is alive at `current_time`.
-fn select_affected_gene<R: Rng>(
-    mode: DTLMode,
-    state: &SimulationState<'_>,
-    depths: &[f64],
-    contemporaneity: &[Vec<usize>],
+fn process_species_event(
+    state: &mut SimulationState<'_>,
+    event: &TreeEvent,
     current_time: f64,
-    runtime: &PreparedDtlRuntime,
-    rng: &mut R,
-) -> Option<(usize, usize)> {
-    match mode {
-        DTLMode::PerGene => {
-            if let Some(branch_total_rates) = runtime.branch_total_rates.as_ref() {
-                state.random_gene_copy_weighted(|species| branch_total_rates[species], rng)
-            } else {
-                state.random_gene_copy(rng)
+) -> Result<(), RustreeError> {
+    let genes = state.take_genes_for_species(event.node_id);
+    match event.event_type {
+        BDEvent::Speciation => {
+            let child1 = event.child1.ok_or_else(|| {
+                RustreeError::Simulation(format!(
+                    "Speciation event for node {} has no child1",
+                    event.node_id
+                ))
+            })?;
+            let child2 = event.child2.ok_or_else(|| {
+                RustreeError::Simulation(format!(
+                    "Speciation event for node {} has no child2",
+                    event.node_id
+                ))
+            })?;
+            for gene in genes.into_iter().flatten() {
+                state.handle_speciation(gene, event.node_id, child1, child2, current_time);
             }
         }
-        DTLMode::PerSpecies => {
-            let time_idx = find_time_index(depths, current_time);
-            let alive_species = &contemporaneity[time_idx];
-            if alive_species.is_empty() {
-                return None;
+        BDEvent::Extinction => {
+            for gene in genes.into_iter().flatten() {
+                state.handle_loss(gene, event.node_id, current_time);
             }
-
-            let species = if let Some(branch_total_rates) = runtime.branch_total_rates.as_ref() {
-                let total_rate = runtime
-                    .per_species_interval_total_rates
-                    .as_ref()
-                    .map_or_else(
-                        || {
-                            alive_species
-                                .iter()
-                                .map(|&sp| branch_total_rates[sp])
-                                .sum::<f64>()
-                        },
-                        |rates| rates[time_idx],
-                    );
-                if total_rate <= 0.0 {
-                    return None;
-                }
-
-                let mut threshold = rng.gen::<f64>() * total_rate;
-                let mut species = *alive_species.last()?;
-                for &candidate in alive_species {
-                    let rate = branch_total_rates[candidate];
-                    if rate <= 0.0 {
-                        continue;
-                    }
-                    if threshold < rate {
-                        species = candidate;
-                        break;
-                    }
-                    threshold -= rate;
-                }
-                species
-            } else {
-                alive_species[rng.gen_range(0..alive_species.len())]
-            };
-
-            match state.genes_per_species.get(&species) {
-                Some(genes) if !genes.is_empty() => {
-                    let gene = genes[rng.gen_range(0..genes.len())];
-                    Some((species, gene))
-                }
-                _ => None,
+        }
+        BDEvent::Leaf => {
+            for gene in genes.into_iter().flatten() {
+                state.handle_leaf(gene, event.node_id, current_time);
             }
         }
     }
+    Ok(())
 }
 
 /// Shared Gillespie-style DTL simulation.
@@ -160,21 +250,15 @@ fn select_affected_gene<R: Rng>(
 /// per-interval sums — is precomputed once in
 /// [`prepare_simulation`](super::utils::prepare_simulation) and passed in via
 /// `runtime`, so repeated simulations on the same species tree pay for it once.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn simulate_dtl_gillespie<R: Rng>(
-    species_tree: &Arc<FlatTree>,
-    species_events: &[TreeEvent],
-    depths: &[f64],
-    contemporaneity: &[Vec<usize>],
-    lca_depths: Option<&[Vec<f64>]>,
+    prepared: &PreparedDtlSimulation,
     origin_species: usize,
     config: &DTLConfig,
-    runtime: &PreparedDtlRuntime,
     rng: &mut R,
 ) -> Result<(RecTree, Vec<DTLEvent>), RustreeError> {
-    let mode = config.mode;
-    let transfer_alpha = config.transfer_alpha;
-    let replacement_transfer = config.replacement_transfer;
+    let context = GillespieContext { prepared, config };
+    let species_tree = &prepared.species_tree;
+    let species_events = &prepared.species_events;
     let origin_species = config.sample_origin(origin_species, rng);
 
     // Preallocate as many gene nodes as species nodes (for the default case where
@@ -183,13 +267,13 @@ pub(crate) fn simulate_dtl_gillespie<R: Rng>(
     let mut state = SimulationState::with_branch_total_rates(
         estimated_capacity,
         species_tree,
-        runtime.branch_total_rates.as_deref(),
+        prepared.runtime.branch_total_rates.as_deref(),
     );
 
     // When the origin species starts (beginning of its branch). Bounds and
     // finiteness of the underlying `depth - length` were already validated while
     // preparing the runtime.
-    let origin_start_time = runtime.origin_start_time(origin_species);
+    let origin_start_time = prepared.runtime.origin_start_time(origin_species);
 
     let mut current_time = origin_start_time;
 
@@ -226,15 +310,7 @@ pub(crate) fn simulate_dtl_gillespie<R: Rng>(
             break;
         }
 
-        let dtl_total_rate = total_event_rate(
-            mode,
-            &state,
-            depths,
-            contemporaneity,
-            current_time,
-            config,
-            runtime,
-        );
+        let dtl_total_rate = context.total_event_rate(&state, current_time);
 
         let next_dtl_time = current_time + draw_waiting_time(dtl_total_rate, rng);
 
@@ -245,52 +321,9 @@ pub(crate) fn simulate_dtl_gillespie<R: Rng>(
         // don't do the DTL event and instead process a species-level event which will
         // affect genes.
         if next_species_event_time <= next_dtl_time && species_event_idx < species_events.len() {
-            // === Process species event ===
-            let sp_event = species_events[species_event_idx].clone();
-            current_time = sp_event.time;
-
-            match sp_event.event_type {
-                BDEvent::Speciation => {
-                    let child1 = sp_event.child1.ok_or_else(|| {
-                        RustreeError::Simulation(format!(
-                            "Speciation event for node {} has no child1",
-                            sp_event.node_id
-                        ))
-                    })?;
-                    let child2 = sp_event.child2.ok_or_else(|| {
-                        RustreeError::Simulation(format!(
-                            "Speciation event for node {} has no child2",
-                            sp_event.node_id
-                        ))
-                    })?;
-                    if let Some(genes) = state.take_genes_for_species(sp_event.node_id) {
-                        for gene_idx in genes {
-                            state.handle_speciation(
-                                gene_idx,
-                                sp_event.node_id,
-                                child1,
-                                child2,
-                                current_time,
-                            );
-                        }
-                    }
-                }
-                BDEvent::Extinction => {
-                    if let Some(genes) = state.take_genes_for_species(sp_event.node_id) {
-                        for gene_idx in genes {
-                            state.handle_loss(gene_idx, sp_event.node_id, current_time);
-                        }
-                    }
-                }
-                BDEvent::Leaf => {
-                    if let Some(genes) = state.take_genes_for_species(sp_event.node_id) {
-                        for gene_idx in genes {
-                            state.handle_leaf(gene_idx, sp_event.node_id, current_time);
-                        }
-                    }
-                }
-            }
-
+            let species_event = &species_events[species_event_idx];
+            current_time = species_event.time;
+            process_species_event(&mut state, species_event, current_time)?;
             species_event_idx += 1;
 
             // Nudge time past the event boundary so the next rate computation
@@ -298,88 +331,8 @@ pub(crate) fn simulate_dtl_gillespie<R: Rng>(
             // speciations, excludes extinct/leaf species after those events).
             current_time = current_time.next_up();
         } else {
-            // === Process DTL event ===
             current_time = next_dtl_time;
-
-            let selection = select_affected_gene(
-                mode,
-                &state,
-                depths,
-                contemporaneity,
-                current_time,
-                runtime,
-                rng,
-            );
-
-            let (affected_species, affected_gene) = match selection {
-                Some(s) => s,
-                // Event failed, time still advances. This can happen in PerSpecies mode if we
-                // select a species with no genes, or if there are no alive species at this time.
-                None => continue,
-            };
-
-            // Determine event type
-            let (lambda_d, lambda_t, lambda_l) = config.branch_event_rates(affected_species);
-            let branch_total_rate = lambda_d + lambda_t + lambda_l;
-            if branch_total_rate <= 0.0 {
-                continue;
-            }
-
-            let event_draw = rng.gen::<f64>() * branch_total_rate;
-            if event_draw < lambda_d {
-                // Duplication
-                state.handle_duplication(affected_gene, affected_species, current_time);
-            } else if event_draw < lambda_d + lambda_t {
-                // Transfer
-                let recipient = match (transfer_alpha, lca_depths) {
-                    (Some(alpha), Some(lca)) => select_transfer_recipient_assortative(
-                        depths,
-                        contemporaneity,
-                        lca,
-                        current_time,
-                        affected_species,
-                        alpha,
-                        rng,
-                    ),
-                    _ => select_transfer_recipient(
-                        depths,
-                        contemporaneity,
-                        current_time,
-                        affected_species,
-                        rng,
-                    ),
-                };
-
-                if let Some(recipient_species) = recipient {
-                    // Replacement transfer: find and remove victim BEFORE adding transfer
-                    let is_replacement =
-                        replacement_transfer.is_some_and(|p| p > 0.0 && rng.gen::<f64>() < p);
-                    let vertical_recipient_parent = if is_replacement {
-                        let victim = state.random_gene_in_species(recipient_species, rng);
-                        if let Some(victim) = victim {
-                            state.handle_loss(victim, recipient_species, current_time);
-                        }
-                        victim
-                    } else {
-                        None
-                    };
-                    state.handle_transfer(
-                        affected_gene,
-                        affected_species,
-                        recipient_species,
-                        current_time,
-                        vertical_recipient_parent,
-                    );
-                }
-            } else if lambda_l > 0.0 {
-                // Loss
-                state.handle_loss(affected_gene, affected_species, current_time);
-            }
-        }
-
-        // Check if simulation is complete
-        if species_event_idx >= species_events.len() && state.total_gene_copies() == 0 {
-            break;
+            context.process_dtl_event(&mut state, current_time, rng);
         }
     }
 

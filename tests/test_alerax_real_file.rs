@@ -17,17 +17,20 @@ fn test_parse_alerax_file() {
 
     println!("\n=== ALERax File Parsing Results ===");
     println!("Species Tree:");
-    println!("  - Number of nodes: {}", rec_tree.species_tree.nodes.len());
+    println!(
+        "  - Number of nodes: {}",
+        rec_tree.species_tree.nodes().len()
+    );
     println!(
         "  - Root node: {}",
-        rec_tree.species_tree.nodes[rec_tree.species_tree.root].name
+        rec_tree.species_tree.nodes()[rec_tree.species_tree.root()].name
     );
 
     println!("\nGene Tree:");
-    println!("  - Number of nodes: {}", rec_tree.gene_tree.nodes.len());
+    println!("  - Number of nodes: {}", rec_tree.gene_tree.nodes().len());
     println!(
         "  - Root node: {}",
-        rec_tree.gene_tree.nodes[rec_tree.gene_tree.root].name
+        rec_tree.gene_tree.nodes()[rec_tree.gene_tree.root()].name
     );
 
     // Count events
@@ -66,15 +69,21 @@ fn test_parse_alerax_file() {
 
     // Verify structure
     assert!(
-        !rec_tree.species_tree.nodes.is_empty(),
+        !rec_tree.species_tree.nodes().is_empty(),
         "Species tree should have nodes"
     );
     assert!(
-        !rec_tree.gene_tree.nodes.is_empty(),
+        !rec_tree.gene_tree.nodes().is_empty(),
         "Gene tree should have nodes"
     );
-    assert_eq!(rec_tree.gene_tree.nodes.len(), rec_tree.node_mapping.len());
-    assert_eq!(rec_tree.gene_tree.nodes.len(), rec_tree.event_mapping.len());
+    assert_eq!(
+        rec_tree.gene_tree.nodes().len(),
+        rec_tree.node_mapping.len()
+    );
+    assert_eq!(
+        rec_tree.gene_tree.nodes().len(),
+        rec_tree.event_mapping.len()
+    );
 
     // Verify we have various event types
     assert!(speciation_count > 0, "Should have speciation events");
@@ -85,7 +94,7 @@ fn test_parse_alerax_file() {
     println!("\nSample Gene Tree Leaves:");
     let leaf_nodes: Vec<_> = rec_tree
         .gene_tree
-        .nodes
+        .nodes()
         .iter()
         .enumerate()
         .filter(|(idx, _)| rec_tree.event_mapping[*idx] == Event::Leaf)
@@ -94,7 +103,7 @@ fn test_parse_alerax_file() {
 
     for (idx, node) in leaf_nodes {
         let species_idx = rec_tree.node_mapping[idx].unwrap();
-        let species_name = &rec_tree.species_tree.nodes[species_idx].name;
+        let species_name = &rec_tree.species_tree.nodes()[species_idx].name;
         println!("  - {} (in species: {})", node.name, species_name);
     }
 
@@ -105,16 +114,19 @@ fn test_parse_alerax_file() {
 
     let rec_tree2 = RecTree::from_xml(&xml_output).expect("Failed to parse exported XML");
     println!("  ✓ Successfully parsed exported XML!");
-    println!("  - Species nodes: {}", rec_tree2.species_tree.nodes.len());
-    println!("  - Gene nodes: {}", rec_tree2.gene_tree.nodes.len());
+    println!(
+        "  - Species nodes: {}",
+        rec_tree2.species_tree.nodes().len()
+    );
+    println!("  - Gene nodes: {}", rec_tree2.gene_tree.nodes().len());
 
     // Verify structure preserved
     assert_eq!(
-        rec_tree.species_tree.nodes.len(),
-        rec_tree2.species_tree.nodes.len()
+        rec_tree.species_tree.nodes().len(),
+        rec_tree2.species_tree.nodes().len()
     );
     assert_eq!(
-        rec_tree.gene_tree.nodes.len(),
-        rec_tree2.gene_tree.nodes.len()
+        rec_tree.gene_tree.nodes().len(),
+        rec_tree2.gene_tree.nodes().len()
     );
 }

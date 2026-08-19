@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::node::RecTree;
 
 use super::alerax::PyAleRaxResult;
-use super::{PyEventCounts, PyGeneTree, PyReconciliationStatistics, PySpeciesTree};
+use super::{PyGeneTree, PySpeciesTree};
 
 // ============================================================================
 // GeneForest
@@ -161,19 +161,10 @@ impl PyGeneForest {
         keep_output: bool,
         alerax_path: String,
     ) -> PyResult<PyAleRaxForestResult> {
-        use crate::alerax::{reconcile_forest, ModelType};
+        use crate::alerax::reconcile_forest;
         use std::path::PathBuf;
 
-        let model_type = match model.to_uppercase().as_str() {
-            "PER-FAMILY" | "PER_FAMILY" => ModelType::PerFamily,
-            "GLOBAL" => ModelType::Global,
-            _ => {
-                return Err(PyValueError::new_err(format!(
-                    "Invalid model type '{}'. Must be 'PER-FAMILY' or 'GLOBAL'",
-                    model
-                )))
-            }
-        };
+        let model_type = super::alerax::parse_model_type(&model)?;
 
         let output_path = output_dir.map(PathBuf::from);
 
@@ -297,64 +288,7 @@ impl PyAleRaxForestResult {
     fn from_rust(result: crate::alerax::AleRaxForestResult) -> Self {
         let mut py_family_results = HashMap::new();
         for (name, family_result) in result.family_results {
-            let py_gene_trees: Vec<PyGeneTree> = family_result
-                .reconciled_trees
-                .into_iter()
-                .map(|rt| PyGeneTree { rec_tree: rt })
-                .collect();
-
-            let mean_event_counts = PyEventCounts {
-                speciations: family_result.statistics.mean_event_counts.speciations,
-                speciation_losses: family_result.statistics.mean_event_counts.speciation_losses,
-                duplications: family_result.statistics.mean_event_counts.duplications,
-                duplication_losses: family_result
-                    .statistics
-                    .mean_event_counts
-                    .duplication_losses,
-                transfers: family_result.statistics.mean_event_counts.transfers,
-                transfer_losses: family_result.statistics.mean_event_counts.transfer_losses,
-                losses: family_result.statistics.mean_event_counts.losses,
-                leaves: family_result.statistics.mean_event_counts.leaves,
-            };
-
-            let events_per_species: HashMap<String, PyEventCounts> = family_result
-                .statistics
-                .events_per_species
-                .into_iter()
-                .map(|(species, counts)| {
-                    (
-                        species,
-                        PyEventCounts {
-                            speciations: counts.speciations,
-                            speciation_losses: counts.speciation_losses,
-                            duplications: counts.duplications,
-                            duplication_losses: counts.duplication_losses,
-                            transfers: counts.transfers,
-                            transfer_losses: counts.transfer_losses,
-                            losses: counts.losses,
-                            leaves: counts.leaves,
-                        },
-                    )
-                })
-                .collect();
-
-            let statistics = PyReconciliationStatistics {
-                mean_event_counts,
-                mean_transfers: family_result.statistics.mean_transfers,
-                events_per_species,
-            };
-
-            py_family_results.insert(
-                name,
-                PyAleRaxResult {
-                    gene_trees: py_gene_trees,
-                    duplication_rate: family_result.duplication_rate,
-                    loss_rate: family_result.loss_rate,
-                    transfer_rate: family_result.transfer_rate,
-                    likelihood: family_result.likelihood,
-                    statistics,
-                },
-            );
+            py_family_results.insert(name, PyAleRaxResult::from_rust(family_result));
         }
 
         PyAleRaxForestResult {

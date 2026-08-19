@@ -24,16 +24,16 @@ fn main() {
 
             // Display species tree info
             println!("\n=== Species Tree ===");
-            println!("  Nodes: {}", rec_tree.species_tree.nodes.len());
+            println!("  Nodes: {}", rec_tree.species_tree.nodes().len());
             println!(
                 "  Root: {}",
-                rec_tree.species_tree.nodes[rec_tree.species_tree.root].name
+                rec_tree.species_tree.nodes()[rec_tree.species_tree.root()].name
             );
 
             // Count leaves in species tree
             let species_leaves: Vec<_> = rec_tree
                 .species_tree
-                .nodes
+                .nodes()
                 .iter()
                 .filter(|n| n.left_child.is_none() && n.right_child.is_none())
                 .collect();
@@ -41,10 +41,10 @@ fn main() {
 
             // Display gene tree info
             println!("\n=== Gene Tree ===");
-            println!("  Nodes: {}", rec_tree.gene_tree.nodes.len());
+            println!("  Nodes: {}", rec_tree.gene_tree.nodes().len());
             println!(
                 "  Root: {}",
-                rec_tree.gene_tree.nodes[rec_tree.gene_tree.root].name
+                rec_tree.gene_tree.nodes()[rec_tree.gene_tree.root()].name
             );
 
             // Count events
@@ -86,7 +86,7 @@ fn main() {
             println!("\n=== Sample Gene Tree Leaves ===");
             let leaf_nodes: Vec<_> = rec_tree
                 .gene_tree
-                .nodes
+                .nodes()
                 .iter()
                 .enumerate()
                 .filter(|(idx, _)| rec_tree.event_mapping[*idx] == Event::Leaf)
@@ -95,7 +95,7 @@ fn main() {
 
             for (idx, node) in leaf_nodes {
                 let species_idx = rec_tree.node_mapping[idx].unwrap();
-                let species_name = &rec_tree.species_tree.nodes[species_idx].name;
+                let species_name = &rec_tree.species_tree.nodes()[species_idx].name;
                 println!("  {} → {}", node.name, species_name);
             }
 

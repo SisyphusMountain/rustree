@@ -22,7 +22,7 @@ fn expanded_branch_rates(
     t: f64,
     l: f64,
 ) -> BranchDTLRates {
-    let n = species_tree.nodes.len();
+    let n = species_tree.nodes().len();
     let mut origination_probability = vec![0.0; n];
     origination_probability[origin_species] = 1.0;
     BranchDTLRates::new(vec![d; n], vec![t; n], vec![l; n], origination_probability).unwrap()
@@ -214,7 +214,7 @@ fn dtl_batch_pergene(c: &mut Criterion) {
 
 fn dtl_scalar_vs_branch_rate_full_tables(c: &mut Criterion) {
     let species_tree = make_species_tree(20, 99);
-    let root = species_tree.root;
+    let root = species_tree.root();
     let (d, t, l) = (0.05, 0.02, 0.02);
     let batch_size = 10usize;
     let avg_per_sim = pilot_dtl_events(&species_tree, d, t, l);

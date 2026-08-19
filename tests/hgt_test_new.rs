@@ -1,4 +1,4 @@
-use rustree::comparison::compare_nodes_topology;
+use rustree::comparison::compare_trees_topology;
 use rustree::debug::diffed_flat_tree_table;
 use rustree::newick::parse_newick;
 use rustree::surgery::spr_topology;
@@ -16,14 +16,10 @@ fn run_spr_test(moved_node_name: &str, receiver_name: &str, expected_filename: &
     });
 
     // Parse the original tree.
-    let mut nodes = parse_newick(orig_str.trim()).expect("Failed to parse original tree");
-    let orig_tree = nodes.pop().expect("No tree found in original file");
-
-    // Convert to a flat tree.
-    let mut flat_tree = orig_tree.to_flat_tree();
+    let mut flat_tree = parse_newick(orig_str.trim()).expect("Failed to parse original tree");
     println!(
         "Original tree (Root: {}):",
-        flat_tree.nodes[flat_tree.root].name
+        flat_tree.nodes()[flat_tree.root()].name
     );
     let old_table = diffed_flat_tree_table(&flat_tree, None, false); // Keep for diffing if useful
 
@@ -47,28 +43,28 @@ fn run_spr_test(moved_node_name: &str, receiver_name: &str, expected_filename: &
             moved_node_name, receiver_name, err
         )
     });
-    // --- SPR function should update flat_tree.root internally if needed ---
+    // --- SPR function should update flat_tree.root() internally if needed ---
 
     // For testing topology, set all branch lengths to 1.0 AFTER SPR.
     // This ensures differences aren't due to length calculations we aren't testing.
-    for node in flat_tree.nodes.iter_mut() {
-        node.length = 1.0; // Or any constant value
+    for index in 0..flat_tree.len() {
+        flat_tree.set_branch_length(index, 1.0).unwrap();
     }
 
-    // --- Remove manual root update - rely on flat_tree.spr having updated flat_tree.root ---
-    // let new_root_index = flat_tree.nodes.iter().position(|node| node.parent.is_none())
+    // --- Remove manual root update - rely on flat_tree.spr having updated flat_tree.root() ---
+    // let new_root_index = flat_tree.nodes().iter().position(|node| node.parent.is_none())
     //     .expect("No root found after SPR");
     // flat_tree.root = new_root_index;
-    // println!("Root after SPR (reported by FlatTree): {}", flat_tree.nodes[flat_tree.root].name);
+    // println!("Root after SPR (reported by FlatTree): {}", flat_tree.nodes()[flat_tree.root()].name);
 
     println!(
         "Modified tree (Root: {}):",
-        flat_tree.nodes[flat_tree.root].name
-    ); // Print root name from flat_tree.root
+        flat_tree.nodes()[flat_tree.root()].name
+    ); // Print root name from flat_tree.root()
     let _new_table = diffed_flat_tree_table(&flat_tree, Some(&old_table[1..]), true);
 
-    // Reconstruct the modified tree using the (potentially updated) root index from flat_tree.
-    let computed_tree = flat_tree.to_node();
+    // Compare from the (potentially updated) root index recorded in flat_tree.
+    let computed_tree = flat_tree;
 
     // Read and parse the expected tree.
     let expected_path = PathBuf::from(format!("./tests/hgt_trees/{}", expected_filename));
@@ -78,12 +74,10 @@ fn run_spr_test(moved_node_name: &str, receiver_name: &str, expected_filename: &
             expected_path, err
         )
     });
-    let mut expected_nodes =
-        parse_newick(expected_str.trim()).expect("Failed to parse expected tree");
-    let expected_tree = expected_nodes.pop().expect("No expected tree found");
+    let expected_tree = parse_newick(expected_str.trim()).expect("Failed to parse expected tree");
 
     // Compare the computed tree with the expected tree topology.
-    match compare_nodes_topology(&computed_tree, &expected_tree) {
+    match compare_trees_topology(&computed_tree, &expected_tree) {
         Ok(true) => println!(
             "SPR test passed for {} -> {}",
             moved_node_name, receiver_name

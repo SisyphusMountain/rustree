@@ -26,7 +26,8 @@ Checked constructors exist but are not what the code actually calls.
   still used by `src/comparison.rs`, `src/python/gene_tree.rs`,
   `src/node/gene_forest.rs`, and `src/induced_transfers.rs`.
 - `LcaTable::try_new` exists in `src/metric_functions.rs`; `LcaTable::new` still
-  `.expect(...)`s on an empty tree.
+  uses `.expect(...)`, although public `FlatTree` construction now guarantees a
+  non-empty tree.
 
 Migrating the call sites is the remaining work. This matters more than usual
 here: a panic in a `#[pymethods]` or `#[extendr]` body crashes the host
@@ -35,8 +36,8 @@ interpreter with no chance to recover.
 ### Public metric APIs still have panic-based preconditions
 
 In `src/metric_functions.rs`, several public functions panic where a `try_`
-twin already exists: `depths_to_lengths` (vs `try_depths_to_lengths`),
-`find_contemporaneity` (vs `try_find_contemporaneity`), and `assign_depths`.
+twin already exists: `find_contemporaneity` (vs `try_find_contemporaneity`)
+and `assign_depths`.
 `floor_log2` uses a bare `assert!`.
 
 The messages are descriptive (they name `assign_depths()` as the remedy), so
@@ -45,19 +46,18 @@ panics reachable from binding code.
 
 ### `RustreeError` migration is incomplete
 
-Migrated: `src/newick/parser.rs`, `src/sampling.rs`, `src/comparison.rs`,
-`src/node/rectree.rs`, `src/node/conversion.rs`, `src/bindings_common/mod.rs`,
+Migrated: `src/newick/`, `src/sampling.rs`, `src/comparison.rs`,
+`src/node/rectree.rs`, `src/node/lookup.rs`, `src/bindings_common/mod.rs`,
 `src/induced_transfers.rs`, `src/io/rectree_xml.rs`, `src/simulation/bd/events.rs`,
 and all of `src/simulation/dtl/`.
 
-Still returning `Result<_, String>`:
+Nearly done. `src/external/alerax.rs`, `src/node/gene_forest.rs` and
+`src/surgery.rs` have since been migrated in full and are no longer listed here.
+What is left:
 
 | Module | Scope |
 |---|---|
-| `src/external/alerax.rs` | ~17 functions |
-| `src/metric_functions.rs` | ~10 functions |
-| `src/node/gene_forest.rs` | ~5 functions |
-| `src/surgery.rs` | 3 functions |
+| `src/metric_functions.rs` | `LcaTable::precompute_lca_depths` |
 | `src/simulation/bd/simulation.rs` | `simulate_bd_tree_bwd` |
 
 Separately, `src/io/recphyloxml.rs` keeps its own `ParseError` enum with a
@@ -86,6 +86,25 @@ and failed calls leave stale files:
 
 `tempfile::NamedTempFile` or a per-call `tempdir()` would fix it.
 
+### Stack overflow on very deep trees (mostly fixed)
+
+This was listed for a long time as merely *plausible*. It is proven, with
+reproducers: `extract_induced_subtree` aborted the process at roughly 35,000
+levels of depth, and the RecPhyloXML reader aborted on a 3.8 MB file of 60,000
+nested clades. A stack overflow is an abort, not an unwind, so inside the Python
+extension module it arrives as a bare `SIGSEGV` with no catchable exception.
+
+The Newick reader and writer, the RecPhyloXML reader and writer, and the
+`extract_induced_subtree` marking and rebuilding passes have since been
+converted to explicit stacks and are bounded only by heap.
+
+What is left is `src/induced_transfers.rs`, whose tree walks were still
+call-stack-bounded when this was written: `project_node`, the `visit` helper in
+the transfer-context walk, `fill` in `descendant_sampled_gene_leaves`, and
+`canonical_topology` / `canonical_topology_with_graft`. They take the same input
+depths as the paths already fixed, so they are the next reproducers waiting to
+happen. Re-check which of them are still recursive before starting.
+
 ### No `FlatTree::validate()`
 
 There is no way to assert a `FlatTree`'s structural invariants (single root,
@@ -99,12 +118,10 @@ from bindings or from external files are not structurally checked.
 
 ### Polytomies are unsupported
 
-`src/newick/newick.pest` accepts an internal node with any number of children,
-but `src/newick/parser.rs` rejects more than two with an explicit
-`Non-binary node detected` error. The restriction is structural, not syntactic:
-`Node` and `FlatNode` hard-code `left_child` / `right_child`, so real polytomy
-support means changing those structs and everything that pattern-matches on
-them.
+`src/newick/scanner.rs` rejects an internal node with more than two children.
+The restriction is structural, not syntactic: `FlatNode` hard-codes
+`left_child` / `right_child`, so real polytomy support means changing that
+struct and everything that pattern-matches on it.
 
 `[...]` comments in Newick are also unsupported.
 
@@ -119,10 +136,11 @@ give room to change representation.
 
 `CONTRIBUTING.md` sets a 1500-line ceiling per file. Currently over it:
 
-- `src/induced_transfers.rs` (~2160 lines)
-- `src/external/alerax.rs` (~1610 lines)
+- `src/induced_transfers.rs` (~2380 lines)
+- `src/external/alerax.rs` (~1830 lines)
 
-Approaching it: `src/python/species_tree.rs` (~1480).
+Nothing else is close. `src/python/species_tree.rs`, previously listed here as
+approaching the ceiling, is now around 1300 lines.
 
 ### Python bindings expose a subset of the Rust API
 
@@ -130,7 +148,7 @@ Roughly 40% of the Rust surface is reachable from Python. Simulation and
 reconciliation coverage is essentially complete; the gaps are in low-level tree
 manipulation — `src/surgery.rs` (SPR moves), most of `src/comparison.rs`,
 the traversal iterators in `src/node/iter.rs`, the conversion helpers in
-`src/node/conversion.rs`, and `src/debug.rs`.
+`src/node/lookup.rs`, and `src/debug.rs`.
 
 This is partly deliberate — the Python API favours a small ergonomic surface —
 so treat it as a design question rather than a straightforward gap to close.
@@ -144,16 +162,17 @@ so treat it as a design question rather than a straightforward gap to close.
 `.github/workflows/ci.yml` has no coverage job — no `cargo llvm-cov`, no
 `pytest-cov`, no baseline. Without one, coverage regressions are invisible.
 
-### R tests do not run in CI
+### No R-specific edge-case or error-path tests
 
-CI runs `cargo test --features r`, which exercises the Rust-side `#[extendr]`
-unit tests, but never invokes the standalone scripts in `tests/r/`
+The R suites themselves *do* run in CI: the `r-tests` job in
+`.github/workflows/ci.yml` builds the shared library and runs
+`Rscript scripts/run_r_tests.R` over all four suites in `tests/r/`
 (`test_ape_conversion.R`, `test_dtl_batch_entrypoints.R`, `test_gene_tree.R`,
-`test_species_tree.R`). Those need a built shared library and are currently
-easy to skip unintentionally.
+`test_species_tree.R`). An earlier revision of this file claimed they did not;
+that was wrong.
 
-Related: there are no R-specific edge-case or error-path tests — invalid seeds,
-invalid DTL rates, RecPhyloXML parse errors, sampling with missing names.
+What is missing is their content: no R-side coverage of invalid seeds, invalid
+DTL rates, RecPhyloXML parse errors, or sampling with missing names.
 
 ### Python sampling tests skip instead of asserting
 
@@ -171,8 +190,6 @@ Newick, conversion round-trips, and depth-assignment idempotency.
 
 Not covered anywhere:
 
-- Very deep trees (recursive traversal and comparison are recursive — stack
-  overflow is plausible).
 - SPR moves applied to the root.
 - All-species-extinct scenarios.
 - NaN *depths* (as opposed to NaN input rates).
@@ -196,8 +213,8 @@ and parallel runs can collide. `tempfile::tempdir()` is the fix.
 ## Lower priority
 
 - **`.expect()` on invariants in production code** (~11 sites:
-  `src/node/rectree.rs`, `src/metric_functions.rs`, `src/newick/parser.rs`,
-  `src/comparison.rs`, `src/topology.rs`, `src/sampling.rs`,
+  `src/node/rectree.rs`, `src/metric_functions.rs`, `src/comparison.rs`,
+  `src/topology.rs`, `src/sampling.rs`,
   `src/simulation/dtl/state.rs`, `src/r/conversions.rs`). All carry descriptive
   messages naming the remedy. Worth converting opportunistically when touching
   the surrounding code.

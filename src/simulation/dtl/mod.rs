@@ -502,9 +502,7 @@ mod tests {
     use rand::SeedableRng;
 
     fn parse_tree(newick: &str) -> crate::node::FlatTree {
-        let mut nodes = parse_newick(newick).unwrap();
-        let root = nodes.pop().expect("No tree found");
-        root.to_flat_tree()
+        parse_newick(newick).unwrap()
     }
 
     /// Run one simulation, the shape most of these tests want.
@@ -515,6 +513,112 @@ mod tests {
         rng: &mut StdRng,
     ) -> Result<(crate::node::RecTree, Vec<DTLEvent>), RustreeError> {
         simulate_dtl(species_tree, config, 1, require_extant, rng)?.single()
+    }
+
+    /// Structural invariants every simulated gene tree must satisfy.
+    ///
+    /// * A childless gene node is terminal: the copy either reached the present
+    ///   (`Leaf`) or died (`Loss`). Nothing else checks this -- `RecTree::try_new`
+    ///   only validates vector lengths and index bounds.
+    /// * An internal gene node has exactly two children and a non-terminal event.
+    /// * Every internal event adds two nodes to the single root, so
+    ///   `losses + leaves == speciations + duplications + transfers + 1`.
+    fn assert_gene_tree_invariants(rec_tree: &crate::node::RecTree) {
+        use crate::node::Event;
+
+        for (idx, node) in rec_tree.gene_tree.nodes.iter().enumerate() {
+            let event = &rec_tree.event_mapping[idx];
+            if node.left_child.is_none() && node.right_child.is_none() {
+                assert!(
+                    matches!(event, Event::Leaf | Event::Loss),
+                    "childless gene node {idx} has non-terminal event {event:?}"
+                );
+            } else {
+                assert!(
+                    node.left_child.is_some() && node.right_child.is_some(),
+                    "internal gene node {idx} has only one child"
+                );
+                assert!(
+                    !matches!(event, Event::Leaf | Event::Loss),
+                    "internal gene node {idx} has terminal event {event:?}"
+                );
+            }
+        }
+
+        let (s, d, t, l, leaves) = count_events(rec_tree);
+        assert_eq!(
+            l + leaves,
+            s + d + t + 1,
+            "terminal nodes ({l} losses + {leaves} leaves) must equal \
+             internal nodes ({s} S + {d} D + {t} T) + 1"
+        );
+        assert_eq!(rec_tree.gene_tree.nodes.len(), s + d + t + l + leaves);
+    }
+
+    /// A transfer always crosses species: a lineage cannot transfer to itself.
+    fn assert_donor_and_recipient_differ(events: &[DTLEvent]) {
+        for event in events {
+            if let DTLEvent::Transfer {
+                from_species,
+                to_species,
+                ..
+            } = event
+            {
+                assert_ne!(
+                    from_species, to_species,
+                    "transfer donor and recipient must differ"
+                );
+            }
+        }
+    }
+
+    /// Count transfers leaving A or B after the AB split, split by whether the
+    /// recipient was the sibling (close, LCA depth 1) or C (distant, LCA depth 0).
+    ///
+    /// Only meaningful on `((A:1,B:1)AB:1,C:2)root:0;`.
+    fn sibling_vs_distant_transfers(
+        species_tree: &crate::node::FlatTree,
+        transfer_alpha: Option<f64>,
+        seed: u64,
+    ) -> (usize, usize) {
+        let index = |name: &str| {
+            species_tree
+                .nodes
+                .iter()
+                .position(|node| node.name == name)
+                .unwrap()
+        };
+        let (a, b, c) = (index("A"), index("B"), index("C"));
+
+        let config = DTLConfig::per_gene(0.0, 0.5, 0.0)
+            .unwrap()
+            .with_transfer_alpha(transfer_alpha);
+        let mut rng = StdRng::seed_from_u64(seed);
+        let (_, all_events) = simulate_dtl(species_tree, &config, 300, false, &mut rng)
+            .unwrap()
+            .collect_all()
+            .unwrap();
+
+        let mut sibling = 0;
+        let mut distant = 0;
+        for events in &all_events {
+            for event in events {
+                if let DTLEvent::Transfer {
+                    from_species,
+                    to_species,
+                    ..
+                } = event
+                {
+                    match (*from_species, *to_species) {
+                        (from, to) if from == a && to == b => sibling += 1,
+                        (from, to) if from == b && to == a => sibling += 1,
+                        (from, to) if (from == a || from == b) && to == c => distant += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (sibling, distant)
     }
 
     fn zero_branch_rates_with_origin(
@@ -710,15 +814,21 @@ mod tests {
         )
         .unwrap();
 
-        let (s, d, t, l, leaves) = count_events(&rec_tree);
-        println!(
-            "Events with loss: S={}, D={}, T={}, L={}, Leaves={}",
-            s, d, t, l, leaves
-        );
+        let (_s, d, t, l, leaves) = count_events(&rec_tree);
+        assert_gene_tree_invariants(&rec_tree);
 
-        // May have losses
-        let extant = count_extant_genes(&rec_tree);
-        println!("Extant genes: {}", extant);
+        // Only the loss rate is non-zero, so no other DTL event can fire.
+        assert_eq!(d, 0, "lambda_d = 0 must produce no duplications");
+        assert_eq!(t, 0, "lambda_t = 0 must produce no transfers");
+        assert!(l > 0, "lambda_l = 5.0 over depth 2 must produce losses");
+
+        // Every species in this tree is extant, so gene leaves are extant genes.
+        assert_eq!(count_extant_genes(&rec_tree), leaves);
+        // Without duplication or transfer a species holds at most one copy.
+        assert!(
+            leaves <= 3,
+            "expected at most one copy per species, got {leaves}"
+        );
     }
 
     #[test]
@@ -777,11 +887,21 @@ mod tests {
         .unwrap();
 
         let (s, d, t, l, leaves) = count_events(&rec_tree);
-        println!(
-            "Events with transfer: S={}, D={}, T={}, L={}, Leaves={}",
-            s, d, t, l, leaves
+        assert_gene_tree_invariants(&rec_tree);
+
+        assert_eq!(d, 0, "lambda_d = 0 must produce no duplications");
+        assert_eq!(l, 0, "lambda_l = 0 must produce no losses");
+        assert!(t > 0, "lambda_t = 2.0 must produce transfers");
+        // Additive transfers only ever add copies, so nothing is ever lost.
+        assert_eq!(count_extant_genes(&rec_tree), leaves);
+        assert!(
+            leaves > 3,
+            "transfers should leave more copies than species"
         );
-        println!("Total event count: {}", events.len());
+
+        // The event log and the reconciliation must agree.
+        assert_eq!(events.len(), s + d + t + l + leaves);
+        assert_donor_and_recipient_differ(&events);
     }
 
     #[test]
@@ -804,17 +924,41 @@ mod tests {
         .unwrap();
 
         let (s, d, t, l, leaves) = count_events(&rec_tree);
-        println!(
-            "Events with assortative transfer: S={}, D={}, T={}, L={}, Leaves={}",
-            s, d, t, l, leaves
-        );
-        println!("Total event count: {}", events.len());
+        assert_gene_tree_invariants(&rec_tree);
+        assert_eq!(d, 0);
+        assert_eq!(l, 0);
+        assert!(t > 0, "lambda_t = 2.0 must produce transfers");
+        assert_eq!(events.len(), s + d + t + l + leaves);
+        assert_donor_and_recipient_differ(&events);
 
         // Verify LCA computation works
         let lca_depths = species_tree
             .precompute_lca_depths()
             .expect("Failed to precompute LCA depths");
         assert!(!lca_depths.is_empty(), "LCA depths should be computed");
+
+        // A large alpha must actually bias recipients towards close relatives.
+        // After the AB split, a donor in A can reach its sibling B (LCA depth 1)
+        // or the distant C (LCA depth 0), so B should dominate.
+        let (sibling, distant) = sibling_vs_distant_transfers(&species_tree, Some(5.0), 4242);
+        assert!(
+            sibling > 100 && sibling > 10 * distant,
+            "alpha = 5.0 should strongly prefer the sibling: {sibling} sibling vs {distant} distant"
+        );
+
+        // Without alpha the same two candidates are equally likely.
+        let (uniform_sibling, uniform_distant) =
+            sibling_vs_distant_transfers(&species_tree, None, 4242);
+        assert!(
+            uniform_sibling * 2 > uniform_distant && uniform_distant * 2 > uniform_sibling,
+            "uniform selection should be roughly balanced: \
+             {uniform_sibling} sibling vs {uniform_distant} distant"
+        );
+        assert!(
+            uniform_distant > 10 * distant.max(1),
+            "the assortative run should show far fewer distant transfers than the \
+             uniform run: {distant} vs {uniform_distant}"
+        );
     }
 
     // Tests for per-species (Zombi-style) simulation
@@ -896,11 +1040,14 @@ mod tests {
         .unwrap();
 
         let (s, d, t, l, leaves) = count_events(&rec_tree);
-        println!(
-            "Per-species with transfer: S={}, D={}, T={}, L={}, Leaves={}",
-            s, d, t, l, leaves
-        );
-        println!("Total event count: {}", events.len());
+        assert_gene_tree_invariants(&rec_tree);
+
+        assert_eq!(d, 0, "lambda_d = 0 must produce no duplications");
+        assert_eq!(l, 0, "lambda_l = 0 must produce no losses");
+        assert!(t > 0, "lambda_t = 2.0 must produce transfers");
+        assert_eq!(count_extant_genes(&rec_tree), leaves);
+        assert_eq!(events.len(), s + d + t + l + leaves);
+        assert_donor_and_recipient_differ(&events);
     }
 
     #[test]
@@ -940,12 +1087,18 @@ mod tests {
             total_per_species += d2 + t2 + l2;
         }
 
-        println!("Total DTL events over 10 runs:");
-        println!("  Per-gene-copy model: {}", total_per_gene);
-        println!("  Per-species model:   {}", total_per_species);
-
-        // Per-species should generally have fewer events because duplications don't increase rate
-        // But this isn't guaranteed for all seeds, so we just print for comparison
+        // The two models differ in how the total rate scales: per-gene multiplies
+        // the rate by the number of gene copies, per-species by the number of
+        // alive species (3 leaves here). Once duplications and transfers push the
+        // copy count above the species count -- which these rates do quickly --
+        // the per-gene model fires strictly more DTL events. Aggregated over 10
+        // seeds the gap is large and not seed-sensitive.
+        assert!(total_per_gene > 0 && total_per_species > 0);
+        assert!(
+            total_per_species * 2 < total_per_gene,
+            "per-species ({total_per_species}) should fire far fewer DTL events \
+             than per-gene ({total_per_gene}) at identical rates"
+        );
     }
 
     #[test]

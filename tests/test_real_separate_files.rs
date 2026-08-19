@@ -22,8 +22,11 @@ fn test_parse_real_separate_files() {
     let rec_tree = result.unwrap();
 
     println!("\n=== Results ===");
-    println!("Species tree nodes: {}", rec_tree.species_tree.nodes.len());
-    println!("Gene tree nodes: {}", rec_tree.gene_tree.nodes.len());
+    println!(
+        "Species tree nodes: {}",
+        rec_tree.species_tree.nodes().len()
+    );
+    println!("Gene tree nodes: {}", rec_tree.gene_tree.nodes().len());
 
     // Count events
     let speciation_count = rec_tree
@@ -62,20 +65,20 @@ fn test_parse_real_separate_files() {
 
     // Verify structure
     assert!(
-        !rec_tree.species_tree.nodes.is_empty(),
+        !rec_tree.species_tree.nodes().is_empty(),
         "Species tree should have nodes"
     );
     assert!(
-        !rec_tree.gene_tree.nodes.is_empty(),
+        !rec_tree.gene_tree.nodes().is_empty(),
         "Gene tree should have nodes"
     );
     assert_eq!(
-        rec_tree.gene_tree.nodes.len(),
+        rec_tree.gene_tree.nodes().len(),
         rec_tree.node_mapping.len(),
         "Mapping length should match gene tree size"
     );
     assert_eq!(
-        rec_tree.gene_tree.nodes.len(),
+        rec_tree.gene_tree.nodes().len(),
         rec_tree.event_mapping.len(),
         "Event mapping length should match gene tree size"
     );
@@ -87,7 +90,7 @@ fn test_parse_real_separate_files() {
     println!("\n=== Sample Gene Tree Leaves (from <P> tags) ===");
     let leaf_nodes: Vec<_> = rec_tree
         .gene_tree
-        .nodes
+        .nodes()
         .iter()
         .enumerate()
         .filter(|(idx, _)| rec_tree.event_mapping[*idx] == Event::Leaf)
@@ -96,7 +99,7 @@ fn test_parse_real_separate_files() {
 
     for (idx, node) in leaf_nodes {
         let species_idx = rec_tree.node_mapping[idx].unwrap();
-        let species_name = &rec_tree.species_tree.nodes[species_idx].name;
+        let species_name = &rec_tree.species_tree.nodes()[species_idx].name;
         println!("  {} → {}", node.name, species_name);
     }
 

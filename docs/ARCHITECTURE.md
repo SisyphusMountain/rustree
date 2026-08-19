@@ -22,21 +22,8 @@ before reading the source.
 
 ### Two tree representations
 
-The crate carries two representations of a phylogenetic tree, and nearly every
-API takes one or the other.
-
-`Node` (`src/node/mod.rs`) is the **recursive** form: each node owns its children
-through `Option<Box<Node>>`.
-
-```rust
-pub struct Node {
-    pub name: String,
-    pub left_child: Option<Box<Node>>,
-    pub right_child: Option<Box<Node>>,
-    pub depth: Option<f64>,
-    pub length: f64,
-}
-```
+The crate carries a single representation of a phylogenetic tree, and every API
+takes it.
 
 `FlatTree` / `FlatNode` (`src/node/mod.rs`) is the **index-based** form: all
 nodes live in one `Vec`, and parent/child links are `Option<usize>` indices into
@@ -44,8 +31,8 @@ that vector.
 
 ```rust
 pub struct FlatTree {
-    pub nodes: Vec<FlatNode>,
-    pub root: usize,
+    nodes: Vec<FlatNode>,
+    root: usize,
 }
 
 pub struct FlatNode {
@@ -59,20 +46,24 @@ pub struct FlatNode {
 }
 ```
 
-**When each is used.** `Node` exists mainly because the Newick grammar is
-recursive: `parse_newick` builds `Node` values directly from the parse tree, and
-`Node::to_newick` writes them back out. Everything else — simulation, sampling,
-comparison, metrics, reconciliation, I/O, and both binding layers — works on
-`FlatTree`. `FlatNode` carries a `parent` pointer that `Node` does not, which is
-what makes upward traversal (LCA, ancestry checks, depth accumulation) possible
-without a separate parent map. Convert with `Node::to_flat_tree()` and
-`FlatTree::to_node()` (`src/node/conversion.rs`).
+`FlatTree::try_new` is the construction boundary. It rejects zero-node trees,
+out-of-range roots, and unnamed singleton leaves. Callers inspect the arena via
+`nodes()`, `node(index)`, and `root()`; topology mutation remains internal so
+these invariants cannot be bypassed through the public API.
 
-The practical rule: parse into `Node`, convert once, and stay in `FlatTree`.
+**Why an arena.** Everything — parsing, simulation, sampling, comparison,
+metrics, reconciliation, I/O, and both binding layers — works on `FlatTree`.
+`FlatNode` carries a `parent` index, which is what makes upward traversal (LCA,
+ancestry checks, depth accumulation) possible without a separate parent map.
+
+A recursive `Node` type existed until the Newick reader was rewritten to build
+the arena directly. It was removed: every traversal over a `Box`-linked tree
+consumes call stack proportional to depth, which put a hard ceiling on tree size
+and turned malformed input into a process abort rather than an error. All
+traversals in the crate are now iterative.
 
 **Depths are optional and can be invalidated.** `depth` is `None` until
-`assign_depths()` is called (defined on both `Node` and `FlatTree` in
-`src/metric_functions.rs`). Operations that restructure a tree — notably induced
+`assign_depths()` is called (`src/metric_functions.rs`). Operations that restructure a tree — notably induced
 subtree extraction in `src/sampling.rs` — deliberately reset `depth` to `None`,
 because collapsing intermediate nodes changes distances from the root. Callers
 that need depths must re-run `assign_depths()` on the result.
@@ -126,18 +117,18 @@ src/
 ├── topology.rs                 # UnrootedTopologyKey / UnrootedShapeKey + hashes
 │
 ├── node/                       # Core tree data structures
-│   ├── mod.rs                  # FlatNode, FlatTree, Node, TraversalOrder + re-exports
-│   ├── conversion.rs           # Node <-> FlatTree, FlatTree::len/is_empty,
-│   │                           #   map_by_topology, rename_gene_tree
-│   ├── iter.rs                 # NodeIter, FlatTreeIter, FlatTreeIndexIter, FlatTreeState
-│   ├── traits.rs               # HasName trait; Index/IndexMut impls for FlatTree
+│   ├── mod.rs                  # FlatNode, FlatTree, TraversalOrder + re-exports
+│   ├── lookup.rs               # Read-only FlatTree lookup helpers
+│   ├── naming.rs               # Internal-name generation and topology-based name transfer
+│   ├── iter.rs                 # FlatTreeIter, FlatTreeIndexIter, FlatTreeState
+│   ├── traits.rs               # HasName trait; read-only Index impl for FlatTree
 │   ├── rectree.rs              # Event enum, RecTree + checked constructors
 │   └── gene_forest.rs          # GeneForest (one species tree, many gene trees)
 │
-├── newick/                     # Newick format (pest grammar)
+├── newick/                     # Newick format (hand-written, non-recursive)
 │   ├── mod.rs                  # re-exports parse_newick
-│   ├── parser.rs               # parse_newick; Node::to_newick / FlatTree::to_newick
-│   └── newick.pest             # PEG grammar
+│   ├── scanner.rs              # parse_newick: iterative reader -> FlatTree
+│   └── writer.rs               # FlatTree::to_newick / to_newick_record
 │
 ├── simulation/
 │   ├── mod.rs
@@ -227,7 +218,7 @@ binary. So Rust-side tests use `--features python`, and maturin builds use
 ## Data flow
 
 ```
-Newick text ──parse_newick()──> Vec<Node> ──to_flat_tree()──> FlatTree
+Newick text ──parse_newick()─────────────────────────────────> FlatTree
                                                                  │
 simulate_bd_tree_bwd() ─────────────> (FlatTree, Vec<TreeEvent>) ┤
                                                                  │
@@ -355,9 +346,12 @@ See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for the current migration status.
 
 ## Key design decisions
 
-- **`FlatTree` is the working representation.** Contiguous storage, cheap index
-  arithmetic, and a `parent` pointer for upward traversal. `Node` exists to
-  bridge the recursive Newick grammar and is converted away immediately.
+- **`FlatTree` is the only representation.** Contiguous storage, cheap index
+  arithmetic, and a `parent` index for upward traversal. There is no recursive
+  tree type: the Newick reader builds the arena directly.
+- **No traversal recurses on tree depth.** Reading, writing, comparing and
+  measuring trees all use an explicit stack. Depth is bounded by heap, not by
+  the call stack, and a malformed arena yields an error rather than a crash.
 - **Species trees are shared via `Arc`.** `RecTree` and `GeneForest` both hold
   `Arc<FlatTree>`, so simulating a thousand gene trees on one species tree does
   not clone the species tree a thousand times.
@@ -389,8 +383,8 @@ birth-death parameter estimation, lineage-through-time plots), is the natural
 next step.
 
 **Newick support is a useful subset, not the full format.** The grammar handles
-named and unnamed leaves, optional branch lengths, whitespace, and quoted
-labels. It does **not** support polytomies: the grammar accepts an internal node
+named and unnamed leaves, optional branch lengths, and quoted labels, but
+rejects every whitespace character. It does **not** support polytomies: the grammar accepts an internal node
 with any number of children, but the parser rejects more than two with an
 explicit `Non-binary node detected` error, because `Node` and `FlatNode`
 hard-code `left_child` / `right_child`. Supporting polytomies means changing

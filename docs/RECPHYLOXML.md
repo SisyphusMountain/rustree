@@ -111,8 +111,8 @@ use rustree::RecTreeOwned;
 let rec_tree = RecTreeOwned::from_xml_file("alerax_output.xml")?;
 
 // Access the trees
-println!("Species nodes: {}", rec_tree.species_tree.nodes.len());
-println!("Gene nodes: {}", rec_tree.gene_tree.nodes.len());
+println!("Species nodes: {}", rec_tree.species_tree.nodes().len());
+println!("Gene nodes: {}", rec_tree.gene_tree.nodes().len());
 
 // Query event information
 let event = rec_tree.event_for(gene_node_idx);
@@ -239,10 +239,10 @@ fn main() -> Result<(), String> {
     println!("Duplications: {}", duplication_count);
 
     // Find all extant genes
-    for (idx, node) in rec_tree.gene_tree.nodes.iter().enumerate() {
+    for (idx, node) in rec_tree.gene_tree.nodes().iter().enumerate() {
         if rec_tree.event_mapping[idx] == Event::Leaf {
             let species_idx = rec_tree.node_mapping[idx];
-            let species_name = &rec_tree.species_tree.nodes[species_idx].name;
+            let species_name = &rec_tree.species_tree.nodes()[species_idx].name;
             println!("Gene {} is in species {}", node.name, species_name);
         }
     }
@@ -267,8 +267,8 @@ fn main() -> Result<(), String> {
         "gene_reconciled.xml"
     )?;
 
-    println!("Species tree: {} nodes", rec_tree.species_tree.nodes.len());
-    println!("Gene tree: {} nodes", rec_tree.gene_tree.nodes.len());
+    println!("Species tree: {} nodes", rec_tree.species_tree.nodes().len());
+    println!("Gene tree: {} nodes", rec_tree.gene_tree.nodes().len());
 
     Ok(())
 }
@@ -398,8 +398,8 @@ Arena-allocated tree structure:
 
 ```rust
 pub struct FlatTree {
-    pub nodes: Vec<FlatNode>,    // All nodes in the tree
-    pub root: usize,              // Root node index
+    nodes: Vec<FlatNode>, // accessed with nodes()
+    root: usize,          // accessed with root()
 }
 
 pub struct FlatNode {
@@ -495,7 +495,7 @@ use rustree::RecTreeOwned;
 
 match RecTreeOwned::from_xml_file("file.xml") {
     Ok(rec_tree) => {
-        println!("Loaded successfully: {} genes", rec_tree.gene_tree.nodes.len());
+        println!("Loaded successfully: {} genes", rec_tree.gene_tree.nodes().len());
     }
     Err(e) => {
         eprintln!("Failed to parse: {}", e);

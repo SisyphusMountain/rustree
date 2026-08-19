@@ -2,6 +2,7 @@
 name = "rustree"
 version = "0.1.1"
 edition = "2021"
+rust-version = "1.87"  # mirrors the MSRV job in .github/workflows/ci.yml
 description = "High-performance phylogenetic tree simulation and reconciliation library"
 readme = "README.md"
 license = "MIT"
@@ -36,10 +37,7 @@ crate-type = ["cdylib", "rlib"]
 pyo3 = { version = "0.23", optional = true }
 extendr-api = { version = "0.6", optional = true }
 extendr-engine = { version = "0.6", optional = true }
-pest = "2.7.4"
-pest_derive = "2.7.4"
 rand = "0.8.5"
-rayon = "1.10"
 log = "0.4"
 quick-xml = "0.31"
 tempfile = "3.8"

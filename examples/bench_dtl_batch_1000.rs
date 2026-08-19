@@ -22,7 +22,7 @@ fn main() {
     let species_time = start.elapsed();
     println!(
         "  ✓ Generated {} species in {:.3}s\n",
-        species_tree.nodes.len(),
+        species_tree.nodes().len(),
         species_time.as_secs_f64()
     );
 
@@ -43,16 +43,16 @@ fn main() {
 
     let simulation_time = start.elapsed();
 
-    let total_nodes: usize = rec_trees.iter().map(|t| t.gene_tree.nodes.len()).sum();
+    let total_nodes: usize = rec_trees.iter().map(|t| t.gene_tree.nodes().len()).sum();
     let total_events: usize = all_events.iter().map(|e| e.len()).sum();
     let min_nodes = rec_trees
         .iter()
-        .map(|t| t.gene_tree.nodes.len())
+        .map(|t| t.gene_tree.nodes().len())
         .min()
         .unwrap();
     let max_nodes = rec_trees
         .iter()
-        .map(|t| t.gene_tree.nodes.len())
+        .map(|t| t.gene_tree.nodes().len())
         .max()
         .unwrap();
 

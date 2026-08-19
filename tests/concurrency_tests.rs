@@ -24,7 +24,7 @@ fn test_parallel_bd_simulation() {
 
     // All should produce valid trees
     for (tree, events) in &results {
-        assert!(!tree.nodes.is_empty());
+        assert!(!tree.nodes().is_empty());
         assert!(!events.is_empty());
         let leaves = tree.get_leaves().len();
         assert!(
@@ -34,7 +34,7 @@ fn test_parallel_bd_simulation() {
     }
 
     // Different seeds should generally produce different trees
-    let sizes: Vec<usize> = results.iter().map(|(t, _)| t.nodes.len()).collect();
+    let sizes: Vec<usize> = results.iter().map(|(t, _)| t.nodes().len()).collect();
     let unique_sizes: std::collections::HashSet<usize> = sizes.iter().copied().collect();
     // With 20 trials and extinction, highly likely to get multiple distinct sizes
     assert!(
@@ -75,7 +75,7 @@ fn test_parallel_dtl_shared_species_tree() {
     for result in &results {
         match result {
             Ok((rec_tree, _events)) => {
-                assert!(!rec_tree.gene_tree.nodes.is_empty());
+                assert!(!rec_tree.gene_tree.nodes().is_empty());
                 success_count += 1;
             }
             Err(_) => {
@@ -106,8 +106,8 @@ fn test_parallel_determinism() {
     let (tree_par, events_par) = handle.join().unwrap();
 
     assert_eq!(
-        tree_seq.nodes.len(),
-        tree_par.nodes.len(),
+        tree_seq.nodes().len(),
+        tree_par.nodes().len(),
         "Same seed should produce same tree regardless of thread"
     );
     assert_eq!(

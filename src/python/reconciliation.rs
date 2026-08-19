@@ -3,8 +3,6 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use std::fs;
-use std::process::Command;
 
 use crate::node::{Event, RecTree};
 
@@ -36,6 +34,7 @@ impl PyReconciliationComparison {
     /// Generate SVG string from both reconciliations using thirdkind.
     fn generate_svg(
         &self,
+        py: Python<'_>,
         truth_color: &str,
         inferred_color: &str,
         internal_gene_names: bool,
@@ -46,6 +45,8 @@ impl PyReconciliationComparison {
         species_fontsize: f64,
         background: &str,
     ) -> PyResult<String> {
+        use crate::bindings_common::{ThirdkindJob, ThirdkindOptions};
+
         let (truth, inferred) = self.trees.as_ref().ok_or_else(|| {
             PyValueError::new_err(
                 "display()/to_svg() requires trees stored from compare_reconciliation(). \
@@ -56,67 +57,27 @@ impl PyReconciliationComparison {
         // Generate combined RecPhyloXML with both gene trees
         let xml = crate::io::rectree_xml::multi_to_xml(&[truth, inferred]);
 
-        // Write to temp file
-        let temp_dir = std::env::temp_dir();
-        let input_path = temp_dir.join("rustree_comparison.recphyloxml");
-        let svg_path = temp_dir.join("rustree_comparison.svg");
-        let conf_path = temp_dir.join("rustree_comparison.conf");
-
-        fs::write(&input_path, &xml)
-            .map_err(|e| PyValueError::new_err(format!("Failed to write temp XML: {}", e)))?;
-
-        // Write config file for styling
-        let conf_lines = [
-            format!("species_color:{}", species_color),
-            format!("species_police_size:{}", species_fontsize),
-        ];
-        fs::write(&conf_path, conf_lines.join("\n"))
-            .map_err(|e| PyValueError::new_err(format!("Failed to write config: {}", e)))?;
-
-        // Call thirdkind with two gene tree colors
+        let mut options = ThirdkindOptions::default();
+        options.config("species_color", species_color);
+        options.config("species_police_size", species_fontsize);
         let colors = format!("{},{}", truth_color, inferred_color);
-        let mut cmd = Command::new("thirdkind");
-        cmd.arg("-f")
-            .arg(&input_path)
-            .arg("-o")
-            .arg(&svg_path)
-            .arg("-c")
-            .arg(&conf_path)
-            .arg("-C")
-            .arg(&colors)
-            .arg("-Q")
-            .arg(background);
+        options.argument("-C", colors);
+        options.argument("-Q", background);
+        options.flag(internal_gene_names, "-i");
+        options.flag(internal_species_names, "-I");
+        options.flag(landscape, "-L");
+        options.flag(fill_species, "-P");
 
-        if internal_gene_names {
-            cmd.arg("-i");
-        }
-        if internal_species_names {
-            cmd.arg("-I");
-        }
-        if landscape {
-            cmd.arg("-L");
-        }
-        if fill_species {
-            cmd.arg("-P");
-        }
-
-        let output = cmd.output().map_err(|e| {
-            PyValueError::new_err(format!(
-                "Failed to run thirdkind. Is it installed? (`cargo install thirdkind`)\nError: {}",
-                e
-            ))
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(PyValueError::new_err(format!(
-                "thirdkind failed: {}",
-                stderr
-            )));
-        }
-
-        let mut svg = fs::read_to_string(&svg_path)
-            .map_err(|e| PyValueError::new_err(format!("Failed to read SVG output: {}", e)))?;
+        let (config, args) = options.into_parts();
+        let mut svg = py
+            .allow_threads(|| {
+                crate::bindings_common::run_thirdkind(
+                    &ThirdkindJob::recphyloxml(&xml)
+                        .with_config(&config)
+                        .with_args(args),
+                )
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         // Post-process SVG: override species text style (thirdkind CSS defaults to orange/small)
         // Replace the CSS rule for .species text elements
@@ -307,7 +268,19 @@ impl PyReconciliationComparison {
         let mut inf_events: Vec<String> = Vec::with_capacity(n);
         let mut counts: Vec<usize> = Vec::with_capacity(n);
 
-        for ((truth, inferred), &count) in &self.inner.event_confusion {
+        // `event_confusion` is a HashMap, so iterating it straight into the
+        // frame made the row order vary between processes on identical input --
+        // the same defect that was fixed for the consensus vote, at a different
+        // site. Order by event rank so the frame is reproducible.
+        let mut rows: Vec<(&(Event, Event), &usize)> = self.inner.event_confusion.iter().collect();
+        rows.sort_by_key(|((truth, inferred), _)| {
+            (
+                crate::comparison::event_rank(truth),
+                crate::comparison::event_rank(inferred),
+            )
+        });
+
+        for ((truth, inferred), &count) in rows {
             truth_events.push(event_to_string(truth));
             inf_events.push(event_to_string(inferred));
             counts.push(count);
@@ -337,6 +310,7 @@ impl PyReconciliationComparison {
     ))]
     fn to_svg(
         &self,
+        py: Python<'_>,
         truth_color: &str,
         inferred_color: &str,
         internal_gene_names: bool,
@@ -348,6 +322,7 @@ impl PyReconciliationComparison {
         background: &str,
     ) -> PyResult<String> {
         self.generate_svg(
+            py,
             truth_color,
             inferred_color,
             internal_gene_names,
@@ -388,6 +363,7 @@ impl PyReconciliationComparison {
         background: &str,
     ) -> PyResult<PyObject> {
         let svg = self.generate_svg(
+            py,
             truth_color,
             inferred_color,
             internal_gene_names,

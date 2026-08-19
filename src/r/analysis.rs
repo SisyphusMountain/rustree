@@ -13,18 +13,15 @@ fn pairwise_distances_r(tree_list: List, distance_type: &str, leaves_only: bool)
 
     let dist_type = crate::bindings_common::parse_distance_type(distance_type)?;
 
-    let distances = tree.pairwise_distances(dist_type, leaves_only)
+    let distances = tree
+        .pairwise_distances(dist_type, leaves_only)
         .map_err(|e| format!("Failed to compute pairwise distances: {}", e))?;
 
     let node1: Vec<String> = distances.iter().map(|d| d.node1.to_string()).collect();
     let node2: Vec<String> = distances.iter().map(|d| d.node2.to_string()).collect();
     let dist: Vec<f64> = distances.iter().map(|d| d.distance).collect();
 
-    Ok(list!(
-        node1 = node1,
-        node2 = node2,
-        distance = dist
-    ))
+    Ok(list!(node1 = node1, node2 = node2, distance = dist))
 }
 
 /// Save pairwise distances to a CSV file.
@@ -35,14 +32,20 @@ fn pairwise_distances_r(tree_list: List, distance_type: &str, leaves_only: bool)
 /// @param leaves_only If TRUE, only compute distances between leaf nodes (default TRUE)
 /// @export
 #[extendr]
-fn save_pairwise_distances_csv_r(tree_list: List, filepath: &str, distance_type: &str, leaves_only: bool) -> Result<()> {
+fn save_pairwise_distances_csv_r(
+    tree_list: List,
+    filepath: &str,
+    distance_type: &str,
+    leaves_only: bool,
+) -> Result<()> {
     use crate::metric_functions::PairwiseDistance;
 
     let tree = rlist_to_flattree(&tree_list)?;
 
     let dist_type = crate::bindings_common::parse_distance_type(distance_type)?;
 
-    let distances = tree.pairwise_distances(dist_type, leaves_only)
+    let distances = tree
+        .pairwise_distances(dist_type, leaves_only)
         .map_err(|e| format!("Failed to compute pairwise distances: {}", e))?;
 
     // Write to CSV
@@ -53,8 +56,7 @@ fn save_pairwise_distances_csv_r(tree_list: List, filepath: &str, distance_type:
         csv.push('\n');
     }
 
-    fs::write(filepath, csv)
-        .map_err(|e| format!("Failed to write CSV file: {}", e))?;
+    fs::write(filepath, csv).map_err(|e| format!("Failed to write CSV file: {}", e))?;
 
     Ok(())
 }
@@ -103,9 +105,12 @@ fn induced_transfers_r(
 ) -> Result<List> {
     let species_tree = rlist_to_flattree(&species_tree_list)?;
 
-    let names: Vec<String> = sampled_leaf_names.as_str_vector()
+    let names: Vec<String> = sampled_leaf_names
+        .as_str_vector()
         .ok_or("sampled_leaf_names must be a character vector")?
-        .iter().map(|s| s.to_string()).collect();
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
 
     if names.is_empty() {
         return Err("sampled_leaf_names cannot be empty".into());
@@ -124,7 +129,7 @@ fn induced_transfers_r(
     )?;
 
     // Build the sampled tree to resolve sampled indices to names
-    let (sampled_tree, _) = extract_induced_subtree_by_names(&species_tree, &names)
+    let (sampled_tree, _) = extract_induced_subtree_by_names(&species_tree, &names)?
         .ok_or("Failed to extract sampled subtree")?;
 
     let n = result.len();

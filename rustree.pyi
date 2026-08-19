@@ -45,6 +45,13 @@ def simulate_species_tree(
 def parse_species_tree(newick_str: str) -> PySpeciesTree:
     """Parse a Newick string or file into a species tree.
 
+    The root stem length is discarded before node depths are assigned: a root
+    stem is not part of any leaf's distance from the root. Parsing
+    ``"(A:1,B:1):5;"`` therefore gives the root depth ``0.0``, both leaves
+    depth ``1.0``, and ``tree_height() == 1.0``. The R binding
+    (``parse_newick_r``) applies the identical normalisation, so both bindings
+    parse a given Newick file into exactly the same tree.
+
     Args:
         newick_str: A Newick formatted string **or** path to a Newick file.
 
@@ -422,6 +429,17 @@ class PySpeciesTree:
         eps: Optional[float] = None,
     ) -> dict:
         """Get Lineages Through Time (LTT) data for plotting.
+
+        ``times`` are measured **backwards from the present**: the series
+        starts at ``0.0`` (the present) and time increases towards the root, so
+        ``times`` is monotonically non-decreasing. ``lineages`` starts at the
+        number of *extant* lineages (extinct tips are excluded) and ends at
+        ``1``, the single root lineage.
+
+        Args:
+            eps: Relative tolerance for classifying a childless node as extant
+                rather than extinct. If None, the tree's own ``bd_event``
+                annotations are used.
 
         Returns:
             A dict with keys ``times`` and ``lineages``.
@@ -1771,37 +1789,4 @@ class PyMultiSampleComparison:
         Raises:
             ValueError: If index is out of range.
         """
-        ...
-
-class PyInducedTransfer:
-    """An induced transfer: a transfer event projected onto a sampled species tree."""
-
-    @property
-    def time(self) -> float:
-        """Time of the transfer event."""
-        ...
-
-    @property
-    def gene_id(self) -> int:
-        """Gene tree node index."""
-        ...
-
-    @property
-    def from_species_complete(self) -> int:
-        """Donor species index in the complete tree."""
-        ...
-
-    @property
-    def to_species_complete(self) -> int:
-        """Recipient species index in the complete tree."""
-        ...
-
-    @property
-    def from_species_sampled(self) -> Optional[int]:
-        """Induced donor: index in the sampled tree (None if projection fails)."""
-        ...
-
-    @property
-    def to_species_sampled(self) -> Optional[int]:
-        """Induced recipient: index in the sampled tree (None if projection fails)."""
         ...

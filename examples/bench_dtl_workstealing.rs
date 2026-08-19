@@ -20,7 +20,7 @@ fn main() {
     let mut rng = StdRng::seed_from_u64(42);
     let (mut species_tree, _) = simulate_bd_tree_bwd(1000, 1.0, 0.0, &mut rng).unwrap();
     species_tree.assign_depths();
-    println!("  ✓ Generated {} species\n", species_tree.nodes.len());
+    println!("  ✓ Generated {} species\n", species_tree.nodes().len());
 
     let n_trees = 1000;
 
@@ -59,7 +59,7 @@ fn main() {
                     .unwrap()
                     .single()
                     .unwrap();
-                    nodes += rec_tree.gene_tree.nodes.len();
+                    nodes += rec_tree.gene_tree.nodes().len();
                     events += tree_events.len();
                 }
 
@@ -122,7 +122,7 @@ fn main() {
                     .unwrap()
                     .single()
                     .unwrap();
-                    nodes += rec_tree.gene_tree.nodes.len();
+                    nodes += rec_tree.gene_tree.nodes().len();
                     events += tree_events.len();
                     trees_done += 1;
                 }

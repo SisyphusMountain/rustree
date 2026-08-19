@@ -41,8 +41,8 @@ src/
   error.rs            # RustreeError unified error type
   debug.rs            # Side-by-side FlatTree diff table for debugging
   topology.rs         # Unrooted topology / shape keys and hashes
-  node/               # Tree data structures, traversal, conversion, RecTree, GeneForest
-  newick/             # Newick parser + serializer (pest grammar)
+  node/               # Tree data structures, traversal, lookup, RecTree, GeneForest
+  newick/             # Newick reader + writer (hand-written, non-recursive)
   io/                 # RecPhyloXML read/write, CSV export
   simulation/
     utils.rs          # Shared exponential waiting-time draw

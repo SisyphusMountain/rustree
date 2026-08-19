@@ -32,9 +32,7 @@ fn flat_tree_from_file<P: AsRef<Path>>(file_path: P) -> FlatTree {
         panic!("No tree found in file: {:?}", file_path.as_ref());
     }
     let tree_newick = &trees[0];
-    let mut nodes = parse_newick(tree_newick).expect("Failed to parse Newick tree");
-    let root = nodes.pop().expect("No tree produced");
-    root.to_flat_tree()
+    parse_newick(tree_newick).expect("Failed to parse Newick tree")
 }
 
 fn flat_tree_by_number(dir_path: &Path, number: usize) -> FlatTree {
@@ -74,16 +72,10 @@ fn test_unrooted_rf_matches_reference_pairs() {
 
 #[test]
 fn test_unrooted_rf_root_placement_invariant() {
-    let mut tree1_nodes = parse_newick("((A:1,B:1):1,(C:1,D:1):1):0;").expect("tree1 parse failed");
-    let mut tree2_nodes = parse_newick("(A:1,(B:1,(C:1,D:1):1):1):0;").expect("tree2 parse failed");
-    let tree1 = tree1_nodes
-        .pop()
-        .expect("tree1 missing root")
-        .to_flat_tree();
-    let tree2 = tree2_nodes
-        .pop()
-        .expect("tree2 missing root")
-        .to_flat_tree();
+    let tree1_nodes = parse_newick("((A:1,B:1):1,(C:1,D:1):1):0;").expect("tree1 parse failed");
+    let tree2_nodes = parse_newick("(A:1,(B:1,(C:1,D:1):1):1):0;").expect("tree2 parse failed");
+    let tree1 = tree1_nodes;
+    let tree2 = tree2_nodes;
 
     assert_eq!(robinson_foulds(&tree1, &tree2).unwrap(), 2);
     assert_eq!(unrooted_robinson_foulds(&tree1, &tree2).unwrap(), 0);

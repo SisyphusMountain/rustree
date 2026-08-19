@@ -32,8 +32,8 @@ fn test_bd_snapshot_seed_42() {
     let mut rng2 = StdRng::seed_from_u64(42);
     let (tree2, events2) = simulate_bd_tree_bwd(10, 1.0, 0.5, &mut rng2).unwrap();
     assert_eq!(
-        tree.nodes.len(),
-        tree2.nodes.len(),
+        tree.nodes().len(),
+        tree2.nodes().len(),
         "Same seed must produce same tree"
     );
     assert_eq!(
@@ -50,7 +50,7 @@ fn test_bd_pure_birth_snapshot() {
 
     // Pure birth: exactly 2n-1 nodes, n leaves, n-1 internal
     assert_eq!(tree.get_leaves().len(), 20);
-    assert_eq!(tree.nodes.len(), 39); // 2*20-1
+    assert_eq!(tree.nodes().len(), 39); // 2*20-1
 
     // No extinction events in pure birth
     let extinction_count = events
@@ -95,8 +95,8 @@ fn test_dtl_snapshot_seed_42() {
     .unwrap();
 
     assert_eq!(
-        rec_tree.gene_tree.nodes.len(),
-        rec_tree2.gene_tree.nodes.len(),
+        rec_tree.gene_tree.nodes().len(),
+        rec_tree2.gene_tree.nodes().len(),
         "Same seed must produce identical DTL gene tree"
     );
     assert_eq!(
@@ -111,7 +111,7 @@ fn test_dtl_snapshot_seed_42() {
 
     // Basic sanity checks
     assert!(
-        !rec_tree.gene_tree.nodes.is_empty(),
+        !rec_tree.gene_tree.nodes().is_empty(),
         "Gene tree should have some nodes"
     );
 }
@@ -126,7 +126,7 @@ fn test_different_seeds_produce_different_trees() {
     // With 50 species and extinction, different seeds should almost certainly
     // produce different tree sizes (probability of identical trees is negligible)
     // If this fails, it would indicate the RNG is not being used.
-    let same = tree1.nodes.len() == tree2.nodes.len();
+    let same = tree1.nodes().len() == tree2.nodes().len();
     // This is probabilistic but with very high probability they differ
     // Only assert if we're very confident (allow same size as a rare event)
     if same {

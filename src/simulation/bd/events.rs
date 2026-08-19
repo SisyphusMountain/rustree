@@ -5,9 +5,45 @@
 // to discriminate between extinctions and leaves.
 
 use crate::error::RustreeError;
-use crate::node::FlatTree;
+use crate::node::{FlatNode, FlatTree};
 
 use super::types::{BDEvent, TreeEvent};
+
+/// Builds the time-sorted event list, classifying each node with `classify`.
+///
+/// The two public generators differ only in that classification, so everything
+/// else -- depth validation, event construction, sorting -- lives here.
+fn build_events(
+    tree: &FlatTree,
+    operation: &'static str,
+    classify: impl Fn(&FlatNode, f64) -> BDEvent,
+) -> Result<Vec<TreeEvent>, RustreeError> {
+    let mut events = Vec::with_capacity(tree.nodes.len());
+
+    for (idx, node) in tree.nodes.iter().enumerate() {
+        let depth = node
+            .depth
+            .ok_or_else(|| RustreeError::missing_depth(operation, idx, &node.name))?;
+        if !depth.is_finite() {
+            return Err(RustreeError::invalid_depth(
+                operation, idx, &node.name, depth,
+            ));
+        }
+
+        events.push(TreeEvent {
+            time: depth,
+            node_id: idx,
+            event_type: classify(node, depth),
+            child1: node.left_child,
+            child2: node.right_child,
+        });
+    }
+
+    // Sort by time (depth) for consistency
+    events.sort_by(|a, b| a.time.total_cmp(&b.time));
+
+    Ok(events)
+}
 
 /// Generate birth-death events from an existing tree.
 ///
@@ -27,50 +63,22 @@ use super::types::{BDEvent, TreeEvent};
 /// # Example
 /// ```ignore
 /// let tree = parse_newick("((A:1,B:1):1,C:2):0;").unwrap();
-/// let mut flat_tree = tree.to_flat_tree();
+/// let mut flat_tree = tree;
 /// flat_tree.assign_depths();
 /// let events = generate_events_from_tree(&flat_tree).unwrap();
 /// ```
 pub fn generate_events_from_tree(tree: &FlatTree) -> Result<Vec<TreeEvent>, RustreeError> {
-    const OPERATION: &str = "generate_events_from_tree";
-    let mut events = Vec::with_capacity(tree.nodes.len());
-
-    for (idx, node) in tree.nodes.iter().enumerate() {
-        let depth = node
-            .depth
-            .ok_or_else(|| RustreeError::missing_depth(OPERATION, idx, &node.name))?;
-        if !depth.is_finite() {
-            return Err(RustreeError::invalid_depth(
-                OPERATION, idx, &node.name, depth,
-            ));
-        }
-
-        // Use bd_event annotation if available, otherwise infer from structure
-        let event_type = if let Some(bd_event) = node.bd_event {
-            // Use the annotation (can distinguish Extinction from Leaf)
-            bd_event
-        } else {
-            // Fall back to structure-based inference
+    build_events(tree, "generate_events_from_tree", |node, _depth| {
+        // Use the bd_event annotation when present (it can distinguish an
+        // Extinction from an extant Leaf); otherwise infer from structure.
+        node.bd_event.unwrap_or({
             if node.left_child.is_none() && node.right_child.is_none() {
                 BDEvent::Leaf // Assume extant if no annotation
             } else {
                 BDEvent::Speciation
             }
-        };
-
-        events.push(TreeEvent {
-            time: depth,
-            node_id: idx,
-            event_type,
-            child1: node.left_child,
-            child2: node.right_child,
-        });
-    }
-
-    // Sort by time (depth) for consistency
-    events.sort_by(|a, b| a.time.total_cmp(&b.time));
-
-    Ok(events)
+        })
+    })
 }
 
 /// Generate birth-death events, distinguishing extant leaves from extinctions by depth.
@@ -95,7 +103,7 @@ pub fn generate_events_from_tree(tree: &FlatTree) -> Result<Vec<TreeEvent>, Rust
 /// # Example
 /// ```ignore
 /// let tree = parse_newick("((A:1,B:1):1,(C:0.5):1.5):0;").unwrap();
-/// let mut flat_tree = tree.to_flat_tree();
+/// let mut flat_tree = tree;
 /// flat_tree.assign_depths();
 /// let events = generate_events_with_extinction(&flat_tree, 0.01).unwrap();
 /// ```
@@ -137,38 +145,15 @@ pub fn generate_events_with_extinction(
     }
 
     // Second pass: classify all nodes
-    let mut events = Vec::with_capacity(tree.nodes.len());
-
-    for (idx, node) in tree.nodes.iter().enumerate() {
-        let depth = node
-            .depth
-            .ok_or_else(|| RustreeError::missing_depth(OPERATION, idx, &node.name))?;
-        if !depth.is_finite() {
-            return Err(RustreeError::invalid_depth(
-                OPERATION, idx, &node.name, depth,
-            ));
-        }
-
-        let event_type = if node.left_child.is_some() || node.right_child.is_some() {
+    build_events(tree, OPERATION, |node, depth| {
+        if node.left_child.is_some() || node.right_child.is_some() {
             BDEvent::Speciation
         } else if (max_depth - depth) / max_depth <= eps {
             BDEvent::Leaf
         } else {
             BDEvent::Extinction
-        };
-
-        events.push(TreeEvent {
-            time: depth,
-            node_id: idx,
-            event_type,
-            child1: node.left_child,
-            child2: node.right_child,
-        });
-    }
-
-    events.sort_by(|a, b| a.time.total_cmp(&b.time));
-
-    Ok(events)
+        }
+    })
 }
 
 #[cfg(test)]

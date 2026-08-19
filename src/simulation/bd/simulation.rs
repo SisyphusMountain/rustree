@@ -228,10 +228,7 @@ pub fn simulate_bd_tree_bwd<R: Rng>(
         }
     }
 
-    let tree = FlatTree {
-        nodes,
-        root: root_idx,
-    };
+    let tree = FlatTree::try_new(nodes, root_idx).map_err(|error| error.to_string())?;
 
     Ok((tree, events))
 }

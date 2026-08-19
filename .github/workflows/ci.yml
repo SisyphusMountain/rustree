@@ -17,6 +17,13 @@ jobs:
           components: rustfmt
       - run: cargo fmt --check
 
+      # src/r/mod.rs pulls its 8 submodules in with include!() rather than
+      # `mod`, and rustfmt only walks the module tree, so `cargo fmt` never
+      # sees roughly 1,600 lines -- about 8% of the crate.  extendr needs those
+      # files to share one module scope (see src/r/mod.rs), so they are handed
+      # to rustfmt directly instead of being converted to real modules.
+      - run: rustfmt --check --edition 2021 src/r/*.rs
+
   rust:
     name: Rust (${{ matrix.name }})
     runs-on: ubuntu-latest
@@ -127,7 +134,7 @@ jobs:
     # Lower bound on the toolchain, verified by building rather than asserted.
     # 1.87 is the floor today: f64::next_up() (src/simulation/dtl/utils.rs)
     # needs 1.86 and usize::is_multiple_of() (tests) needs 1.87.  1.82 fails.
-    # Mirror this number into Cargo.toml's `rust-version` when convenient.
+    # Kept in sync with `rust-version` in Cargo.toml.
     name: MSRV (1.87)
     runs-on: ubuntu-latest
     steps:
@@ -139,11 +146,19 @@ jobs:
         with:
           python-version: "3.11"
 
+      - uses: r-lib/actions/setup-r@v2
+
+      - name: Set R library path
+        run: echo "LD_LIBRARY_PATH=$(R RHOME)/lib" >> $GITHUB_ENV
+
       - name: Check (default features)
         run: cargo check --locked --all-targets
 
       - name: Check (python)
         run: cargo check --locked --all-targets --features python
+
+      - name: Check (r)
+        run: cargo check --locked --all-targets --features r
 
   # No cargo-deny/cargo-audit job yet, deliberately.  `cargo deny check
   # advisories` was run against this lock file and fails today on

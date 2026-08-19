@@ -1,26 +1,14 @@
 //! Traits and operator implementations for tree types.
 
-use super::{FlatNode, FlatTree, Node};
-use std::ops::{Index, IndexMut};
+use super::{FlatNode, FlatTree};
+use std::ops::Index;
 
 /// Trait for types that have a name field.
 pub trait HasName {
     fn name(&self) -> &str;
 }
 
-impl HasName for Node {
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
-
 impl HasName for FlatNode {
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl HasName for &Node {
     fn name(&self) -> &str {
         &self.name
     }
@@ -37,11 +25,5 @@ impl Index<usize> for FlatTree {
 
     fn index(&self, index: usize) -> &Self::Output {
         &self.nodes[index]
-    }
-}
-
-impl IndexMut<usize> for FlatTree {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        &mut self.nodes[index]
     }
 }

@@ -1,6 +1,6 @@
 use crate::error::RustreeError;
 use crate::node::gene_forest::GeneForest;
-use crate::node::{map_by_topology, FlatTree, RecTree};
+use crate::node::{map_node_indices_by_topology, FlatTree, RecTree};
 /// ALERax integration module for gene tree reconciliation
 ///
 /// This module provides functionality to call the external ALERax tool
@@ -25,6 +25,22 @@ pub struct AleRaxConfig {
     pub gene_tree_rooting: Option<String>,
     pub seed: Option<u64>,
     pub alerax_path: String,
+}
+
+/// Options shared by every high-level ALERax reconciliation entry point.
+///
+/// Keeping these together prevents language bindings from rebuilding the
+/// execution pipeline (working-directory lifetime, input preparation, result
+/// parsing and species-name restoration) independently.
+#[derive(Clone)]
+pub struct AleRaxReconciliationOptions {
+    pub output_dir: Option<PathBuf>,
+    pub num_samples: usize,
+    pub model: ModelType,
+    pub gene_tree_rooting: Option<String>,
+    pub seed: Option<u64>,
+    pub alerax_path: String,
+    pub keep_output: bool,
 }
 
 /// Model parametrization type for ALERax
@@ -73,6 +89,37 @@ pub struct EventCounts {
     pub transfer_losses: f64,
     pub losses: f64,
     pub leaves: f64,
+}
+
+impl std::ops::AddAssign for EventCounts {
+    fn add_assign(&mut self, rhs: Self) {
+        self.speciations += rhs.speciations;
+        self.speciation_losses += rhs.speciation_losses;
+        self.duplications += rhs.duplications;
+        self.duplication_losses += rhs.duplication_losses;
+        self.transfers += rhs.transfers;
+        self.transfer_losses += rhs.transfer_losses;
+        self.losses += rhs.losses;
+        self.leaves += rhs.leaves;
+    }
+}
+
+impl EventCounts {
+    /// Multiply every count by `by`.
+    ///
+    /// Totals become means with `scaled(1.0 / n_samples)`.
+    fn scaled(self, by: f64) -> Self {
+        EventCounts {
+            speciations: self.speciations * by,
+            speciation_losses: self.speciation_losses * by,
+            duplications: self.duplications * by,
+            duplication_losses: self.duplication_losses * by,
+            transfers: self.transfers * by,
+            transfer_losses: self.transfer_losses * by,
+            losses: self.losses * by,
+            leaves: self.leaves * by,
+        }
+    }
 }
 
 /// Result of ALERax reconciliation for one family
@@ -143,11 +190,17 @@ pub struct AleRaxForestResult {
 }
 
 /// Check if ALERax is installed and accessible
+///
+/// ALERax has no `--version`, so `--help` stands in. Two things are checked,
+/// not one: that the binary can be executed at all, and that it exits
+/// successfully. Without the second check any same-named binary on `PATH`
+/// passes for ALERax and the failure only surfaces much later, as missing
+/// output files. `stdin` is closed explicitly so a binary that ignores
+/// `--help` and reads stdin cannot block the caller.
 fn check_alerax_installed(alerax_path: &str) -> Result<(), RustreeError> {
-    // ALERax doesn't support --version, so just try to run it with --help
-    // If it fails to execute at all, we know it's not installed
-    Command::new(alerax_path)
+    let output = Command::new(alerax_path)
         .arg("--help")
+        .stdin(Stdio::null())
         .output()
         .map_err(|_| {
             RustreeError::ExternalTool(format!(
@@ -157,6 +210,18 @@ fn check_alerax_installed(alerax_path: &str) -> Result<(), RustreeError> {
                 alerax_path
             ))
         })?;
+
+    if !output.status.success() {
+        return Err(RustreeError::ExternalTool(format!(
+            "'{}' is executable but exited with status {:?} when run with --help, \
+             so it does not look like a working ALERax. Check that the path points at \
+             the ALERax binary.\nStderr:\n{}",
+            alerax_path,
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+
     Ok(())
 }
 
@@ -170,23 +235,17 @@ fn inspect_gene_tree_for_alerax(
     family_name: &str,
     newick: &str,
 ) -> Result<Option<SkippedAleRaxFamily>, RustreeError> {
-    let parseable_newick = if newick.trim().ends_with(';') {
-        newick.trim().to_string()
+    let parseable_newick = if newick.ends_with(';') {
+        newick.to_string()
     } else {
-        format!("{};", newick.trim())
+        format!("{newick};")
     };
-    let mut nodes = crate::newick::parse_newick(&parseable_newick).map_err(|e| {
+    let gene_tree = crate::newick::parse_newick(&parseable_newick).map_err(|e| {
         RustreeError::Parse(format!(
             "Failed to parse gene tree '{}': {}",
             family_name, e
         ))
     })?;
-
-    let root = nodes.pop().ok_or_else(|| {
-        RustreeError::Parse(format!("Gene tree for family '{}' is empty", family_name))
-    })?;
-
-    let gene_tree = root.to_flat_tree();
 
     let gene_leaf_species: Vec<String> = gene_tree
         .nodes
@@ -248,12 +307,6 @@ pub fn partition_gene_trees_for_alerax(
     species_tree: &FlatTree,
     gene_trees: &[(String, String)],
 ) -> Result<AleRaxGeneTreePartition, RustreeError> {
-    if species_tree.nodes.is_empty() {
-        return Err(RustreeError::Validation(
-            "Species tree is empty".to_string(),
-        ));
-    }
-
     let species_leaf_names: HashSet<String> = species_tree
         .nodes
         .iter()
@@ -278,6 +331,33 @@ pub fn partition_gene_trees_for_alerax(
     }
 
     Ok((eligible, skipped))
+}
+
+/// Partition families into ALERax-eligible and skipped, warn about the skipped
+/// ones, and return the eligible names as a set ready for `retain`.
+///
+/// Shared by `run_alerax` and `reconcile_gene_trees`, which both need the same
+/// partition, the same warning and the same name set.
+fn select_eligible_families(
+    species_tree: &FlatTree,
+    family_inputs: &[(String, String)],
+) -> Result<(HashSet<String>, Vec<SkippedAleRaxFamily>), RustreeError> {
+    let (eligible_inputs, skipped_families) =
+        partition_gene_trees_for_alerax(species_tree, family_inputs)?;
+
+    if !skipped_families.is_empty() {
+        log::warn!(
+            "Skipping {} ALERax gene families that do not meet minimum size requirements: {}",
+            skipped_families.len(),
+            format_skipped_families(&skipped_families)
+        );
+    }
+
+    let eligible_names = eligible_inputs
+        .into_iter()
+        .map(|(family_name, _)| family_name)
+        .collect();
+    Ok((eligible_names, skipped_families))
 }
 
 fn format_skipped_families(skipped: &[SkippedAleRaxFamily]) -> String {
@@ -312,10 +392,10 @@ fn prepare_alerax_input(
     species_tree_newick: &str,
 ) -> Result<(), RustreeError> {
     // Write species tree to file (ensure it ends with semicolon)
-    let species_newick = if species_tree_newick.trim().ends_with(';') {
+    let species_newick = if species_tree_newick.ends_with(';') {
         species_tree_newick.to_string()
     } else {
-        format!("{};", species_tree_newick.trim())
+        format!("{species_tree_newick};")
     };
 
     fs::write(&config.species_tree_path, species_newick).map_err(|e| {
@@ -324,10 +404,10 @@ fn prepare_alerax_input(
 
     // Write each gene tree to file (ensure they end with semicolon)
     for family in &config.families {
-        let gene_newick = if family.gene_tree_newick.trim().ends_with(';') {
+        let gene_newick = if family.gene_tree_newick.ends_with(';') {
             family.gene_tree_newick.clone()
         } else {
-            format!("{};", family.gene_tree_newick.trim())
+            format!("{};", family.gene_tree_newick)
         };
 
         fs::write(&family.gene_tree_path, gene_newick).map_err(|e| {
@@ -526,120 +606,166 @@ fn compute_events_per_species(rec_tree: &RecTree) -> HashMap<String, EventCounts
     species_events
 }
 
-/// Aggregate statistics across multiple samples
-fn aggregate_statistics(
+/// Parse every per-sample artefact ALERax wrote for one family.
+///
+/// ALERax writes three files per sample: `_sample_N.xml`, `_eventCounts_N.txt`
+/// and `_transfers_N.txt`. All three are read in a single pass, so the samples
+/// behind the numerator of a mean are exactly the samples behind its
+/// denominator. Summing 60 of 100 eventCounts files and dividing by the 100 XML
+/// samples that were found understates every statistic by 40% with nothing in
+/// the result to say so.
+///
+/// ALERax legitimately produces fewer samples than requested, so an incomplete
+/// sample is skipped — excluded from the totals *and* the divisor — and logged
+/// as a warning. Only a family with no complete sample at all is an error.
+fn parse_family_samples(
     output_dir: &Path,
     family_name: &str,
     num_samples: usize,
-    reconciled_trees: &[RecTree],
-) -> Result<ReconciliationStatistics, RustreeError> {
+) -> Result<(Vec<RecTree>, ReconciliationStatistics), RustreeError> {
     let reconciliation_dir = output_dir.join("reconciliations").join("all");
 
-    // Aggregate event counts across samples
+    let mut reconciled_trees: Vec<RecTree> = Vec::new();
     let mut total_counts = EventCounts::default();
+    let mut transfer_totals: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    let mut incomplete: Vec<String> = Vec::new();
+
     for sample_idx in 0..num_samples {
+        let xml_path =
+            reconciliation_dir.join(format!("{}_sample_{}.xml", family_name, sample_idx));
         let event_counts_path =
             reconciliation_dir.join(format!("{}_eventCounts_{}.txt", family_name, sample_idx));
-        if !event_counts_path.exists() {
-            continue;
-        }
-
-        let counts = parse_event_counts_file(&event_counts_path)?;
-        total_counts.speciations += counts.speciations;
-        total_counts.speciation_losses += counts.speciation_losses;
-        total_counts.duplications += counts.duplications;
-        total_counts.duplication_losses += counts.duplication_losses;
-        total_counts.transfers += counts.transfers;
-        total_counts.transfer_losses += counts.transfer_losses;
-        total_counts.losses += counts.losses;
-        total_counts.leaves += counts.leaves;
-    }
-
-    // Compute mean event counts
-    let n_samples = reconciled_trees.len() as f64;
-    let mean_event_counts = EventCounts {
-        speciations: total_counts.speciations / n_samples,
-        speciation_losses: total_counts.speciation_losses / n_samples,
-        duplications: total_counts.duplications / n_samples,
-        duplication_losses: total_counts.duplication_losses / n_samples,
-        transfers: total_counts.transfers / n_samples,
-        transfer_losses: total_counts.transfer_losses / n_samples,
-        losses: total_counts.losses / n_samples,
-        leaves: total_counts.leaves / n_samples,
-    };
-
-    // Aggregate transfers across samples
-    let mut transfer_totals: HashMap<String, HashMap<String, f64>> = HashMap::new();
-    for sample_idx in 0..num_samples {
         let transfers_path =
             reconciliation_dir.join(format!("{}_transfers_{}.txt", family_name, sample_idx));
-        if !transfers_path.exists() {
+
+        let mut absent: Vec<String> = [&xml_path, &event_counts_path, &transfers_path]
+            .iter()
+            .filter(|path| !path.exists())
+            .map(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string())
+            })
+            .collect();
+        // A zero-byte eventCounts file parses to all-zero counts, which would
+        // drag the mean down exactly as a missing file used to. An empty
+        // transfers file, by contrast, legitimately means "no transfers".
+        if absent.is_empty()
+            && event_counts_path
+                .metadata()
+                .map(|m| m.len() == 0)
+                .unwrap_or(false)
+        {
+            absent.push(format!(
+                "{} (present but empty)",
+                event_counts_path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| event_counts_path.display().to_string())
+            ));
+        }
+        if !absent.is_empty() {
+            incomplete.push(format!(
+                "sample {} (missing {})",
+                sample_idx,
+                absent.join(", ")
+            ));
             continue;
         }
 
-        let transfers = parse_transfers_file(&transfers_path)?;
-        for (source, destinations) in transfers {
-            for (dest, count) in destinations {
-                *transfer_totals
-                    .entry(source.clone())
-                    .or_default()
-                    .entry(dest.clone())
-                    .or_insert(0.0) += count;
+        let xml_path_str = xml_path.to_str().ok_or_else(|| {
+            RustreeError::ExternalTool(format!(
+                "ALERax sample path for family '{}' sample {} is not valid UTF-8: {}",
+                family_name,
+                sample_idx,
+                xml_path.display()
+            ))
+        })?;
+        let rec_tree = RecTree::from_xml_file(xml_path_str).map_err(|e| {
+            RustreeError::Parse(format!(
+                "Failed to parse RecPhyloXML for family '{}' sample {}: {}",
+                family_name, sample_idx, e
+            ))
+        })?;
+        reconciled_trees.push(rec_tree);
+
+        total_counts += parse_event_counts_file(&event_counts_path)?;
+
+        for (source, destinations) in parse_transfers_file(&transfers_path)? {
+            let by_destination = transfer_totals.entry(source).or_default();
+            for (destination, count) in destinations {
+                *by_destination.entry(destination).or_insert(0.0) += count;
             }
         }
     }
 
-    // Compute mean transfers
-    let mut mean_transfers: HashMap<String, HashMap<String, f64>> = HashMap::new();
-    for (source, destinations) in transfer_totals {
-        for (dest, total) in destinations {
-            mean_transfers
-                .entry(source.clone())
-                .or_default()
-                .insert(dest, total / n_samples);
-        }
-    }
-
-    // Compute events per species across all samples
-    let mut species_event_totals: HashMap<String, EventCounts> = HashMap::new();
-    for rec_tree in reconciled_trees {
-        let species_events = compute_events_per_species(rec_tree);
-        for (species, counts) in species_events {
-            let total = species_event_totals.entry(species).or_default();
-            total.speciations += counts.speciations;
-            total.speciation_losses += counts.speciation_losses;
-            total.duplications += counts.duplications;
-            total.duplication_losses += counts.duplication_losses;
-            total.transfers += counts.transfers;
-            total.transfer_losses += counts.transfer_losses;
-            total.losses += counts.losses;
-            total.leaves += counts.leaves;
-        }
-    }
-
-    // Compute mean events per species
-    let mut events_per_species: HashMap<String, EventCounts> = HashMap::new();
-    for (species, totals) in species_event_totals {
-        events_per_species.insert(
-            species,
-            EventCounts {
-                speciations: totals.speciations / n_samples,
-                speciation_losses: totals.speciation_losses / n_samples,
-                duplications: totals.duplications / n_samples,
-                duplication_losses: totals.duplication_losses / n_samples,
-                transfers: totals.transfers / n_samples,
-                transfer_losses: totals.transfer_losses / n_samples,
-                losses: totals.losses / n_samples,
-                leaves: totals.leaves / n_samples,
-            },
+    if !incomplete.is_empty() {
+        log::warn!(
+            "ALERax produced {} of the {} reconciliation samples requested for family '{}'. \
+             Statistics are means over the {} complete samples that were read; the incomplete \
+             ones are excluded from both the totals and the divisor. Look in {} for a \
+             partially written or interrupted run. Incomplete samples: {}.",
+            reconciled_trees.len(),
+            num_samples,
+            family_name,
+            reconciled_trees.len(),
+            reconciliation_dir.display(),
+            summarize_incomplete_samples(&incomplete)
         );
     }
 
-    Ok(ReconciliationStatistics {
-        mean_event_counts,
+    let found = reconciled_trees.len();
+    if found == 0 {
+        return Err(RustreeError::ExternalTool(format!(
+            "No complete reconciliation samples were found for family '{}' ({} requested). \
+             Look in {} for a failed or interrupted run.",
+            family_name,
+            num_samples,
+            reconciliation_dir.display()
+        )));
+    }
+    let scale = 1.0 / found as f64;
+
+    let mut mean_transfers: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    for (source, destinations) in transfer_totals {
+        let by_destination = mean_transfers.entry(source).or_default();
+        for (destination, total) in destinations {
+            by_destination.insert(destination, total * scale);
+        }
+    }
+
+    let mut species_event_totals: HashMap<String, EventCounts> = HashMap::new();
+    for rec_tree in &reconciled_trees {
+        for (species, counts) in compute_events_per_species(rec_tree) {
+            *species_event_totals.entry(species).or_default() += counts;
+        }
+    }
+    let events_per_species = species_event_totals
+        .into_iter()
+        .map(|(species, totals)| (species, totals.scaled(scale)))
+        .collect();
+
+    let statistics = ReconciliationStatistics {
+        mean_event_counts: total_counts.scaled(scale),
         mean_transfers,
         events_per_species,
-    })
+    };
+
+    Ok((reconciled_trees, statistics))
+}
+
+/// Render the missing-sample list for an error message, capped so that a run
+/// that produced nothing does not print one line per requested sample.
+fn summarize_incomplete_samples(incomplete: &[String]) -> String {
+    const MAX_LISTED: usize = 10;
+    if incomplete.len() <= MAX_LISTED {
+        return incomplete.join("; ");
+    }
+    format!(
+        "{}; and {} more",
+        incomplete[..MAX_LISTED].join("; "),
+        incomplete.len() - MAX_LISTED
+    )
 }
 
 /// Parse ALERax reconciliation samples
@@ -661,51 +787,13 @@ fn parse_alerax_results(
             .join(format!("{}_rates.txt", family.name));
         let (d, l, t) = parse_rates_file(&rates_path)?;
 
-        // Parse reconciliation samples
-        let reconciliation_dir = output_dir.join("reconciliations").join("all");
-        let mut reconciled_trees = Vec::new();
-
-        for sample_idx in 0..num_samples {
-            let xml_path =
-                reconciliation_dir.join(format!("{}_sample_{}.xml", family.name, sample_idx));
-
-            // Skip if sample doesn't exist (ALERax might generate fewer samples)
-            if !xml_path.exists() {
-                continue;
-            }
-
-            // Use existing RecTree::from_xml_file to parse
-            let xml_path_str = xml_path.to_str().ok_or_else(|| {
-                RustreeError::ExternalTool(format!(
-                    "ALERax sample path for family '{}' sample {} is not valid UTF-8: {}",
-                    family.name,
-                    sample_idx,
-                    xml_path.display()
-                ))
-            })?;
-            let rec_tree = RecTree::from_xml_file(xml_path_str).map_err(|e| {
-                RustreeError::Parse(format!(
-                    "Failed to parse RecPhyloXML for family '{}' sample {}: {}",
-                    family.name, sample_idx, e
-                ))
-            })?;
-            reconciled_trees.push(rec_tree);
-        }
-
-        if reconciled_trees.is_empty() {
-            return Err(RustreeError::ExternalTool(format!(
-                "No reconciliation samples found for family '{}'",
-                family.name
-            )));
-        }
+        // Parse the reconciliation samples and the statistics derived from them
+        let (reconciled_trees, statistics) =
+            parse_family_samples(output_dir, &family.name, num_samples)?;
 
         let likelihood = likelihoods.get(&family.name).copied().ok_or_else(|| {
             RustreeError::Parse(format!("No likelihood found for family '{}'", family.name))
         })?;
-
-        // Compute summary statistics
-        let statistics =
-            aggregate_statistics(output_dir, &family.name, num_samples, &reconciled_trees)?;
 
         results.insert(
             family.name.clone(),
@@ -729,120 +817,47 @@ pub fn run_alerax(
     config: AleRaxConfig,
     species_tree_newick: &str,
 ) -> Result<HashMap<String, AleRaxFamilyResult>, RustreeError> {
-    let parseable_species_newick = if species_tree_newick.trim().ends_with(';') {
-        species_tree_newick.trim().to_string()
+    let parseable_species_newick = if species_tree_newick.ends_with(';') {
+        species_tree_newick.to_string()
     } else {
-        format!("{};", species_tree_newick.trim())
+        format!("{species_tree_newick};")
     };
-    let mut species_nodes =
-        crate::newick::parse_newick(&parseable_species_newick).map_err(|e| {
-            RustreeError::Parse(format!(
-                "Failed to parse species tree for ALERax validation: {}",
-                e
-            ))
-        })?;
-    let species_root = species_nodes
-        .pop()
-        .ok_or_else(|| RustreeError::Validation("Species tree is empty".to_string()))?;
-    let species_tree = species_root.to_flat_tree();
-
+    let species_tree = crate::newick::parse_newick(&parseable_species_newick).map_err(|e| {
+        RustreeError::Parse(format!(
+            "Failed to parse species tree for ALERax validation: {}",
+            e
+        ))
+    })?;
     let family_inputs: Vec<(String, String)> = config
         .families
         .iter()
         .map(|family| (family.name.clone(), family.gene_tree_newick.clone()))
         .collect();
-    let (eligible_inputs, skipped_families) =
-        partition_gene_trees_for_alerax(&species_tree, &family_inputs)?;
+    let (eligible_names, _skipped_families) =
+        select_eligible_families(&species_tree, &family_inputs)?;
 
-    if !skipped_families.is_empty() {
-        log::warn!(
-            "Skipping {} ALERax gene families that do not meet minimum size requirements: {}",
-            skipped_families.len(),
-            format_skipped_families(&skipped_families)
-        );
-    }
-
-    if eligible_inputs.is_empty() {
+    if eligible_names.is_empty() {
         return Ok(HashMap::new());
     }
 
-    let eligible_names: HashSet<String> = eligible_inputs
-        .into_iter()
-        .map(|(family_name, _)| family_name)
-        .collect();
-    let AleRaxConfig {
-        species_tree_path,
-        families,
-        families_file_path,
-        output_dir,
-        num_samples,
-        model_parametrization,
-        gene_tree_rooting,
-        seed,
-        alerax_path,
-    } = config;
-    let config = AleRaxConfig {
-        species_tree_path,
-        families: families
-            .into_iter()
-            .filter(|family| eligible_names.contains(&family.name))
-            .collect(),
-        families_file_path,
-        output_dir,
-        num_samples,
-        model_parametrization,
-        gene_tree_rooting,
-        seed,
-        alerax_path,
-    };
+    // `config` is owned, so the eligible families can be kept in place rather
+    // than rebuilt field by field.
+    let mut config = config;
+    config
+        .families
+        .retain(|family| eligible_names.contains(&family.name));
 
-    // Check if ALERax is installed
-    check_alerax_installed(&config.alerax_path)?;
-
-    // Prepare input files
-    prepare_alerax_input(&config, species_tree_newick)?;
-
-    // Build and execute command
-    let mut cmd = build_alerax_command(&config);
-
-    // Show command for debugging
-    let cmd_str = format!("{:?}", cmd);
-    log::info!("Running ALERax command: {}", cmd_str);
-
-    let output = cmd
-        .output()
-        .map_err(|e| RustreeError::ExternalTool(format!("Failed to execute ALERax: {}", e)))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    if !output.status.success() {
-        return Err(RustreeError::ExternalTool(format!(
-            "ALERax failed with exit code {:?}:\nStderr:\n{}\nStdout:\n{}",
-            output.status.code(),
-            stderr,
-            stdout
-        )));
-    }
-
-    // Check if output directory was created
-    if !config.output_dir.exists() {
-        return Err(RustreeError::ExternalTool(format!(
-            "ALERax completed but output directory does not exist: {}\nStdout:\n{}\nStderr:\n{}",
-            config.output_dir.display(),
-            stdout,
-            stderr
-        )));
-    }
+    // Installation check, input preparation, execution and the exit-status and
+    // output-directory checks all live in run_alerax_streaming; this path gets
+    // its progress logging and its bounded output buffering for free.
+    run_alerax_streaming(&config, species_tree_newick)?;
 
     // Parse results
     parse_alerax_results(&config.output_dir, &config.families, config.num_samples).map_err(|e| {
         RustreeError::ExternalTool(format!(
-            "{}.\n\nALERax output directory: {}\nStdout:\n{}\nStderr:\n{}",
+            "{}.\n\nALERax output directory: {}",
             e,
-            config.output_dir.display(),
-            stdout,
-            stderr
+            config.output_dir.display()
         ))
     })
 }
@@ -1077,6 +1092,131 @@ fn rename_transfer_rows(rows: &mut [TransferRow], mapping: &HashMap<String, Stri
     }
 }
 
+/// Restore the caller's species names throughout every ALERax result surface.
+///
+/// ALERax renames species internally. Reconciled trees, per-family statistics
+/// and aggregate summary files must all use the same topology-derived mapping;
+/// doing this here avoids subtle drift between Rust and language bindings.
+fn restore_original_species_names(
+    original_species_tree: &FlatTree,
+    result: &mut AleRaxForestResult,
+) -> Result<(), RustreeError> {
+    if result.family_results.is_empty() {
+        return Ok(());
+    }
+
+    let alerax_species_tree = result
+        .family_results
+        .values()
+        .find_map(|family| family.reconciled_trees.first())
+        .map(|rec_tree| Arc::clone(&rec_tree.species_tree))
+        .ok_or_else(|| {
+            RustreeError::ExternalTool(
+                "ALERax returned family results without reconciliation samples".to_string(),
+            )
+        })?;
+
+    let topology_mapping =
+        map_node_indices_by_topology(original_species_tree, &alerax_species_tree).map_err(|e| {
+            RustreeError::ExternalTool(format!(
+                "Failed to build topology mapping for auto-rename: {e}"
+            ))
+        })?;
+
+    let alerax_to_original: HashMap<String, String> = topology_mapping
+        .into_iter()
+        .map(|(alerax_idx, original_idx)| {
+            (
+                alerax_species_tree.nodes[alerax_idx].name.clone(),
+                original_species_tree.nodes[original_idx].name.clone(),
+            )
+        })
+        .collect();
+
+    let renamed_species_tree = Arc::new({
+        let mut tree = (*alerax_species_tree).clone();
+        for node in &mut tree.nodes {
+            if let Some(original) = alerax_to_original.get(&node.name) {
+                node.name.clone_from(original);
+            }
+        }
+        tree
+    });
+
+    for family in result.family_results.values_mut() {
+        for rec_tree in &mut family.reconciled_trees {
+            rec_tree.species_tree = Arc::clone(&renamed_species_tree);
+            for node in &mut rec_tree.gene_tree.nodes {
+                if node.left_child.is_some() || node.right_child.is_some() {
+                    continue;
+                }
+                let Some(separator) = node.name.rfind('_') else {
+                    continue;
+                };
+                let (alerax_species, suffix) = node.name.split_at(separator);
+                if let Some(original_species) = alerax_to_original.get(alerax_species) {
+                    node.name = format!("{original_species}{suffix}");
+                }
+            }
+        }
+
+        family.statistics.events_per_species =
+            std::mem::take(&mut family.statistics.events_per_species)
+                .into_iter()
+                .map(|(species, counts)| {
+                    let species = alerax_to_original.get(&species).cloned().unwrap_or(species);
+                    (species, counts)
+                })
+                .collect();
+
+        family.statistics.mean_transfers = std::mem::take(&mut family.statistics.mean_transfers)
+            .into_iter()
+            .map(|(source, destinations)| {
+                let source = alerax_to_original.get(&source).cloned().unwrap_or(source);
+                let destinations = destinations
+                    .into_iter()
+                    .map(|(destination, count)| {
+                        let destination = alerax_to_original
+                            .get(&destination)
+                            .cloned()
+                            .unwrap_or(destination);
+                        (destination, count)
+                    })
+                    .collect();
+                (source, destinations)
+            })
+            .collect();
+    }
+
+    for rows in result.mean_species_event_counts.values_mut() {
+        rename_species_event_rows(rows, &alerax_to_original);
+    }
+    rename_species_event_rows(&mut result.total_species_event_counts, &alerax_to_original);
+    rename_transfer_rows(&mut result.total_transfers, &alerax_to_original);
+
+    Ok(())
+}
+
+/// Decide what happens to the working directory once a run is over.
+///
+/// Returns the path when it is kept. Dropping a `TempDir` is what deletes it,
+/// so this must be called on failure too: the paths named in an ALERax error
+/// message — the output directory, the half-written sample files — have to
+/// still exist when the message is read. On the failure path the caller passes
+/// `keep = true` only when the directory is non-empty, so a run that failed
+/// before writing anything does not leave an empty directory behind.
+fn retain_output(temp: Option<tempfile::TempDir>, path: PathBuf, keep: bool) -> Option<PathBuf> {
+    if !keep {
+        // Dropping `temp` here removes the directory it created. A caller-supplied
+        // directory is left alone; it is simply not reported.
+        return None;
+    }
+    if let Some(temp_dir) = temp {
+        let _ = temp_dir.keep(); // prevents cleanup; `path` is this directory
+    }
+    Some(path)
+}
+
 /// Reconcile a GeneForest with ALERax.
 ///
 /// This function:
@@ -1087,6 +1227,13 @@ fn rename_transfer_rows(rows: &mut [TransferRow], mapping: &HashMap<String, Stri
 /// 5. Parses all results (RecPhyloXML, rates, likelihoods, summary stats)
 /// 6. Auto-renames species tree nodes and gene tree leaf names back to original names
 /// 7. Returns a comprehensive result object
+///
+/// On failure the working directory is kept regardless of `keep_output`, and
+/// its location is logged: a failed run is exactly when its contents are worth
+/// reading, and deleting it would make the paths in the error message dangle.
+/// The caller is responsible for removing it.
+// Keep the established Rust API as a compatibility adapter. New callers should
+// use `reconcile_gene_trees` and `AleRaxReconciliationOptions`.
 #[allow(clippy::too_many_arguments)]
 pub fn reconcile_forest(
     forest: &GeneForest,
@@ -1104,27 +1251,98 @@ pub fn reconcile_forest(
         ));
     }
 
-    let original_species_tree = forest.species_tree();
-    let species_newick = original_species_tree.to_newick().map_err(|e| {
-        RustreeError::ExternalTool(format!("Failed to serialize species tree: {}", e))
-    })?;
+    let gene_trees = forest
+        .iter()
+        .enumerate()
+        .map(|(index, rec_tree)| {
+            rec_tree
+                .gene_tree
+                .to_newick()
+                .map(|newick| (format!("family_{index}"), newick))
+                .map_err(|e| {
+                    RustreeError::ExternalTool(format!(
+                        "Failed to serialize gene tree {index}: {e}"
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
-    // Create output directory
-    let (output_path, _temp_dir) = match output_dir {
+    reconcile_gene_trees(
+        forest.species_tree(),
+        gene_trees,
+        AleRaxReconciliationOptions {
+            output_dir,
+            num_samples,
+            model,
+            gene_tree_rooting,
+            seed,
+            alerax_path: alerax_path.to_string(),
+            keep_output,
+        },
+    )
+}
+
+/// Reconcile named Newick gene trees against a species tree.
+///
+/// This is the single high-level ALERax service used by Rust, Python and other
+/// bindings. Callers are responsible only for adapting their input values and
+/// presenting the returned domain result.
+pub fn reconcile_gene_trees(
+    species_tree: &FlatTree,
+    gene_trees: Vec<(String, String)>,
+    options: AleRaxReconciliationOptions,
+) -> Result<AleRaxForestResult, RustreeError> {
+    if gene_trees.is_empty() {
+        return Err(RustreeError::Validation(
+            "No gene trees to reconcile".to_string(),
+        ));
+    }
+
+    let (output_path, temp_dir) = match options.output_dir.as_ref() {
         Some(dir) => {
-            fs::create_dir_all(&dir).map_err(|e| {
-                RustreeError::ExternalTool(format!("Failed to create output directory: {}", e))
+            fs::create_dir_all(dir).map_err(|e| {
+                RustreeError::ExternalTool(format!("Failed to create output directory: {e}"))
             })?;
-            (dir, None)
+            (dir.clone(), None)
         }
         None => {
             let temp_dir = tempfile::TempDir::new().map_err(|e| {
-                RustreeError::ExternalTool(format!("Failed to create temp directory: {}", e))
+                RustreeError::ExternalTool(format!("Failed to create temp directory: {e}"))
             })?;
-            let path = temp_dir.path().to_path_buf();
-            (path, Some(temp_dir))
+            (temp_dir.path().to_path_buf(), Some(temp_dir))
         }
     };
+
+    match reconcile_gene_trees_in_dir(species_tree, &gene_trees, &output_path, &options) {
+        Ok(mut result) => {
+            result.output_dir = retain_output(temp_dir, output_path, options.keep_output);
+            Ok(result)
+        }
+        Err(error) => {
+            let wrote_something = fs::read_dir(&output_path)
+                .map(|mut entries| entries.next().is_some())
+                .unwrap_or(false);
+            if let Some(kept) = retain_output(temp_dir, output_path, wrote_something) {
+                log::warn!(
+                    "ALERax reconciliation failed; keeping its working directory for inspection: {}",
+                    kept.display()
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+/// The directory-scoped body of [`reconcile_gene_trees`].
+fn reconcile_gene_trees_in_dir(
+    original_species_tree: &FlatTree,
+    gene_trees: &[(String, String)],
+    output_path: &Path,
+    options: &AleRaxReconciliationOptions,
+) -> Result<AleRaxForestResult, RustreeError> {
+    let species_newick = original_species_tree.to_newick().map_err(|e| {
+        RustreeError::ExternalTool(format!("Failed to serialize species tree: {}", e))
+    })?;
 
     let input_dir = output_path.join("input");
     fs::create_dir_all(&input_dir).map_err(|e| {
@@ -1134,62 +1352,30 @@ pub fn reconcile_forest(
     let species_tree_path = input_dir.join("species_tree.newick");
     let families_file_path = input_dir.join("families.txt");
 
-    // Build gene families
-    let mut families = Vec::new();
-    for (idx, rec_tree) in forest.iter().enumerate() {
-        let family_name = format!("family_{}", idx);
-        let gene_newick = rec_tree.gene_tree.to_newick().map_err(|e| {
-            RustreeError::ExternalTool(format!("Failed to serialize gene tree {}: {}", idx, e))
-        })?;
-        let gene_tree_path = input_dir.join(format!("{}.newick", family_name));
-
-        families.push(GeneFamily {
-            name: family_name,
-            gene_tree_path,
-            gene_tree_newick: gene_newick,
-        });
-    }
+    let mut families: Vec<GeneFamily> = gene_trees
+        .iter()
+        .map(|(name, newick)| GeneFamily {
+            name: name.clone(),
+            gene_tree_path: input_dir.join(format!("{name}.newick")),
+            gene_tree_newick: newick.clone(),
+        })
+        .collect();
 
     let family_inputs: Vec<(String, String)> = families
         .iter()
         .map(|family| (family.name.clone(), family.gene_tree_newick.clone()))
         .collect();
-    let (eligible_inputs, skipped_families) =
-        partition_gene_trees_for_alerax(original_species_tree, &family_inputs)?;
-
-    if !skipped_families.is_empty() {
-        log::warn!(
-            "Skipping {} ALERax gene families that do not meet minimum size requirements: {}",
-            skipped_families.len(),
-            format_skipped_families(&skipped_families)
-        );
-    }
-
-    let eligible_names: HashSet<String> = eligible_inputs
-        .into_iter()
-        .map(|(family_name, _)| family_name)
-        .collect();
+    let (eligible_names, skipped_families) =
+        select_eligible_families(original_species_tree, &family_inputs)?;
     families.retain(|family| eligible_names.contains(&family.name));
 
     if families.is_empty() {
-        let kept_output_dir = if keep_output {
-            if let Some(td) = _temp_dir {
-                let path = td.path().to_path_buf();
-                let _ = td.keep();
-                Some(path)
-            } else {
-                Some(output_path)
-            }
-        } else {
-            None
-        };
-
         return Ok(AleRaxForestResult {
             family_results: HashMap::new(),
             mean_species_event_counts: HashMap::new(),
             total_species_event_counts: Vec::new(),
             total_transfers: Vec::new(),
-            output_dir: kept_output_dir,
+            output_dir: None,
             skipped_families,
         });
     }
@@ -1201,18 +1387,18 @@ pub fn reconcile_forest(
         families: families.clone(),
         families_file_path,
         output_dir: alerax_output_dir.clone(),
-        num_samples,
-        model_parametrization: model,
-        gene_tree_rooting,
-        seed,
-        alerax_path: alerax_path.to_string(),
+        num_samples: options.num_samples,
+        model_parametrization: options.model,
+        gene_tree_rooting: options.gene_tree_rooting.clone(),
+        seed: options.seed,
+        alerax_path: options.alerax_path.clone(),
     };
 
     // Run ALERax with streaming output
     run_alerax_streaming(&config, &species_newick)?;
 
     // Parse per-family results (existing logic)
-    let mut family_results = parse_alerax_results(&alerax_output_dir, &families, num_samples)?;
+    let family_results = parse_alerax_results(&alerax_output_dir, &families, options.num_samples)?;
 
     // Parse summary statistics files
     let summaries_dir = alerax_output_dir.join("reconciliations").join("summaries");
@@ -1229,7 +1415,7 @@ pub fn reconcile_forest(
     let total_event_counts_path = alerax_output_dir
         .join("reconciliations")
         .join("totalSpeciesEventCounts.txt");
-    let mut total_species_event_counts = if total_event_counts_path.exists() {
+    let total_species_event_counts = if total_event_counts_path.exists() {
         parse_species_event_counts_file(&total_event_counts_path)?
     } else {
         Vec::new()
@@ -1238,120 +1424,23 @@ pub fn reconcile_forest(
     let total_transfers_path = alerax_output_dir
         .join("reconciliations")
         .join("totalTransfers.txt");
-    let mut total_transfers = if total_transfers_path.exists() {
+    let total_transfers = if total_transfers_path.exists() {
         parse_transfer_rows_file(&total_transfers_path)?
     } else {
         Vec::new()
     };
 
-    // Auto-rename: map ALERax species names back to original names
-    // Get ALERax species tree from the first parsed RecTree
-    let first_family_name = &families[0].name;
-    let first_family_result = family_results
-        .get(first_family_name)
-        .ok_or_else(|| RustreeError::ExternalTool("No results for first family".to_string()))?;
-    let alerax_species_tree = &first_family_result.reconciled_trees[0].species_tree;
-
-    // Build topology mapping: alerax_idx -> original_idx
-    let topo_mapping =
-        map_by_topology(original_species_tree, alerax_species_tree).map_err(|e| {
-            RustreeError::ExternalTool(format!(
-                "Failed to build topology mapping for auto-rename: {}",
-                e
-            ))
-        })?;
-
-    // Build name mapping: alerax_name -> original_name
-    let mut alerax_to_original: HashMap<String, String> = HashMap::new();
-    for (alerax_idx, original_idx) in &topo_mapping {
-        let alerax_name = &alerax_species_tree.nodes[*alerax_idx].name;
-        let original_name = &original_species_tree.nodes[*original_idx].name;
-        alerax_to_original.insert(alerax_name.clone(), original_name.clone());
-    }
-
-    // Build a single renamed species tree and share it
-    let renamed_species = {
-        let mut tree = (**alerax_species_tree).clone();
-        for node in &mut tree.nodes {
-            if let Some(orig) = alerax_to_original.get(&node.name) {
-                node.name = orig.clone();
-            }
-        }
-        Arc::new(tree)
-    };
-
-    // Rename in all family results
-    for result in family_results.values_mut() {
-        for rec_tree in &mut result.reconciled_trees {
-            // Replace species tree Arc
-            rec_tree.species_tree = Arc::clone(&renamed_species);
-            // Rename gene tree leaf names
-            for node in &mut rec_tree.gene_tree.nodes {
-                if node.left_child.is_none() && node.right_child.is_none() {
-                    if let Some(pos) = node.name.rfind('_') {
-                        let alerax_species = &node.name[..pos];
-                        let suffix = &node.name[pos..];
-                        if let Some(original_species) = alerax_to_original.get(alerax_species) {
-                            node.name = format!("{}{}", original_species, suffix);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Rename species keys in ReconciliationStatistics
-        let old_eps = std::mem::take(&mut result.statistics.events_per_species);
-        for (species_name, counts) in old_eps {
-            let renamed = alerax_to_original
-                .get(&species_name)
-                .cloned()
-                .unwrap_or(species_name);
-            result.statistics.events_per_species.insert(renamed, counts);
-        }
-
-        let old_mt = std::mem::take(&mut result.statistics.mean_transfers);
-        for (source, dests) in old_mt {
-            let renamed_source = alerax_to_original.get(&source).cloned().unwrap_or(source);
-            let mut renamed_dests = HashMap::new();
-            for (dest, count) in dests {
-                let renamed_dest = alerax_to_original.get(&dest).cloned().unwrap_or(dest);
-                renamed_dests.insert(renamed_dest, count);
-            }
-            result
-                .statistics
-                .mean_transfers
-                .insert(renamed_source, renamed_dests);
-        }
-    }
-
-    // Rename in summary statistics
-    for rows in mean_species_event_counts.values_mut() {
-        rename_species_event_rows(rows, &alerax_to_original);
-    }
-    rename_species_event_rows(&mut total_species_event_counts, &alerax_to_original);
-    rename_transfer_rows(&mut total_transfers, &alerax_to_original);
-
-    // Handle output directory retention
-    let kept_output_dir = if keep_output {
-        if let Some(td) = _temp_dir {
-            let path = td.path().to_path_buf();
-            let _ = td.keep(); // prevents cleanup
-            Some(path)
-        } else {
-            Some(output_path)
-        }
-    } else {
-        None
-    };
-
-    Ok(AleRaxForestResult {
+    let mut result = AleRaxForestResult {
         family_results,
         mean_species_event_counts,
         total_species_event_counts,
         total_transfers,
-        output_dir: kept_output_dir,
+        // Filled in by `reconcile_gene_trees`, which owns the directory's lifetime.
+        output_dir: None,
         skipped_families,
-    })
+    };
+    restore_original_species_names(original_species_tree, &mut result)?;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1361,10 +1450,9 @@ mod tests {
     use std::sync::Arc;
 
     fn make_tree(newick: &str) -> FlatTree {
-        let mut nodes = crate::newick::parse_newick(newick).unwrap();
-        let mut root = nodes.pop().unwrap();
-        root.assign_depths(0.0);
-        root.to_flat_tree()
+        let mut tree = crate::newick::parse_newick(newick).unwrap();
+        tree.assign_depths();
+        tree
     }
 
     fn event_mapping_for_tree(tree: &FlatTree) -> Vec<Event> {
@@ -1520,58 +1608,249 @@ mod tests {
         assert_eq!(result.skipped_families.len(), 2);
     }
 
+    const SPECIES_EVENT_COUNTS_FIXTURE: &str = "\
+species_label, speciations, duplications, losses, transfers, presence, origination, copies, singletons, transfers_to
+Root, 3.5, 0.5, 1.0, 0.25, 1.0, 1.0, 2.0, 0.0, 0.25
+n1, 2.0, 1.5, 0.0, 0.75, 1.0, 0.0, 3.0, 1.0, 0.5
+A, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0
+";
+
+    fn write_fixture(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("fixture directory should be creatable");
+        }
+        fs::write(path, contents).expect("fixture should be writable");
+    }
+
     #[test]
     fn test_parse_species_event_counts_file() {
-        let path = Path::new("testdata/test_data_3/output_alerax/reconciliations/summaries/family_1_meanSpeciesEventCounts.txt");
-        if !path.exists() {
-            return; // Skip if test data not available
-        }
-        let rows = parse_species_event_counts_file(path).unwrap();
-        assert!(
-            !rows.is_empty(),
-            "Should have parsed species event count rows"
-        );
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("family_1_meanSpeciesEventCounts.txt");
+        write_fixture(&path, SPECIES_EVENT_COUNTS_FIXTURE);
 
-        // Check that Root row exists
-        let root_row = rows.iter().find(|r| r.species_label == "Root");
-        assert!(root_row.is_some(), "Should have a Root row");
-        let root = root_row.unwrap();
-        assert!(root.speciations >= 0.0);
-        assert!(root.copies >= 0.0);
+        let rows = parse_species_event_counts_file(&path).unwrap();
+        assert_eq!(rows.len(), 3);
+
+        let root = rows
+            .iter()
+            .find(|r| r.species_label == "Root")
+            .expect("Root row should be parsed");
+        assert_eq!(root.speciations, 3.5);
+        assert_eq!(root.duplications, 0.5);
+        assert_eq!(root.losses, 1.0);
+        assert_eq!(root.transfers, 0.25);
+        assert_eq!(root.presence, 1.0);
+        assert_eq!(root.origination, 1.0);
+        assert_eq!(root.copies, 2.0);
+        assert_eq!(root.singletons, 0.0);
+        assert_eq!(root.transfers_to, 0.25);
+
+        assert_eq!(rows[1].species_label, "n1");
+        assert_eq!(rows[1].duplications, 1.5);
+        assert_eq!(rows[2].species_label, "A");
+        assert_eq!(rows[2].losses, 0.5);
+    }
+
+    #[test]
+    fn test_parse_species_event_counts_rejects_short_rows() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("truncated.txt");
+        write_fixture(&path, "header\nRoot, 1.0, 2.0\n");
+
+        let err = parse_species_event_counts_file(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("Expected 10 columns"),
+            "unexpected error: {}",
+            err
+        );
     }
 
     #[test]
     fn test_parse_total_species_event_counts() {
-        let path = Path::new(
-            "testdata/test_data_3/output_alerax/reconciliations/totalSpeciesEventCounts.txt",
-        );
-        if !path.exists() {
-            return;
-        }
-        let rows = parse_species_event_counts_file(path).unwrap();
-        assert!(!rows.is_empty());
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("totalSpeciesEventCounts.txt");
+        // Totals carry the same species labels as the per-family files.
+        write_fixture(&path, SPECIES_EVENT_COUNTS_FIXTURE);
 
-        // Total should have same species labels as per-family
+        let rows = parse_species_event_counts_file(&path).unwrap();
         let labels: Vec<&str> = rows.iter().map(|r| r.species_label.as_str()).collect();
-        assert!(labels.contains(&"Root"));
+        assert_eq!(labels, vec!["Root", "n1", "A"]);
     }
 
     #[test]
     fn test_parse_transfer_rows_file() {
-        let path =
-            Path::new("testdata/test_data_3/output_alerax/reconciliations/totalTransfers.txt");
-        if !path.exists() {
-            return;
-        }
-        let rows = parse_transfer_rows_file(path).unwrap();
-        assert!(!rows.is_empty(), "Should have parsed transfer rows");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("totalTransfers.txt");
+        // Blank lines and rows with the wrong arity are skipped by the parser.
+        write_fixture(&path, "n9 n8 1\nn8 A 2.5\n\nnot_a_row\n");
 
-        // Check structure
-        for row in &rows {
-            assert!(!row.source.is_empty());
-            assert!(!row.destination.is_empty());
-            assert!(row.count >= 0.0);
-        }
+        let rows = parse_transfer_rows_file(&path).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].source, "n9");
+        assert_eq!(rows[0].destination, "n8");
+        assert_eq!(rows[0].count, 1.0);
+        assert_eq!(rows[1].source, "n8");
+        assert_eq!(rows[1].destination, "A");
+        assert_eq!(rows[1].count, 2.5);
+    }
+
+    #[test]
+    fn test_parse_transfer_rows_file_rejects_bad_count() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("totalTransfers.txt");
+        write_fixture(&path, "n9 n8 many\n");
+
+        let err = parse_transfer_rows_file(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("Bad transfer count"),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_event_counts_add_assign_and_scaled() {
+        let mut total = EventCounts::default();
+        total += EventCounts {
+            speciations: 4.0,
+            duplications: 2.0,
+            transfers: 1.0,
+            ..EventCounts::default()
+        };
+        total += EventCounts {
+            speciations: 6.0,
+            duplications: 4.0,
+            transfers: 3.0,
+            ..EventCounts::default()
+        };
+        assert_eq!(total.speciations, 10.0);
+
+        let mean = total.scaled(0.5);
+        assert_eq!(mean.speciations, 5.0);
+        assert_eq!(mean.duplications, 3.0);
+        assert_eq!(mean.transfers, 2.0);
+        assert_eq!(mean.losses, 0.0);
+    }
+
+    /// A minimal reconciled tree whose XML stands in for one ALERax sample.
+    fn sample_rec_tree() -> RecTree {
+        let species = Arc::new(make_tree("((A:1,B:1)n1:1,C:1)Root:0;"));
+        let gene_tree = make_tree("((A_1:1,B_1:1)g1:1,C_1:1)g0:0;");
+        let len = gene_tree.nodes.len();
+        let event_mapping = event_mapping_for_tree(&gene_tree);
+        RecTree::try_new(species, gene_tree, vec![None; len], event_mapping)
+            .expect("test RecTree mappings should be valid")
+    }
+
+    /// Write the three artefacts ALERax produces for one sample.
+    fn write_sample(dir: &Path, family: &str, idx: usize, event_counts: &str, transfers: &str) {
+        write_fixture(
+            &dir.join(format!("{}_sample_{}.xml", family, idx)),
+            &sample_rec_tree().to_xml(),
+        );
+        write_fixture(
+            &dir.join(format!("{}_eventCounts_{}.txt", family, idx)),
+            event_counts,
+        );
+        write_fixture(
+            &dir.join(format!("{}_transfers_{}.txt", family, idx)),
+            transfers,
+        );
+    }
+
+    #[test]
+    fn test_parse_family_samples_averages_over_all_samples() {
+        let root = tempfile::TempDir::new().unwrap();
+        let all_dir = root.path().join("reconciliations").join("all");
+        write_sample(
+            &all_dir,
+            "family_0",
+            0,
+            "S:4\nD:2\nT:1\nLeaf:3\n",
+            "n1 A 2\n",
+        );
+        write_sample(
+            &all_dir,
+            "family_0",
+            1,
+            "S:6\nD:4\nT:3\nLeaf:3\n",
+            "n1 A 4\n",
+        );
+
+        let (trees, stats) = parse_family_samples(root.path(), "family_0", 2).unwrap();
+
+        assert_eq!(trees.len(), 2);
+        assert_eq!(stats.mean_event_counts.speciations, 5.0);
+        assert_eq!(stats.mean_event_counts.duplications, 3.0);
+        assert_eq!(stats.mean_event_counts.transfers, 2.0);
+        assert_eq!(stats.mean_event_counts.leaves, 3.0);
+        assert_eq!(stats.mean_transfers["n1"]["A"], 3.0);
+        assert!(!stats.events_per_species.is_empty());
+    }
+
+    #[test]
+    fn test_parse_family_samples_excludes_incomplete_samples_from_the_mean() {
+        // The exact shape of the old bug: every XML sample present, one
+        // eventCounts file missing. Summing 1 file and dividing by 2 trees
+        // halved every mean silently. The incomplete sample must now be
+        // excluded from BOTH the totals and the divisor, so the mean equals
+        // the one complete sample rather than half of it.
+        let root = tempfile::TempDir::new().unwrap();
+        let all_dir = root.path().join("reconciliations").join("all");
+        write_sample(&all_dir, "family_0", 0, "S:4\n", "n1 A 2\n");
+        write_sample(&all_dir, "family_0", 1, "S:6\n", "n1 A 4\n");
+        fs::remove_file(all_dir.join("family_0_eventCounts_1.txt")).unwrap();
+
+        let (trees, stats) = parse_family_samples(root.path(), "family_0", 2).unwrap();
+        assert_eq!(trees.len(), 1, "only the complete sample should be read");
+        assert_eq!(
+            stats.mean_event_counts.speciations, 4.0,
+            "mean must be over the complete sample only, not diluted to 2.0"
+        );
+        assert_eq!(
+            stats.mean_transfers.get("n1").and_then(|m| m.get("A")),
+            Some(&2.0),
+            "transfer means must use the same divisor as the event counts"
+        );
+    }
+
+    #[test]
+    fn test_parse_family_samples_treats_an_empty_event_counts_file_as_incomplete() {
+        // A zero-byte file from a crash mid-write parses to all-zero counts,
+        // which would drag the mean down exactly as a missing file used to.
+        let root = tempfile::TempDir::new().unwrap();
+        let all_dir = root.path().join("reconciliations").join("all");
+        write_sample(&all_dir, "family_0", 0, "S:4\n", "n1 A 2\n");
+        write_sample(&all_dir, "family_0", 1, "", "n1 A 4\n");
+
+        let (trees, stats) = parse_family_samples(root.path(), "family_0", 2).unwrap();
+        assert_eq!(trees.len(), 1);
+        assert_eq!(stats.mean_event_counts.speciations, 4.0);
+    }
+
+    #[test]
+    fn test_parse_family_samples_errors_when_no_sample_is_complete() {
+        // ALERax was asked for 4 samples and wrote none completely.
+        let root = tempfile::TempDir::new().unwrap();
+        let all_dir = root.path().join("reconciliations").join("all");
+        fs::create_dir_all(&all_dir).unwrap();
+
+        let err = parse_family_samples(root.path(), "family_0", 4).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("No complete reconciliation samples"),
+            "unexpected error: {}",
+            msg
+        );
+    }
+
+    #[test]
+    fn test_summarize_incomplete_samples_caps_the_list() {
+        let many: Vec<String> = (0..25).map(|i| format!("sample {}", i)).collect();
+        let summary = summarize_incomplete_samples(&many);
+        assert!(summary.contains("sample 9"));
+        assert!(!summary.contains("sample 10"));
+        assert!(summary.ends_with("and 15 more"));
     }
 
     #[test]

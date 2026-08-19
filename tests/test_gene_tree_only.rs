@@ -5,9 +5,7 @@ use rustree::{parse_newick, Event, RecTree};
 fn test_parse_gene_tree_only_with_p_tags() {
     // Create a simple species tree
     let species_newick = "((A:1.0,B:1.0)AB:1.0,C:2.0)Root:0.0;";
-    let mut species_nodes = parse_newick(species_newick).expect("Failed to parse species tree");
-    let species_root = species_nodes.pop().unwrap();
-    let species_tree = species_root.to_flat_tree();
+    let species_tree = parse_newick(species_newick).expect("Failed to parse species tree");
 
     // Gene tree XML with only recGeneTree section and <P> tags
     let gene_xml = r#"<recGeneTree>
@@ -44,7 +42,7 @@ fn test_parse_gene_tree_only_with_p_tags() {
 
     // Check gene tree structure
     assert_eq!(
-        rec_tree.gene_tree.nodes.len(),
+        rec_tree.gene_tree.nodes().len(),
         3,
         "Should have 3 gene nodes"
     );
@@ -118,12 +116,12 @@ fn test_from_separate_files_simple() {
 
     let rec_tree = result.unwrap();
     assert_eq!(
-        rec_tree.species_tree.nodes.len(),
+        rec_tree.species_tree.nodes().len(),
         5,
         "Species tree should have 5 nodes"
     );
     assert_eq!(
-        rec_tree.gene_tree.nodes.len(),
+        rec_tree.gene_tree.nodes().len(),
         3,
         "Gene tree should have 3 nodes"
     );
@@ -149,9 +147,7 @@ fn test_from_separate_files_simple() {
 fn test_gene_tree_only_with_ts_attribute() {
     // Create species tree
     let species_newick = "(A:1.0,B:1.0)Root:0.0;";
-    let mut species_nodes = parse_newick(species_newick).expect("Failed to parse");
-    let species_root = species_nodes.pop().unwrap();
-    let species_tree = species_root.to_flat_tree();
+    let species_tree = parse_newick(species_newick).expect("Failed to parse");
 
     // Gene tree with ts attributes (should be ignored)
     let gene_xml = r#"<recGeneTree>
@@ -181,7 +177,7 @@ fn test_gene_tree_only_with_ts_attribute() {
     assert!(result.is_ok(), "Should ignore ts attribute");
 
     let rec_tree = result.unwrap();
-    assert_eq!(rec_tree.gene_tree.nodes.len(), 3);
+    assert_eq!(rec_tree.gene_tree.nodes().len(), 3);
 }
 
 /// Test that gene-tree-only parsing validates species names
@@ -189,9 +185,7 @@ fn test_gene_tree_only_with_ts_attribute() {
 fn test_gene_tree_only_missing_species() {
     // Create species tree with limited species
     let species_newick = "(A:1.0,B:1.0)Root:0.0;";
-    let mut species_nodes = parse_newick(species_newick).expect("Failed to parse");
-    let species_root = species_nodes.pop().unwrap();
-    let species_tree = species_root.to_flat_tree();
+    let species_tree = parse_newick(species_newick).expect("Failed to parse");
 
     // Gene tree referencing non-existent species "C"
     let gene_xml = r#"<recGeneTree>
