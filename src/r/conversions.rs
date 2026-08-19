@@ -136,8 +136,7 @@ fn derive_missing_depth(idx: usize, nodes: &mut [FlatNode], visiting: &mut [bool
     Ok(nodes[idx].depth.unwrap_or(depth))
 }
 
-pub(crate) fn rlist_to_flattree(list: &List) -> Result<FlatTree> {
-    let columns = RFlatTreeColumns::from_list(list)?;
+fn flattree_from_columns(columns: RFlatTreeColumns, derive_depths: bool) -> Result<FlatTree> {
     let node_count = columns.len();
     let mut nodes: Vec<FlatNode> = (0..node_count)
         .map(|i| -> Result<FlatNode> {
@@ -157,7 +156,7 @@ pub(crate) fn rlist_to_flattree(list: &List) -> Result<FlatTree> {
         })
         .collect::<Result<Vec<_>>>()?;
 
-    if nodes.iter().any(|node| node.depth.is_none()) {
+    if derive_depths && nodes.iter().any(|node| node.depth.is_none()) {
         let mut visiting = vec![false; nodes.len()];
         for idx in 0..nodes.len() {
             derive_missing_depth(idx, &mut nodes, &mut visiting)?;
@@ -165,6 +164,10 @@ pub(crate) fn rlist_to_flattree(list: &List) -> Result<FlatTree> {
     }
 
     FlatTree::try_new(nodes, columns.root).map_err(|error| Error::Other(error.to_string()))
+}
+
+pub(crate) fn rlist_to_flattree(list: &List) -> Result<FlatTree> {
+    flattree_from_columns(RFlatTreeColumns::from_list(list)?, true)
 }
 
 // ============================================================================
@@ -318,34 +321,7 @@ pub(crate) fn rlist_to_genetree(
 ) -> Result<(FlatTree, FlatTree, Vec<Option<usize>>, Vec<Event>)> {
     let columns = RReconciliationColumns::from_list(list)?;
     let species_tree = rlist_to_flattree(&columns.species_tree)?;
-    let tree = &columns.tree;
-    let depths = tree
-        .depths
-        .as_ref()
-        .expect("RReconciliationColumns requires depths");
-
-    // Build gene tree
-    let node_count = tree.len();
-    let gene_nodes: Vec<FlatNode> = (0..node_count)
-        .map(|i| -> Result<FlatNode> {
-            Ok(FlatNode {
-                name: tree.names[i].clone(),
-                parent: check_index("parent", tree.parents[i], i, node_count)?,
-                left_child: check_index("left_child", tree.left_children[i], i, node_count)?,
-                right_child: check_index("right_child", tree.right_children[i], i, node_count)?,
-                length: tree.lengths[i],
-                depth: if depths[i].is_na() {
-                    None
-                } else {
-                    Some(depths[i])
-                },
-                bd_event: None,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    let gene_tree = FlatTree::try_new(gene_nodes, tree.root)
-        .map_err(|error| Error::Other(error.to_string()))?;
+    let gene_tree = flattree_from_columns(columns.tree, false)?;
 
     // Build node mapping (find species node index by name)
     let node_mapping: Vec<Option<usize>> = columns
