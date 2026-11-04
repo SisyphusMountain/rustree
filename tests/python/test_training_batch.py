@@ -25,9 +25,9 @@ def _otf_batch(n_gene_trees=N_GENE_TREES):
         sp_seed=42,
         n_gene_trees=n_gene_trees,
         gt_seeds=seeds,
-        lambda_d=0.3,
-        lambda_t=0.2,
-        lambda_l=0.2,
+        lambda_d=[0.3] * n_gene_trees,
+        lambda_t=[0.2] * n_gene_trees,
+        lambda_l=[0.2] * n_gene_trees,
         enable_event=True,
         enable_root=True,
         sample_order="cladewise",
@@ -113,9 +113,9 @@ def test_otf_batch_rejects_mismatched_seed_count():
             sp_seed=42,
             n_gene_trees=4,
             gt_seeds=[1, 2],  # too few
-            lambda_d=0.3,
-            lambda_t=0.2,
-            lambda_l=0.2,
+            lambda_d=[0.3] * 4,
+            lambda_t=[0.2] * 4,
+            lambda_l=[0.2] * 4,
             enable_event=False,
             enable_root=False,
             sample_order="cladewise",
@@ -133,3 +133,28 @@ def test_otf_batch_is_deterministic_for_a_seed():
     b = _otf_batch()
     for key in ("sp_x", "sp_batch", "sp_ptr", "sp_child_ew"):
         assert np.array_equal(a[key], b[key]), f"{key} differs between runs"
+
+
+def test_otf_batch_rejects_rate_lists_of_the_wrong_length():
+    seeds = list(range(1, N_GENE_TREES + 1))
+    with pytest.raises(ValueError, match="lambda_t length"):
+        rustree.build_otf_batch(
+            n_sp=N_SP,
+            lambda_birth=1.0,
+            mu_death=0.3,
+            sp_seed=42,
+            n_gene_trees=N_GENE_TREES,
+            gt_seeds=seeds,
+            lambda_d=[0.3] * N_GENE_TREES,
+            lambda_t=[0.2] * (N_GENE_TREES - 1),
+            lambda_l=[0.2] * N_GENE_TREES,
+            enable_event=True,
+            enable_root=True,
+            sample_order="cladewise",
+            map_coloring_seeds=[10 + s for s in seeds],
+            evt_coloring_seeds=[20 + s for s in seeds],
+            root_coloring_seeds=[30 + s for s in seeds],
+            min_gene_leaves=2,
+            max_gene_nodes=5000,
+            max_retries=50,
+        )

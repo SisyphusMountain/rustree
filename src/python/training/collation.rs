@@ -292,7 +292,8 @@ fn collate_task_tensors(tensors: &[TaskTensors]) -> CollatedTask {
 /// sp_seed : int       Seed for species tree simulation.
 /// n_gene_trees : int  Number of gene trees per batch.
 /// gt_seeds : list\[int\]  Per-gene-tree simulation seeds (length n_gene_trees).
-/// lambda_d/t/l : float  DTL rates for gene tree simulation.
+/// lambda_d/t/l : list\[float\]  Per-gene-tree DTL rates (each of length n_gene_trees):
+///                 slot i is simulated with (lambda_d\[i\], lambda_t\[i\], lambda_l\[i\]).
 /// enable_event : bool   Include evt_* keys in returned dict.
 /// enable_root : bool    Include root_* keys in returned dict.
 /// sample_order : str    "random" or "bottom_up".
@@ -312,9 +313,9 @@ pub fn build_otf_batch(
     sp_seed: u64,
     n_gene_trees: usize,
     gt_seeds: Vec<u64>,
-    lambda_d: f64,
-    lambda_t: f64,
-    lambda_l: f64,
+    lambda_d: Vec<f64>,
+    lambda_t: Vec<f64>,
+    lambda_l: Vec<f64>,
     enable_event: bool,
     enable_root: bool,
     sample_order: &str,
@@ -358,7 +359,19 @@ pub fn build_otf_batch(
             n_gene_trees
         )));
     }
-    validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
+    for (name, rates) in [("lambda_d", &lambda_d), ("lambda_t", &lambda_t), ("lambda_l", &lambda_l)] {
+        if rates.len() != n_gene_trees {
+            return Err(PyValueError::new_err(format!(
+                "{} length {} != n_gene_trees {}",
+                name,
+                rates.len(),
+                n_gene_trees
+            )));
+        }
+    }
+    for i in 0..n_gene_trees {
+        validate_dtl_rates(lambda_d[i], lambda_t[i], lambda_l[i])?;
+    }
 
     // ---- GIL-free section ------------------------------------------------
     // All simulation, tensor building, and collation is pure Rust with no
@@ -393,9 +406,9 @@ pub fn build_otf_batch(
                     let (mut rec_tree, events) = match simulate_dtl_per_species(
                         &extant_sp_arc,
                         extant_sp_arc.root,
-                        lambda_d,
-                        lambda_t,
-                        lambda_l,
+                        lambda_d[i],
+                        lambda_t[i],
+                        lambda_l[i],
                         None,
                         None,
                         false,

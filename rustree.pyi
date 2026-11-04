@@ -249,9 +249,9 @@ def build_otf_batch(
     sp_seed: int,
     n_gene_trees: int,
     gt_seeds: List[int],
-    lambda_d: float,
-    lambda_t: float,
-    lambda_l: float,
+    lambda_d: List[float],
+    lambda_t: List[float],
+    lambda_l: List[float],
     enable_event: bool,
     enable_root: bool,
     sample_order: str,
@@ -277,9 +277,9 @@ def build_otf_batch(
         sp_seed: Seed for species tree simulation.
         n_gene_trees: Number of gene trees per batch.
         gt_seeds: Per-gene-tree simulation seeds (length ``n_gene_trees``).
-        lambda_d: Duplication rate.
-        lambda_t: Transfer rate.
-        lambda_l: Loss rate.
+        lambda_d: Per-gene-tree duplication rates (length ``n_gene_trees``).
+        lambda_t: Per-gene-tree transfer rates (length ``n_gene_trees``).
+        lambda_l: Per-gene-tree loss rates (length ``n_gene_trees``).
         enable_event: Include ``evt_*`` keys in the returned dict.
         enable_root: Include ``root_*`` keys in the returned dict.
         sample_order: ``"random"`` or ``"bottom_up"``.
