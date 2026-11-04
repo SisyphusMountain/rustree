@@ -131,7 +131,8 @@ def test_otf_batch_rejects_mismatched_seed_count():
 def test_otf_batch_is_deterministic_for_a_seed():
     a = _otf_batch()
     b = _otf_batch()
-    for key in ("sp_x", "sp_batch", "sp_ptr", "sp_child_ew"):
+    assert a.keys() == b.keys()
+    for key in a:
         assert np.array_equal(a[key], b[key]), f"{key} differs between runs"
 
 

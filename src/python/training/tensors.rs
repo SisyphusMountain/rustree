@@ -127,7 +127,9 @@ pub(super) fn build_task_tensors_internal(
         last_added_name = Some(g_root_name.clone());
     } else {
         include_root_node = false;
-        let node_list: Vec<String> = g_neighbors_unrooted.keys().cloned().collect();
+        // Sorted so the random draws below depend only on the seed, not on the hash map's iteration order.
+        let mut node_list: Vec<String> = g_neighbors_unrooted.keys().cloned().collect();
+        node_list.sort();
         let n = node_list.len();
         let name_to_idx: HashMap<&str, usize> = node_list
             .iter()
@@ -527,7 +529,9 @@ pub fn build_training_tensors(
     } else {
         include_root_node = false;
         // ---- Inline frontier sampling (sample_gene_coloring) ----
-        let node_list: Vec<String> = g_neighbors_unrooted.keys().cloned().collect();
+        // Sorted so the random draws below depend only on the seed, not on the hash map's iteration order.
+        let mut node_list: Vec<String> = g_neighbors_unrooted.keys().cloned().collect();
+        node_list.sort();
         let n = node_list.len();
         let name_to_idx: HashMap<&str, usize> = node_list
             .iter()
