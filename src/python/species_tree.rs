@@ -64,6 +64,7 @@ impl PySpeciesTree {
         &self,
         rec_trees: Vec<RecTree>,
         all_events: Vec<Vec<DTLEvent>>,
+        abandoned_draws: Vec<usize>,
     ) -> PyGeneForest {
         let gene_trees: Vec<RecTree> = rec_trees
             .into_iter()
@@ -80,6 +81,7 @@ impl PySpeciesTree {
                 Arc::clone(&self.tree),
                 gene_trees,
             ),
+            abandoned_draws,
         }
     }
 
@@ -726,13 +728,20 @@ impl PySpeciesTree {
     }
 
     /// Simulate multiple gene trees efficiently with shared pre-computed data.
-    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    ///
+    /// `max_alive_copies` (required, no default; `None` for no ceiling): abandon a history as soon
+    /// as more than this many gene copies are alive at once. Abandoned histories are left out of
+    /// the returned forest and their draw positions listed in its `abandoned_draws`. Until a
+    /// history passes the ceiling the random stream is consumed as without one, so a batch with no
+    /// abandoned history is identical to the batch without a ceiling. Not with `require_extant`.
+    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, max_alive_copies, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
     fn simulate_dtl_batch(
         &self,
         n: usize,
         lambda_d: f64,
         lambda_t: f64,
         lambda_l: f64,
+        max_alive_copies: Option<usize>,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
         require_extant: bool,
@@ -743,6 +752,27 @@ impl PySpeciesTree {
         let mut rng = init_rng(seed);
 
         let origin_species = self.tree.root;
+        if let Some(ceiling) = max_alive_copies {
+            if require_extant {
+                return Err(PyValueError::new_err(
+                    "max_alive_copies cannot be combined with require_extant=True",
+                ));
+            }
+            let (rec_trees, all_events, abandoned) = crate::dtl::simulate_dtl_batch_with_ceiling(
+                &self.tree,
+                origin_species,
+                lambda_d,
+                lambda_t,
+                lambda_l,
+                transfer_alpha,
+                replacement_transfer,
+                n,
+                ceiling,
+                &mut rng,
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            return Ok(self.wrap_gene_forest(rec_trees, all_events, abandoned));
+        }
         let (rec_trees, all_events) = simulate_dtl_batch(
             &self.tree,
             origin_species,
@@ -757,7 +787,7 @@ impl PySpeciesTree {
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        Ok(self.wrap_gene_forest(rec_trees, all_events))
+        Ok(self.wrap_gene_forest(rec_trees, all_events, Vec::new()))
     }
 
     /// Simulate a gene tree using full branch-specific DTL rates and origination probabilities.
@@ -824,7 +854,7 @@ impl PySpeciesTree {
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        Ok(self.wrap_gene_forest(rec_trees, all_events))
+        Ok(self.wrap_gene_forest(rec_trees, all_events, Vec::new()))
     }
 
     /// Simulate a gene tree using the Zombi-style per-species DTL model.
@@ -890,7 +920,7 @@ impl PySpeciesTree {
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        Ok(self.wrap_gene_forest(rec_trees, all_events))
+        Ok(self.wrap_gene_forest(rec_trees, all_events, Vec::new()))
     }
 
     /// Simulate a gene tree using the per-species model with full branch-specific rates.
@@ -954,7 +984,7 @@ impl PySpeciesTree {
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        Ok(self.wrap_gene_forest(rec_trees, all_events))
+        Ok(self.wrap_gene_forest(rec_trees, all_events, Vec::new()))
     }
 
     /// Create a lazy iterator that generates gene trees one at a time (per-gene-copy model).

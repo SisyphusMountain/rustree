@@ -197,6 +197,36 @@ pub fn simulate_dtl_batch<R: Rng>(
     .collect_all()
 }
 
+/// Simulates multiple gene trees, abandoning each history as soon as more than `max_alive_copies`
+/// gene copies are alive at once; see [`DtlSimIter::collect_with_ceiling`](super::DtlSimIter::collect_with_ceiling).
+/// Returns the finished trees, their events and the draw positions of the abandoned histories.
+pub fn simulate_dtl_batch_with_ceiling<R: Rng>(
+    species_tree: &FlatTree,
+    origin_species: usize,
+    lambda_d: f64,
+    lambda_t: f64,
+    lambda_l: f64,
+    transfer_alpha: Option<f64>,
+    replacement_transfer: Option<f64>,
+    n_simulations: usize,
+    max_alive_copies: usize,
+    rng: &mut R,
+) -> Result<(Vec<RecTree>, Vec<Vec<DTLEvent>>, Vec<usize>), RustreeError> {
+    simulate_dtl_iter(
+        species_tree,
+        origin_species,
+        lambda_d,
+        lambda_t,
+        lambda_l,
+        transfer_alpha,
+        replacement_transfer,
+        n_simulations,
+        false,
+        rng,
+    )?
+    .collect_with_ceiling(max_alive_copies)
+}
+
 /// Simulates multiple gene trees using full per-branch DTL rates and origination probabilities.
 pub fn simulate_dtl_batch_with_branch_rates<R: Rng>(
     species_tree: &FlatTree,

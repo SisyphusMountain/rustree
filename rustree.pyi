@@ -678,6 +678,7 @@ class SpeciesTree:
         lambda_d: float,
         lambda_t: float,
         lambda_l: float,
+        max_alive_copies: Optional[int],
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
@@ -692,6 +693,11 @@ class SpeciesTree:
             lambda_d: Duplication rate per unit time.
             lambda_t: Transfer rate per unit time.
             lambda_l: Loss rate per unit time.
+            max_alive_copies: Required (no default). None: no ceiling. A number: abandon a history
+                as soon as more than this many gene copies are alive at once; abandoned histories
+                are left out of the forest and their draw positions listed in its
+                ``abandoned_draws``. A batch with no abandoned history is identical to the batch
+                without a ceiling. Not with ``require_extant``.
             transfer_alpha: Distance decay for assortative transfers.
             replacement_transfer: Probability of replacement transfer.
             require_extant: If True, only include trees with extant genes.
@@ -1532,6 +1538,12 @@ class GeneForest:
         gene_trees: List[GeneTree],
     ) -> None:
         """Create a new GeneForest from a species tree and list of gene trees."""
+        ...
+
+    @property
+    def abandoned_draws(self) -> List[int]:
+        """Draw positions of the histories ``simulate_dtl_batch`` abandoned at its
+        ``max_alive_copies`` ceiling (not in the forest); empty for any other forest."""
         ...
 
     def __len__(self) -> int:

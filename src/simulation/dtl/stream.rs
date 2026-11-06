@@ -13,7 +13,7 @@ use rand::Rng;
 use std::sync::Arc;
 
 use super::event::DTLEvent;
-use super::gillespie::{simulate_dtl_gillespie, DTLMode};
+use super::gillespie::{simulate_dtl_gillespie, simulate_dtl_gillespie_until, DTLMode};
 use super::utils::count_extant_genes;
 pub(crate) use super::utils::{simulate_dtl_gillespie_prepared, PreparedDtlRuntime};
 use super::DTLConfig;
@@ -153,6 +153,56 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
             all_events.push(events);
         }
         Ok((trees, all_events))
+    }
+
+    /// Run all `n_simulations` histories, abandoning each one as soon as more than
+    /// `max_alive_copies` gene copies are alive at once.
+    ///
+    /// Returns the finished trees and their events, in draw order, and the positions (0-based draw
+    /// numbers) of the abandoned histories. Until a history passes the ceiling, the random stream
+    /// is consumed exactly as by [`collect_all`](Self::collect_all), so a batch with no abandoned
+    /// history gives the same trees as without a ceiling; after an abandoned history the following
+    /// draws of the batch differ. Not available with `require_extant` (an abandoned history would
+    /// have to be redrawn) or with per-branch rates.
+    pub fn collect_with_ceiling(
+        self,
+        max_alive_copies: usize,
+    ) -> Result<(Vec<RecTree>, Vec<Vec<DTLEvent>>, Vec<usize>), RustreeError> {
+        if self.require_extant {
+            return Err(RustreeError::Validation(
+                "a ceiling on alive copies cannot be combined with require_extant".to_string(),
+            ));
+        }
+        if self.config.uses_branch_rates() {
+            return Err(RustreeError::Validation(
+                "a ceiling on alive copies is not implemented with per-branch rates".to_string(),
+            ));
+        }
+        let mut trees = Vec::with_capacity(self.n_simulations);
+        let mut all_events = Vec::with_capacity(self.n_simulations);
+        let mut abandoned = Vec::new();
+        for draw in 0..self.n_simulations {
+            let result = simulate_dtl_gillespie_until(
+                self.mode,
+                &self.species_arc,
+                &self.species_events,
+                &self.depths,
+                &self.contemporaneity,
+                self.lca_depths.as_deref(),
+                self.origin_species,
+                &self.config,
+                Some(max_alive_copies),
+                &mut *self.rng,
+            )?;
+            match result {
+                Some((rec_tree, events)) => {
+                    trees.push(rec_tree);
+                    all_events.push(events);
+                }
+                None => abandoned.push(draw),
+            }
+        }
+        Ok((trees, all_events, abandoned))
     }
 }
 

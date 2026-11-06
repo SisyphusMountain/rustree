@@ -16,9 +16,9 @@ use crate::error::RustreeError;
 
 pub use event::DTLEvent;
 pub use per_gene::{
-    simulate_dtl, simulate_dtl_batch, simulate_dtl_batch_with_branch_rates, simulate_dtl_iter,
-    simulate_dtl_iter_with_branch_rates, simulate_dtl_iter_with_config,
-    simulate_dtl_with_branch_rates,
+    simulate_dtl, simulate_dtl_batch, simulate_dtl_batch_with_branch_rates,
+    simulate_dtl_batch_with_ceiling, simulate_dtl_iter, simulate_dtl_iter_with_branch_rates,
+    simulate_dtl_iter_with_config, simulate_dtl_with_branch_rates,
 };
 pub use per_species::{
     simulate_dtl_per_species, simulate_dtl_per_species_batch,

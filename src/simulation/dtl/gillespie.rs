@@ -146,6 +146,39 @@ pub(crate) fn simulate_dtl_gillespie<R: Rng>(
     config: &DTLConfig,
     rng: &mut R,
 ) -> Result<(RecTree, Vec<DTLEvent>), RustreeError> {
+    simulate_dtl_gillespie_until(
+        mode,
+        species_tree,
+        species_events,
+        depths,
+        contemporaneity,
+        lca_depths,
+        origin_species,
+        config,
+        None,
+        rng,
+    )?
+    .ok_or_else(|| {
+        RustreeError::Simulation("a history without a ceiling cannot be abandoned".to_string())
+    })
+}
+
+/// The Gillespie loop of [`simulate_dtl_gillespie`], abandoning the history as soon as more than
+/// `max_alive_copies` gene copies are alive at once (checked before each event, so the random
+/// stream is consumed exactly as without a ceiling until then). Returns `Ok(None)` for an
+/// abandoned history; with `max_alive_copies = None` it never abandons.
+pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
+    mode: DTLMode,
+    species_tree: &Arc<FlatTree>,
+    species_events: &[TreeEvent],
+    depths: &[f64],
+    contemporaneity: &[Vec<usize>],
+    lca_depths: Option<&[Vec<f64>]>,
+    origin_species: usize,
+    config: &DTLConfig,
+    max_alive_copies: Option<usize>,
+    rng: &mut R,
+) -> Result<Option<(RecTree, Vec<DTLEvent>)>, RustreeError> {
     let transfer_alpha = config.transfer_alpha;
     let replacement_transfer = config.replacement_transfer;
     let origin_species = config.sample_origin(origin_species, rng);
@@ -215,6 +248,9 @@ pub(crate) fn simulate_dtl_gillespie<R: Rng>(
         // Check if all genes are lost
         if state.total_gene_copies() == 0 {
             break;
+        }
+        if max_alive_copies.is_some_and(|ceiling| state.total_gene_copies() > ceiling) {
+            return Ok(None);
         }
 
         let dtl_total_rate =
@@ -373,5 +409,5 @@ pub(crate) fn simulate_dtl_gillespie<R: Rng>(
         origin_species,
         origin_start_time,
     )?;
-    Ok((rec_tree, state.events))
+    Ok(Some((rec_tree, state.events)))
 }

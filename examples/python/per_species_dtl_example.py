@@ -92,6 +92,7 @@ def example_compare_models(species_tree):
     per_gene_trees = species_tree.simulate_dtl_batch(
         n=n_trees,
         lambda_d=lambda_d, lambda_t=lambda_t, lambda_l=lambda_l,
+        max_alive_copies=None,
         seed=456
     )
     per_species_trees = species_tree.simulate_dtl_per_species_batch(

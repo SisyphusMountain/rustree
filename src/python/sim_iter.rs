@@ -225,6 +225,7 @@ impl PyDtlSimIter {
                 Arc::clone(&self.species_arc),
                 trees,
             ),
+            abandoned_draws: Vec::new(),
         })
     }
 

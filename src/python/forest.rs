@@ -34,6 +34,9 @@ use super::{PyEventCounts, PyGeneTree, PyReconciliationStatistics, PySpeciesTree
 #[derive(Clone)]
 pub struct PyGeneForest {
     pub(crate) forest: crate::node::gene_forest::GeneForest,
+    /// Draw positions of the histories abandoned by `simulate_dtl_batch`'s `max_alive_copies`
+    /// ceiling (not in the forest); empty for every other forest.
+    pub(crate) abandoned_draws: Vec<usize>,
 }
 
 #[pymethods]
@@ -53,7 +56,16 @@ impl PyGeneForest {
 
         Ok(PyGeneForest {
             forest: crate::node::gene_forest::GeneForest::from_rec_trees(species_arc, rec_trees),
+            abandoned_draws: Vec::new(),
         })
+    }
+
+    /// Draw positions (0-based) of the histories that `simulate_dtl_batch` abandoned because more
+    /// than `max_alive_copies` gene copies were alive at once. They are not in the forest: the
+    /// forest holds the other draws, in draw order. Empty for a forest made any other way.
+    #[getter]
+    fn abandoned_draws(&self) -> Vec<usize> {
+        self.abandoned_draws.clone()
     }
 
     /// Number of gene trees in the forest.
@@ -112,7 +124,10 @@ impl PyGeneForest {
             .forest
             .sample_extant()
             .map_err(|e| PyValueError::new_err(format!("Failed to sample extant: {}", e)))?;
-        Ok(PyGeneForest { forest: sampled })
+        Ok(PyGeneForest {
+            forest: sampled,
+            abandoned_draws: Vec::new(),
+        })
     }
 
     /// Prune the forest to match a target species tree.
@@ -124,7 +139,10 @@ impl PyGeneForest {
             .forest
             .prune_to_species_tree(&target.tree)
             .map_err(|e| PyValueError::new_err(format!("Failed to prune: {}", e)))?;
-        Ok(PyGeneForest { forest: pruned })
+        Ok(PyGeneForest {
+            forest: pruned,
+            abandoned_draws: Vec::new(),
+        })
     }
 
     /// Sample leaves and filter all trees accordingly.
@@ -136,7 +154,10 @@ impl PyGeneForest {
             .forest
             .sample_leaves(&names)
             .map_err(|e| PyValueError::new_err(format!("Failed to sample: {}", e)))?;
-        Ok(PyGeneForest { forest: sampled })
+        Ok(PyGeneForest {
+            forest: sampled,
+            abandoned_draws: Vec::new(),
+        })
     }
 
     /// Reconcile the gene forest with ALERax.

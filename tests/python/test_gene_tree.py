@@ -134,20 +134,20 @@ def test_simulate_dtl_different_seeds():
 def test_simulate_dtl_batch_returns_correct_count():
     """Test that batch returns the requested number of trees."""
     n = 10
-    trees = SP_TREE.simulate_dtl_batch(n, 0.5, 0.2, 0.3, seed=6000)
+    trees = SP_TREE.simulate_dtl_batch(n, 0.5, 0.2, 0.3, max_alive_copies=None, seed=6000)
     assert len(trees) == n, f"Batch should return exactly {n} trees, got {len(trees)}"
 
 
 def test_simulate_dtl_batch_single():
     """Test batch with n=1."""
-    trees = SP_TREE.simulate_dtl_batch(1, 0.5, 0.2, 0.3, seed=6100)
+    trees = SP_TREE.simulate_dtl_batch(1, 0.5, 0.2, 0.3, max_alive_copies=None, seed=6100)
     assert len(trees) == 1, "Batch with n=1 should return exactly 1 tree"
 
 
 def test_simulate_dtl_batch_large():
     """Test batch with larger number of trees."""
     n = 50
-    trees = SP_TREE.simulate_dtl_batch(n, 0.3, 0.1, 0.2, seed=6200)
+    trees = SP_TREE.simulate_dtl_batch(n, 0.3, 0.1, 0.2, max_alive_copies=None, seed=6200)
     assert len(trees) == n, f"Batch should return exactly {n} trees"
     # Verify each tree is valid
     for i, gt in enumerate(trees):
@@ -157,7 +157,7 @@ def test_simulate_dtl_batch_large():
 def test_simulate_dtl_batch_require_extant_true():
     """Test require_extant=True in batch mode."""
     # Moderate loss rate: exercises the retry path without risk of infinite loop
-    trees = SP_TREE.simulate_dtl_batch(5, 0.1, 0.0, 0.1, require_extant=True, seed=6300)
+    trees = SP_TREE.simulate_dtl_batch(5, 0.1, 0.0, 0.1, max_alive_copies=None, require_extant=True, seed=6300)
     for i, gt in enumerate(trees):
         assert gt.num_extant() >= 1, f"Tree {i} should have at least 1 extant gene with require_extant=True"
 
@@ -165,7 +165,7 @@ def test_simulate_dtl_batch_require_extant_true():
 def test_simulate_dtl_batch_require_extant_false():
     """Test require_extant=False in batch mode allows 0 extant trees."""
     # Very high loss rate
-    trees = SP_TREE.simulate_dtl_batch(50, 0.01, 0.0, 5.0, require_extant=False, seed=6400)
+    trees = SP_TREE.simulate_dtl_batch(50, 0.01, 0.0, 5.0, max_alive_copies=None, require_extant=False, seed=6400)
     zero_count = sum(1 for gt in trees if gt.num_extant() == 0)
     # With high loss, we expect some trees with 0 extant genes
     assert zero_count >= 0, "Zero extant count is valid"
@@ -173,8 +173,8 @@ def test_simulate_dtl_batch_require_extant_false():
 
 def test_simulate_dtl_batch_transfer_alpha():
     """Test transfer_alpha in batch mode."""
-    trees_uniform = SP_TREE.simulate_dtl_batch(10, 0.1, 0.5, 0.1, transfer_alpha=None, seed=6500)
-    trees_assort = SP_TREE.simulate_dtl_batch(10, 0.1, 0.5, 0.1, transfer_alpha=2.0, seed=6500)
+    trees_uniform = SP_TREE.simulate_dtl_batch(10, 0.1, 0.5, 0.1, max_alive_copies=None, transfer_alpha=None, seed=6500)
+    trees_assort = SP_TREE.simulate_dtl_batch(10, 0.1, 0.5, 0.1, max_alive_copies=None, transfer_alpha=2.0, seed=6500)
 
     assert len(trees_uniform) == 10, "Uniform batch should have 10 trees"
     assert len(trees_assort) == 10, "Assortative batch should have 10 trees"
@@ -182,12 +182,53 @@ def test_simulate_dtl_batch_transfer_alpha():
 
 def test_simulate_dtl_batch_reproducibility():
     """Test batch reproducibility with seed."""
-    trees1 = SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, seed=6600)
-    trees2 = SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, seed=6600)
+    trees1 = SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, max_alive_copies=None, seed=6600)
+    trees2 = SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, max_alive_copies=None, seed=6600)
 
     assert len(trees1) == len(trees2), "Same seed should produce same batch size"
     for i in range(len(trees1)):
         assert trees1[i].to_newick() == trees2[i].to_newick(), f"Tree {i} should be identical with same seed"
+
+
+def test_simulate_dtl_batch_requires_max_alive_copies():
+    """max_alive_copies has no default: leaving it out is an error."""
+    try:
+        SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, seed=6600)
+    except TypeError:
+        return
+    raise AssertionError("simulate_dtl_batch accepted a call without max_alive_copies")
+
+
+def test_simulate_dtl_batch_ceiling_never_reached_changes_nothing():
+    """A ceiling no history reaches gives exactly the batch without a ceiling."""
+    plain = SP_TREE.simulate_dtl_batch(20, 0.3, 0.1, 0.2, max_alive_copies=None, seed=6700)
+    capped = SP_TREE.simulate_dtl_batch(20, 0.3, 0.1, 0.2, max_alive_copies=10**9, seed=6700)
+    assert capped.abandoned_draws == [] and plain.abandoned_draws == []
+    assert [t.to_newick() for t in capped] == [t.to_newick() for t in plain]
+
+
+def test_simulate_dtl_batch_ceiling_abandons_large_histories():
+    """With a low ceiling at a high growth rate, some histories are abandoned; the kept ones are in
+    draw order, the draws before the first abandoned one equal the batch without a ceiling, and no
+    kept tree has more extant copies than the ceiling."""
+    n, ceiling = 40, 60
+    plain = SP_TREE.simulate_dtl_batch(n, 0.8, 0.3, 0.1, max_alive_copies=None, seed=6800)
+    capped = SP_TREE.simulate_dtl_batch(n, 0.8, 0.3, 0.1, max_alive_copies=ceiling, seed=6800)
+    abandoned = capped.abandoned_draws
+    assert 0 < len(abandoned) < n, f"expected some but not all draws abandoned, got {len(abandoned)}"
+    assert abandoned == sorted(set(abandoned)) and all(0 <= a < n for a in abandoned)
+    assert len(capped) + len(abandoned) == n
+    first = abandoned[0]
+    assert [capped[i].to_newick() for i in range(first)] == [plain[i].to_newick() for i in range(first)]
+    assert all(t.num_extant() <= ceiling for t in capped)
+
+
+def test_simulate_dtl_batch_ceiling_refuses_require_extant():
+    try:
+        SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, max_alive_copies=100, require_extant=True, seed=6900)
+    except ValueError:
+        return
+    raise AssertionError("a ceiling with require_extant=True should be refused")
 
 
 # =============================================================================
