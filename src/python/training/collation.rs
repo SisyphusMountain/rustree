@@ -327,8 +327,6 @@ pub fn build_otf_batch(
     max_retries: usize,
 ) -> PyResult<PyObject> {
     use crate::node::TraversalOrder;
-    use numpy::PyArray1;
-    use pyo3::types::PyDict;
 
     // Validate
     if gt_seeds.len() != n_gene_trees {
@@ -476,7 +474,7 @@ pub fn build_otf_batch(
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        // 3. Species tree tensors (computed once, replicated B times during collation)
+        // 3. Species names in pre-order and the single-copy species edges
         let sp_preorder: Vec<usize> = extant_sp_arc
             .iter_indices(TraversalOrder::PreOrder)
             .collect();
@@ -484,32 +482,17 @@ pub fn build_otf_batch(
             .iter()
             .map(|&i| extant_sp_arc.nodes[i].name.clone())
             .collect();
-
-        let mut sp_name_to_id: HashMap<String, i32> = HashMap::new();
         let mut sp_name_to_idx_map: HashMap<String, usize> = HashMap::new();
         for (i, name) in species_names.iter().enumerate() {
-            sp_name_to_id.insert(name.clone(), (i + 1) as i32);
             sp_name_to_idx_map.insert(name.clone(), i);
         }
-
-        let x_sp_single: Vec<i32> = species_names
-            .iter()
-            .map(|name| sp_name_to_id[name])
-            .collect();
-
-        let mut sp_child_src_s: Vec<i32> = Vec::new();
-        let mut sp_child_dst_s: Vec<i32> = Vec::new();
-        let mut sp_parent_src_s: Vec<i32> = Vec::new();
-        let mut sp_parent_dst_s: Vec<i32> = Vec::new();
+        let mut edges = SpeciesEdges::default();
         for &idx in &sp_preorder {
             let node = &extant_sp_arc.nodes[idx];
             let pi = sp_name_to_idx_map[&node.name] as i32;
             for child in [node.left_child, node.right_child].into_iter().flatten() {
                 let ci = sp_name_to_idx_map[&extant_sp_arc.nodes[child].name] as i32;
-                sp_child_src_s.push(pi);
-                sp_child_dst_s.push(ci);
-                sp_parent_src_s.push(ci);
-                sp_parent_dst_s.push(pi);
+                edges.push(pi, ci);
             }
         }
 
@@ -519,123 +502,305 @@ pub fn build_otf_batch(
             .map(extract_base_sample_internal)
             .collect::<Result<Vec<_>, _>>()?;
 
-        // 5. Build task tensors (parallel -- each sample has its own seed/RNG)
-        let map_tensors: Vec<TaskTensors> = base_samples
-            .par_iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let mut rng = StdRng::seed_from_u64(map_coloring_seeds[i]);
-                build_task_tensors_internal(s, &sp_name_to_id, &mut rng, false, false, sample_order)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let evt_tensors: Vec<TaskTensors> = if enable_event {
-            base_samples
-                .par_iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    let mut rng = StdRng::seed_from_u64(evt_coloring_seeds[i]);
-                    build_task_tensors_internal(
-                        s,
-                        &sp_name_to_id,
-                        &mut rng,
-                        true,
-                        false,
-                        sample_order,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        } else {
-            Vec::new()
-        };
-
-        let root_tensors: Vec<TaskTensors> = if enable_root {
-            base_samples
-                .par_iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    let mut rng = StdRng::seed_from_u64(root_coloring_seeds[i]);
-                    build_task_tensors_internal(
-                        s,
-                        &sp_name_to_id,
-                        &mut rng,
-                        false,
-                        true,
-                        sample_order,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        } else {
-            Vec::new()
-        };
-
-        // 6. Compute species GCN norm once on single-tree edges, then replicate B times
-        let (sp_child_norm_src_s, sp_child_norm_dst_s, sp_child_ew_s) =
-            gcn_norm_internal(&sp_child_src_s, &sp_child_dst_s, n_sp_nodes);
-        let (sp_parent_norm_src_s, sp_parent_norm_dst_s, sp_parent_ew_s) =
-            gcn_norm_internal(&sp_parent_src_s, &sp_parent_dst_s, n_sp_nodes);
-
-        let b = n_gene_trees;
-        let ReplicatedSpeciesTensors {
-            sp_x,
-            sp_child_src,
-            sp_child_dst,
-            sp_child_ew,
-            sp_parent_src,
-            sp_parent_dst,
-            sp_parent_ew,
-            sp_batch,
-            sp_sizes,
-            sp_ptr,
-        } = replicate_species_tensors(
-            b,
-            n_sp_nodes,
-            &x_sp_single,
-            &sp_child_norm_src_s,
-            &sp_child_norm_dst_s,
-            &sp_child_ew_s,
-            &sp_parent_norm_src_s,
-            &sp_parent_norm_dst_s,
-            &sp_parent_ew_s,
-        );
-
-        // Compute species varlen attention metadata
-        let (cu_sp, max_sp) = compute_varlen_metadata(&sp_sizes);
-
-        // 7. Collate task tensors (includes gene GCN norm + varlen metadata)
-        let map_c = collate_task_tensors(&map_tensors);
-        let evt_c = if enable_event {
-            Some(collate_task_tensors(&evt_tensors))
-        } else {
-            None
-        };
-        let root_c = if enable_root {
-            Some(collate_task_tensors(&root_tensors))
-        } else {
-            None
-        };
-
-        Ok((
-            sp_x,
-            sp_child_src,
-            sp_child_dst,
-            sp_child_ew,
-            sp_parent_src,
-            sp_parent_dst,
-            sp_parent_ew,
-            sp_ptr,
-            sp_sizes,
-            sp_batch,
-            cu_sp,
-            max_sp,
-            map_c,
-            evt_c,
-            root_c,
-        ))
+        assemble_batch(
+            &species_names,
+            &edges,
+            &base_samples,
+            &map_coloring_seeds,
+            &evt_coloring_seeds,
+            &root_coloring_seeds,
+            enable_event,
+            enable_root,
+            sample_order,
+        )
     });
     // ---- End GIL-free section --------------------------------------------
 
-    let (
+    let batch = result_or_err.map_err(PyValueError::new_err)?;
+    batch_to_py_dict(py, &batch)
+}
+
+/// Build a training batch from given base samples, in exactly the format of `build_otf_batch`.
+///
+/// For gene trees simulated elsewhere (e.g. by another simulator): each base sample is the
+/// dict `create_training_sample_from_sim` returns for one reconciled gene tree. Everything
+/// `build_otf_batch` does after its simulation is shared: task tensors with the given
+/// per-sample seeds, species tensors replicated once per sample, GCN normalization, varlen
+/// metadata. So a batch built from the samples `build_otf_batch` simulated, with the same
+/// seeds, equals its own batch array by array.
+///
+/// Parameters
+/// ----------
+/// base_samples : list\[dict\]   One base sample per gene tree, all on the same species tree
+///                 (same `species_names` in the same order, same `sp_children`).
+/// enable_event : bool   Include evt_* keys in returned dict.
+/// enable_root : bool    Include root_* keys in returned dict.
+/// sample_order : str    "random" or "bottom_up".
+/// map/evt/root_coloring_seeds : list\[int\]  Per-sample RNG seeds for tensor construction
+///                 (evt only read with enable_event, root only with enable_root).
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (base_samples, enable_event, enable_root, sample_order, map_coloring_seeds, evt_coloring_seeds, root_coloring_seeds))]
+#[allow(clippy::too_many_arguments)]
+pub fn build_batch_from_samples(
+    py: Python,
+    base_samples: Vec<Bound<'_, pyo3::types::PyDict>>,
+    enable_event: bool,
+    enable_root: bool,
+    sample_order: &str,
+    map_coloring_seeds: Vec<u64>,
+    evt_coloring_seeds: Vec<u64>,
+    root_coloring_seeds: Vec<u64>,
+) -> PyResult<PyObject> {
+    let n = base_samples.len();
+    if n == 0 {
+        return Err(PyValueError::new_err("build_batch_from_samples: no base samples"));
+    }
+    for (name, seeds, used) in [
+        ("map_coloring_seeds", &map_coloring_seeds, true),
+        ("evt_coloring_seeds", &evt_coloring_seeds, enable_event),
+        ("root_coloring_seeds", &root_coloring_seeds, enable_root),
+    ] {
+        if used && seeds.len() != n {
+            return Err(PyValueError::new_err(format!(
+                "{} length {} != number of base samples {}",
+                name,
+                seeds.len(),
+                n
+            )));
+        }
+    }
+    let parsed: Vec<RustBaseSample> = base_samples
+        .iter()
+        .map(parse_base_sample_dict)
+        .collect::<PyResult<Vec<_>>>()?;
+    let species_names = parsed[0].species_names.clone();
+    let sp_children = &parsed[0].sp_children;
+    for (i, s) in parsed.iter().enumerate().skip(1) {
+        if s.species_names != species_names || &s.sp_children != sp_children {
+            return Err(PyValueError::new_err(format!(
+                "build_batch_from_samples: base sample {} is on another species tree than sample 0",
+                i
+            )));
+        }
+    }
+    let mut sp_name_to_idx: HashMap<&str, usize> = HashMap::new();
+    for (i, name) in species_names.iter().enumerate() {
+        if sp_name_to_idx.insert(name.as_str(), i).is_some() {
+            return Err(PyValueError::new_err(format!(
+                "build_batch_from_samples: species name '{}' appears twice",
+                name
+            )));
+        }
+    }
+    // Same edge order as build_otf_batch: parents in pre-order, each parent's children in order.
+    let mut edges = SpeciesEdges::default();
+    for name in &species_names {
+        if let Some(children) = sp_children.get(name) {
+            for child in children {
+                let ci = *sp_name_to_idx.get(child.as_str()).ok_or_else(|| {
+                    PyValueError::new_err(format!(
+                        "build_batch_from_samples: child '{}' of species '{}' is not a species node",
+                        child, name
+                    ))
+                })?;
+                edges.push(sp_name_to_idx[name.as_str()] as i32, ci as i32);
+            }
+        }
+    }
+    if edges.child_src.len() + 1 != species_names.len() {
+        return Err(PyValueError::new_err(format!(
+            "build_batch_from_samples: {} species edges for {} species nodes (a tree has one fewer)",
+            edges.child_src.len(),
+            species_names.len()
+        )));
+    }
+    let sample_order_owned = sample_order.to_owned();
+    let result_or_err = py.allow_threads(move || {
+        assemble_batch(
+            &species_names,
+            &edges,
+            &parsed,
+            &map_coloring_seeds,
+            &evt_coloring_seeds,
+            &root_coloring_seeds,
+            enable_event,
+            enable_root,
+            &sample_order_owned,
+        )
+    });
+    let batch = result_or_err.map_err(PyValueError::new_err)?;
+    batch_to_py_dict(py, &batch)
+}
+
+/// The single-copy edges of the species tree: child edges (parent -> child) and
+/// parent edges (child -> parent), in the order they are pushed.
+#[derive(Default)]
+struct SpeciesEdges {
+    child_src: Vec<i32>,
+    child_dst: Vec<i32>,
+    parent_src: Vec<i32>,
+    parent_dst: Vec<i32>,
+}
+
+impl SpeciesEdges {
+    fn push(&mut self, parent: i32, child: i32) {
+        self.child_src.push(parent);
+        self.child_dst.push(child);
+        self.parent_src.push(child);
+        self.parent_dst.push(parent);
+    }
+}
+
+/// A whole training batch (species tensors replicated once per gene tree, and the
+/// collated tensors of each task), before it is written to a Python dict.
+struct AssembledBatch {
+    sp_x: Vec<i32>,
+    sp_child_src: Vec<i32>,
+    sp_child_dst: Vec<i32>,
+    sp_child_ew: Vec<f32>,
+    sp_parent_src: Vec<i32>,
+    sp_parent_dst: Vec<i32>,
+    sp_parent_ew: Vec<f32>,
+    sp_ptr: Vec<i32>,
+    sp_sizes: Vec<i32>,
+    sp_batch: Vec<i32>,
+    cu_sp: Vec<i32>,
+    max_sp: i32,
+    map_c: CollatedTask,
+    evt_c: Option<CollatedTask>,
+    root_c: Option<CollatedTask>,
+}
+
+/// Build the task tensors of every base sample and collate them with the species
+/// tensors into one batch: the part of `build_otf_batch` after its simulation,
+/// shared with `build_batch_from_samples`. `species_names` are the species nodes in
+/// pre-order (species id = position + 1); `edges` the single-copy species edges.
+/// Pure Rust: call it with the GIL released.
+#[allow(clippy::too_many_arguments)]
+fn assemble_batch(
+    species_names: &[String],
+    edges: &SpeciesEdges,
+    base_samples: &[RustBaseSample],
+    map_coloring_seeds: &[u64],
+    evt_coloring_seeds: &[u64],
+    root_coloring_seeds: &[u64],
+    enable_event: bool,
+    enable_root: bool,
+    sample_order: &str,
+) -> Result<AssembledBatch, String> {
+    let n_sp_nodes = species_names.len();
+    let n_gene_trees = base_samples.len();
+    let mut sp_name_to_id: HashMap<String, i32> = HashMap::new();
+    for (i, name) in species_names.iter().enumerate() {
+        sp_name_to_id.insert(name.clone(), (i + 1) as i32);
+    }
+    let x_sp_single: Vec<i32> = species_names
+        .iter()
+        .map(|name| sp_name_to_id[name])
+        .collect();
+    let sp_child_src_s = &edges.child_src;
+    let sp_child_dst_s = &edges.child_dst;
+    let sp_parent_src_s = &edges.parent_src;
+    let sp_parent_dst_s = &edges.parent_dst;
+
+    // 5. Build task tensors (parallel -- each sample has its own seed/RNG)
+    let map_tensors: Vec<TaskTensors> = base_samples
+        .par_iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut rng = StdRng::seed_from_u64(map_coloring_seeds[i]);
+            build_task_tensors_internal(s, &sp_name_to_id, &mut rng, false, false, sample_order)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let evt_tensors: Vec<TaskTensors> = if enable_event {
+        base_samples
+            .par_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let mut rng = StdRng::seed_from_u64(evt_coloring_seeds[i]);
+                build_task_tensors_internal(
+                    s,
+                    &sp_name_to_id,
+                    &mut rng,
+                    true,
+                    false,
+                    sample_order,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+
+    let root_tensors: Vec<TaskTensors> = if enable_root {
+        base_samples
+            .par_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let mut rng = StdRng::seed_from_u64(root_coloring_seeds[i]);
+                build_task_tensors_internal(
+                    s,
+                    &sp_name_to_id,
+                    &mut rng,
+                    false,
+                    true,
+                    sample_order,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
+
+    // 6. Compute species GCN norm once on single-tree edges, then replicate B times
+    let (sp_child_norm_src_s, sp_child_norm_dst_s, sp_child_ew_s) =
+        gcn_norm_internal(&sp_child_src_s, &sp_child_dst_s, n_sp_nodes);
+    let (sp_parent_norm_src_s, sp_parent_norm_dst_s, sp_parent_ew_s) =
+        gcn_norm_internal(&sp_parent_src_s, &sp_parent_dst_s, n_sp_nodes);
+
+    let b = n_gene_trees;
+    let ReplicatedSpeciesTensors {
+        sp_x,
+        sp_child_src,
+        sp_child_dst,
+        sp_child_ew,
+        sp_parent_src,
+        sp_parent_dst,
+        sp_parent_ew,
+        sp_batch,
+        sp_sizes,
+        sp_ptr,
+    } = replicate_species_tensors(
+        b,
+        n_sp_nodes,
+        &x_sp_single,
+        &sp_child_norm_src_s,
+        &sp_child_norm_dst_s,
+        &sp_child_ew_s,
+        &sp_parent_norm_src_s,
+        &sp_parent_norm_dst_s,
+        &sp_parent_ew_s,
+    );
+
+    // Compute species varlen attention metadata
+    let (cu_sp, max_sp) = compute_varlen_metadata(&sp_sizes);
+
+    // 7. Collate task tensors (includes gene GCN norm + varlen metadata)
+    let map_c = collate_task_tensors(&map_tensors);
+    let evt_c = if enable_event {
+        Some(collate_task_tensors(&evt_tensors))
+    } else {
+        None
+    };
+    let root_c = if enable_root {
+        Some(collate_task_tensors(&root_tensors))
+    } else {
+        None
+    };
+
+    Ok(AssembledBatch {
         sp_x,
         sp_child_src,
         sp_child_dst,
@@ -651,9 +816,32 @@ pub fn build_otf_batch(
         map_c,
         evt_c,
         root_c,
-    ) = result_or_err.map_err(PyValueError::new_err)?;
+    })
+}
 
-    // 8. Build result dict of numpy arrays
+/// Write an assembled batch as the flat dict of numpy arrays `build_otf_batch` returns.
+#[cfg(feature = "python")]
+fn batch_to_py_dict(py: Python, batch: &AssembledBatch) -> PyResult<PyObject> {
+    use numpy::PyArray1;
+    use pyo3::types::PyDict;
+    let AssembledBatch {
+        sp_x,
+        sp_child_src,
+        sp_child_dst,
+        sp_child_ew,
+        sp_parent_src,
+        sp_parent_dst,
+        sp_parent_ew,
+        sp_ptr,
+        sp_sizes,
+        sp_batch,
+        cu_sp,
+        max_sp,
+        map_c,
+        evt_c,
+        root_c,
+    } = batch;
+
     let result = PyDict::new(py);
 
     let edge_2d = |src: &[i32], dst: &[i32], name: &str| -> PyResult<PyObject> {
@@ -684,7 +872,7 @@ pub fn build_otf_batch(
     result.set_item("sp_sizes", PyArray1::from_slice(py, &sp_sizes))?;
     result.set_item("sp_batch", PyArray1::from_slice(py, &sp_batch))?;
     result.set_item("cu_sp", PyArray1::from_slice(py, &cu_sp))?;
-    result.set_item("max_sp", max_sp)?;
+    result.set_item("max_sp", *max_sp)?;
 
     // Helper: write one collated task into result dict under a given prefix
     let write_task = |c: &CollatedTask, prefix: &str| -> PyResult<()> {
@@ -764,11 +952,11 @@ pub fn build_otf_batch(
         Ok(())
     };
 
-    write_task(&map_c, "map")?;
-    if let Some(ref c) = evt_c {
+    write_task(map_c, "map")?;
+    if let Some(c) = evt_c.as_ref() {
         write_task(c, "evt")?;
     }
-    if let Some(ref c) = root_c {
+    if let Some(c) = root_c.as_ref() {
         write_task(c, "root")?;
     }
 

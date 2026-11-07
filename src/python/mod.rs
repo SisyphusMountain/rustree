@@ -175,6 +175,7 @@ fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(training::build_training_tensors, m)?)?;
     m.add_function(wrap_pyfunction!(training::build_otf_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(training::build_batch_from_samples, m)?)?;
     m.add_function(wrap_pyfunction!(training::compute_gcn_norm, m)?)?;
     m.add_function(wrap_pyfunction!(training::build_inference_batch, m)?)?;
     m.add_function(wrap_pyfunction!(training::from_reconciliation, m)?)?;

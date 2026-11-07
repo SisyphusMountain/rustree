@@ -7,7 +7,9 @@ mod collation;
 mod extraction;
 mod tensors;
 
-pub use collation::{build_inference_batch, build_otf_batch, compute_gcn_norm};
+pub use collation::{
+    build_batch_from_samples, build_inference_batch, build_otf_batch, compute_gcn_norm,
+};
 pub use extraction::{
     create_training_sample, create_training_sample_from_sim, from_reconciliation,
     from_reconciliation_with_tree,
