@@ -9,7 +9,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rustree::dtl::{
     count_events, count_extant_genes, save_events_to_csv, simulate_dtl, simulate_dtl_per_species,
-    simulate_dtl_with_branch_rates, BranchDTLRates,
+    simulate_dtl_with_branch_rates, BranchDTLRates, DTLEvent,
 };
 use rustree::newick::parse_newick;
 use rustree::node::FlatTree;
@@ -616,4 +616,50 @@ fn test_replacement_none_backward_compatible() {
         events1, events2,
         "None and Some(0.0) should produce identical results"
     );
+}
+
+#[test]
+fn test_transfer_left_child_in_donor_right_child_in_recipient() {
+    // The convention documented on RecTree::transfer_recipient: at a transfer the left child is the copy that stays
+    // in the donor (the node's own species) and the right child the copy that lands in the recipient.
+    let mut species_tree = parse_tree("((A:1,B:1)AB:1,(C:1,D:1)CD:1)root:0;");
+    species_tree.assign_depths();
+    let mut rng = StdRng::seed_from_u64(7);
+    let mut transfers = 0;
+    for _ in 0..50 {
+        let (mut rec_tree, events) = simulate_dtl(
+            &species_tree,
+            species_tree.root,
+            0.2,
+            1.0,
+            0.3,
+            None,
+            None,
+            false,
+            &mut rng,
+        )
+        .unwrap();
+        rec_tree.set_dtl_events(events.clone());
+        for event in &events {
+            if let DTLEvent::Transfer {
+                gene_id,
+                from_species,
+                to_species,
+                donor_child,
+                recipient_child,
+                ..
+            } = event
+            {
+                let node = &rec_tree.gene_tree.nodes[*gene_id];
+                assert_eq!(node.left_child, Some(*donor_child));
+                assert_eq!(node.right_child, Some(*recipient_child));
+                assert_eq!(rec_tree.node_mapping[*gene_id], Some(*from_species));
+                assert_eq!(rec_tree.node_mapping[*donor_child], Some(*from_species));
+                assert_eq!(rec_tree.node_mapping[*recipient_child], Some(*to_species));
+                assert_eq!(rec_tree.transfer_recipient[*gene_id], Some(*to_species));
+                transfers += 1;
+            }
+        }
+    }
+    assert!(transfers > 20, "only {transfers} transfers drawn");
 }

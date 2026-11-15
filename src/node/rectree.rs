@@ -41,7 +41,31 @@ pub struct RecTree {
     pub event_mapping: Vec<Event>,
     /// Detailed DTL events from simulation (if available).
     /// `None` for trees parsed from files or after sampling operations.
+    /// Set it with [`set_dtl_events`](Self::set_dtl_events), which also fills `transfer_recipient`.
     pub dtl_events: Option<Vec<DTLEvent>>,
+    /// For each gene tree node that is a transfer, the species tree node the transferred copy landed in (the
+    /// recipient); `None` for the other nodes, and when it is not known (a tree read from a file whose event
+    /// history could not be rebuilt). At a simulated transfer the left child is the copy that stays in the donor
+    /// (the node's own species) and the right child the copy that lands in the recipient
+    /// (`DTLState::handle_transfer`); the recipient is kept here because, once the tree is pruned to some of its
+    /// genes (`sample_extant`), the right child is the next surviving node below, which can lie further down.
+    pub transfer_recipient: Vec<Option<usize>>,
+}
+
+/// The recipient of every transfer in `events`, per gene node of a tree of `nodes` nodes (`RecTree::transfer_recipient`).
+fn recipients_of(events: &[DTLEvent], nodes: usize) -> Vec<Option<usize>> {
+    let mut recipients = vec![None; nodes];
+    for event in events {
+        if let DTLEvent::Transfer {
+            gene_id,
+            to_species,
+            ..
+        } = event
+        {
+            recipients[*gene_id] = Some(*to_species);
+        }
+    }
+    recipients
 }
 
 fn validate_mappings(
@@ -104,12 +128,14 @@ impl RecTree {
     ) -> Result<Self, RustreeError> {
         validate_mappings(&species_tree, &gene_tree, &node_mapping, &event_mapping)?;
 
+        let nodes = gene_tree.nodes.len();
         Ok(RecTree {
             species_tree,
             gene_tree,
             node_mapping,
             event_mapping,
             dtl_events: None,
+            transfer_recipient: vec![None; nodes],
         })
     }
 
@@ -145,13 +171,37 @@ impl RecTree {
     ) -> Result<Self, RustreeError> {
         validate_mappings(&species_tree, &gene_tree, &node_mapping, &event_mapping)?;
 
+        let transfer_recipient = recipients_of(&dtl_events, gene_tree.nodes.len());
         Ok(RecTree {
             species_tree,
             gene_tree,
             node_mapping,
             event_mapping,
             dtl_events: Some(dtl_events),
+            transfer_recipient,
         })
+    }
+
+    /// This tree with `transfer_recipient` replaced: a pruned tree keeps the recipients of the tree it was cut from
+    /// (`remap_transfer_recipients`).
+    ///
+    /// # Panics
+    /// Panics if `recipients` does not have one entry per gene tree node.
+    #[must_use]
+    pub fn with_transfer_recipient(mut self, recipients: Vec<Option<usize>>) -> Self {
+        assert_eq!(
+            recipients.len(),
+            self.gene_tree.nodes.len(),
+            "one recipient entry per gene tree node"
+        );
+        self.transfer_recipient = recipients;
+        self
+    }
+
+    /// Sets `dtl_events`, and `transfer_recipient` from their transfers.
+    pub fn set_dtl_events(&mut self, events: Vec<DTLEvent>) {
+        self.transfer_recipient = recipients_of(&events, self.gene_tree.nodes.len());
+        self.dtl_events = Some(events);
     }
 
     /// Creates a new RecTree, wrapping the species tree in an Arc.
@@ -285,7 +335,7 @@ impl RecTree {
     /// the event history. Call this when downstream code *requires* the events.
     pub fn with_reconstructed_dtl_events(mut self) -> Result<Self, RustreeError> {
         let events = self.reconstruct_dtl_events()?;
-        self.dtl_events = Some(events);
+        self.set_dtl_events(events);
         Ok(self)
     }
 
@@ -300,7 +350,7 @@ impl RecTree {
     /// carry no `dtl_events`, and a warning is logged.
     pub fn with_best_effort_dtl_events(mut self) -> Self {
         match self.reconstruct_dtl_events() {
-            Ok(events) => self.dtl_events = Some(events),
+            Ok(events) => self.set_dtl_events(events),
             Err(e) => {
                 log::warn!(
                     "Parsed reconciliation but could not rebuild its DTL event history, \

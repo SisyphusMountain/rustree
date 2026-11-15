@@ -55,7 +55,7 @@ impl PySpeciesTree {
     /// Attach this species tree and its events to one simulated gene tree.
     fn wrap_gene_tree(&self, mut rec_tree: RecTree, events: Vec<DTLEvent>) -> PyGeneTree {
         rec_tree.species_tree = Arc::clone(&self.tree);
-        rec_tree.dtl_events = Some(events);
+        rec_tree.set_dtl_events(events);
         PyGeneTree { rec_tree }
     }
 
@@ -71,7 +71,7 @@ impl PySpeciesTree {
             .zip(all_events)
             .map(|(mut rec_tree, events)| {
                 rec_tree.species_tree = Arc::clone(&self.tree);
-                rec_tree.dtl_events = Some(events);
+                rec_tree.set_dtl_events(events);
                 rec_tree
             })
             .collect();

@@ -291,12 +291,21 @@ impl GeneForest {
                 &identity,
             )?;
 
-            sampled_trees.push(RecTree::new(
-                Arc::clone(&shared_species),
-                sampled_gene_tree,
-                new_node_mapping,
-                new_event_mapping,
-            ));
+            let recipients = remap_transfer_recipients(
+                &gene_old_to_new,
+                &rt.transfer_recipient,
+                &identity,
+                sampled_gene_tree.nodes.len(),
+            );
+            sampled_trees.push(
+                RecTree::new(
+                    Arc::clone(&shared_species),
+                    sampled_gene_tree,
+                    new_node_mapping,
+                    new_event_mapping,
+                )
+                .with_transfer_recipient(recipients),
+            );
             survivors.push(idx);
         }
 
@@ -343,12 +352,21 @@ fn sample_single_gene_tree(
         species_old_to_new,
     )?;
 
-    Ok(Some(RecTree::new(
-        Arc::clone(shared_species),
-        sampled_gene_tree,
-        new_node_mapping,
-        new_event_mapping,
-    )))
+    let recipients = remap_transfer_recipients(
+        &gene_old_to_new,
+        &rt.transfer_recipient,
+        species_old_to_new,
+        sampled_gene_tree.nodes.len(),
+    );
+    Ok(Some(
+        RecTree::new(
+            Arc::clone(shared_species),
+            sampled_gene_tree,
+            new_node_mapping,
+            new_event_mapping,
+        )
+        .with_transfer_recipient(recipients),
+    ))
 }
 
 /// Find gene tree leaf indices whose species mapping is in the kept set.
@@ -412,6 +430,24 @@ pub fn remap_gene_tree_indices(
     }
 
     Ok((new_node_mapping, new_event_mapping))
+}
+
+/// The `transfer_recipient` of a pruned gene tree (`RecTree::transfer_recipient`): every kept node keeps the
+/// recipient it had in the original tree, renumbered in the pruned species tree (`None` where that species node was
+/// pruned away, as `remap_gene_tree_indices` does for `node_mapping`). `nodes`: the pruned gene tree's node count.
+pub fn remap_transfer_recipients(
+    gene_old_to_new: &[Option<usize>],
+    old_recipients: &[Option<usize>],
+    species_old_to_new: &[Option<usize>],
+    nodes: usize,
+) -> Vec<Option<usize>> {
+    let mut recipients = vec![None; nodes];
+    for (old_idx, new_idx) in gene_old_to_new.iter().enumerate() {
+        if let (Some(new_idx), Some(species)) = (new_idx, old_recipients[old_idx]) {
+            recipients[*new_idx] = species_old_to_new[species];
+        }
+    }
+    recipients
 }
 
 #[cfg(test)]

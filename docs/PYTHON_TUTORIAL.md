@@ -692,9 +692,22 @@ gene_tree.to_csv("/tmp/gene_family.csv")
 # - parent: parent node index (or NaN for root)
 # - left_child, right_child: child indices (or NaN for leaves)
 # - length: branch length
-# - depth: depth from root
+# - depth: time from the species tree's origin, a float at full precision
 # - species_node: mapped species node name
+# - species_node_left, species_node_right: the species nodes of the two children
 # - event: event type (Speciation, Duplication, Transfer, Loss, Leaf)
+# - recipient: for a transfer, the species node the transferred copy landed in
+```
+
+At a transfer, the **left child is the copy that stays in the donor** (the node's own `species_node`) and the
+**right child is the copy that lands in the recipient**. After `sample_extant()` (or any other sampling) a child of
+a kept node is the next surviving node below it, so `species_node_right` can be a species further down than the
+recipient; the `recipient` column keeps the branch the copy landed in.
+
+```python
+extant = gene_tree.sample_extant()
+transfers = extant.to_csv().query("event == 'Transfer'")
+print(transfers[["name", "species_node", "recipient", "species_node_right"]])
 ```
 
 ### SVG Visualization

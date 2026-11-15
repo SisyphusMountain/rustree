@@ -9,7 +9,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use crate::io::rectree_csv::RecTreeColumns;
-use crate::node::{remap_gene_tree_indices, Event, RecTree};
+use crate::node::{remap_gene_tree_indices, remap_transfer_recipients, Event, RecTree};
 use crate::sampling::{
     extract_extant_subtree, extract_induced_subtree, find_leaf_indices_by_names,
     mark_nodes_postorder, NodeMark,
@@ -35,6 +35,7 @@ pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns) -> PyResul
     dict.set_item("species_node_left", &cols.species_node_left)?;
     dict.set_item("species_node_right", &cols.species_node_right)?;
     dict.set_item("event", &cols.event)?;
+    dict.set_item("recipient", &cols.recipient)?;
     let df = pandas.call_method1("DataFrame", (dict,))?;
     Ok(df.into())
 }
@@ -221,13 +222,20 @@ impl PyGeneTree {
         )
         .map_err(PyValueError::new_err)?;
 
+        let recipients = remap_transfer_recipients(
+            &gene_old_to_new,
+            &self.rec_tree.transfer_recipient,
+            &species_old_to_new,
+            sampled_gene_tree.nodes.len(),
+        );
         Ok(PyGeneTree {
             rec_tree: RecTree::new(
                 Arc::new(sampled_species_tree),
                 sampled_gene_tree,
                 new_node_mapping,
                 new_event_mapping,
-            ),
+            )
+            .with_transfer_recipient(recipients),
         })
     }
 
@@ -263,13 +271,20 @@ impl PyGeneTree {
         )
         .map_err(PyValueError::new_err)?;
 
+        let recipients = remap_transfer_recipients(
+            &gene_old_to_new,
+            &self.rec_tree.transfer_recipient,
+            &species_identity,
+            sampled_tree.nodes.len(),
+        );
         Ok(PyGeneTree {
             rec_tree: RecTree::new(
                 Arc::clone(&self.rec_tree.species_tree),
                 sampled_tree,
                 new_node_mapping,
                 new_event_mapping,
-            ),
+            )
+            .with_transfer_recipient(recipients),
         })
     }
 
@@ -340,13 +355,20 @@ impl PyGeneTree {
         )
         .map_err(PyValueError::new_err)?;
 
+        let recipients = remap_transfer_recipients(
+            &gene_old_to_new,
+            &self.rec_tree.transfer_recipient,
+            &species_identity,
+            sampled_tree.nodes.len(),
+        );
         Ok(PyGeneTree {
             rec_tree: RecTree::new(
                 Arc::clone(&self.rec_tree.species_tree),
                 sampled_tree,
                 new_node_mapping,
                 new_event_mapping,
-            ),
+            )
+            .with_transfer_recipient(recipients),
         })
     }
 

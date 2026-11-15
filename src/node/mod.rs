@@ -24,7 +24,7 @@ pub use conversion::{map_by_topology, rename_gene_tree};
 
 // Re-export reconciliation types
 pub use crate::io::rectree_csv::RecTreeColumns;
-pub use gene_forest::{remap_gene_tree_indices, GeneForest};
+pub use gene_forest::{remap_gene_tree_indices, remap_transfer_recipients, GeneForest};
 pub use rectree::{Event, RecTree};
 
 // Re-export XML parsing functions (now in io module)
