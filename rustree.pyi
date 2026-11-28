@@ -1126,7 +1126,10 @@ class GeneTree:
         extant genes.
 
         Raises:
-            ValueError: If no extant genes to sample.
+            ValueError: If no extant genes to sample, or if the gene tree was
+                simulated on a species tree without birth-death annotations
+                (from ``parse_species_tree``), which does not say which species
+                are extinct: use ``sample_by_species_names`` there.
         """
         ...
 
@@ -1268,7 +1271,8 @@ class GeneTree:
         Columns: ``node_id``, ``name``, ``parent``, ``left_child``,
         ``left_child_name``, ``right_child``, ``right_child_name``,
         ``length``, ``depth``, ``species_node``, ``species_node_left``,
-        ``species_node_right``, ``event``.
+        ``species_node_right``, ``event``. ``length`` and ``depth`` are numbers
+        (``depth`` is NaN for a node without one); the other columns are text.
 
         Args:
             filepath: Optional path to save as CSV file.
