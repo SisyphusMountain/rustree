@@ -1,13 +1,21 @@
 [package]
-name = "rustree"
+# Published as rustree-phylo: the name "rustree" is taken on crates.io and PyPI by unrelated
+# projects. The library is still imported as `rustree` (the [lib] name), in Rust and in Python.
+name = "rustree-phylo"
 version = "0.1.0"
 edition = "2021"
 description = "Simulation and analysis of phylogenetic trees: birth-death species trees, duplication/transfer/loss gene family evolution, and reconciliation"
 license = "MIT"
+authors = ["Enzo Marsot"]
 repository = "https://github.com/SisyphusMountain/rustree"
+homepage = "https://github.com/SisyphusMountain/rustree"
+documentation = "https://docs.rs/rustree-phylo"
 readme = "README.md"
 keywords = ["phylogenetics", "bioinformatics", "simulation", "reconciliation"]
 categories = ["science", "simulation"]
+# The published crate holds the library sources and the bench files [[bench]] names; never
+# tests, data or notebooks.
+include = ["/src/**", "/benches/*.rs", "/Cargo.toml", "/README.md", "/LICENSE"]
 
 [lib]
 name = "rustree"

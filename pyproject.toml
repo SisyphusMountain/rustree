@@ -3,17 +3,28 @@ requires = ["maturin>=1.0,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "rustree"
-version = "0.1.0"
-description = "High-performance phylogenetic tree simulation and reconciliation library"
-requires-python = ">=3.8"
+# The distribution is rustree-phylo ("rustree" is taken on PyPI); the module is imported as rustree.
+name = "rustree-phylo"
+dynamic = ["version"]
+description = "Fast simulation of species trees and reconciled gene trees (duplication, transfer, loss)"
+readme = "README.md"
+authors = [{ name = "Enzo Marsot" }]
+requires-python = ">=3.10"
 license = { text = "MIT" }
+dependencies = ["numpy"]
+keywords = ["phylogenetics", "simulation", "reconciliation", "bioinformatics"]
 classifiers = [
+    "License :: OSI Approved :: MIT License",
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
+
+[project.urls]
+Homepage = "https://github.com/SisyphusMountain/rustree"
+Repository = "https://github.com/SisyphusMountain/rustree"
+Issues = "https://github.com/SisyphusMountain/rustree/issues"
 
 [project.optional-dependencies]
 viz = ["matplotlib"]
@@ -21,7 +32,10 @@ dataframe = ["pandas"]
 all = ["matplotlib", "pandas"]
 
 [tool.maturin]
+module-name = "rustree"
 features = ["python"]
+# release builds keep debug symbols for profiling; published wheels do not need them
+strip = true
 
 [tool.pytest.ini_options]
 timeout = 60

@@ -33,25 +33,36 @@ reconciliations against one another, and runs the external
 
 ### Python
 
-Requires [maturin](https://www.maturin.rs/). From a checkout:
+The package is published as `rustree-phylo` (the name `rustree` was already
+taken on PyPI) and imported as `rustree`:
+
+```bash
+pip install rustree-phylo                 # numpy is installed with it
+pip install "rustree-phylo[all]"          # also pandas (tables) and matplotlib (plots)
+```
+
+```python
+import rustree
+```
+
+From a checkout, with [maturin](https://www.maturin.rs/):
 
 ```bash
 pip install maturin
-maturin develop --release --features python
-```
-
-Then `import rustree` works in that environment. `pandas` is needed for the
-methods that return tables and `matplotlib` for the plotting helpers:
-
-```bash
-pip install pandas matplotlib
+maturin develop --release
 ```
 
 ### Rust
 
+The crate is `rustree-phylo` on crates.io; its library is still named `rustree`:
+
 ```toml
 [dependencies]
-rustree = { git = "https://github.com/SisyphusMountain/rustree" }
+rustree-phylo = "0.1"
+```
+
+```rust
+use rustree::dtl::simulate_dtl;
 ```
 
 ### R
@@ -172,7 +183,7 @@ and type checkers show the reference inline.
 cargo test                                  # Rust tests
 cargo clippy --all-targets -- -D warnings   # lints, as CI runs them
 cargo fmt --all                             # formatting, as CI checks it
-pytest tests/python/                        # Python tests (after maturin develop)
+pytest tests/python/                        # Python tests (after maturin develop --release)
 ```
 
 CI runs the Rust suite against three feature sets (none, `python`, `r`), the

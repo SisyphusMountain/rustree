@@ -1,0 +1,156 @@
+# Builds the Python wheels and sdist, then publishes them to PyPI and the Rust
+# crate to crates.io.
+#
+# When it runs:
+#   - on pushing a tag named v* (for example v0.2.0): build and publish;
+#   - by hand from the Actions tab (workflow_dispatch): build only, unless the
+#     "dry_run" box is unticked.  In a dry run the crate goes through
+#     `cargo publish --dry-run` and nothing is uploaded anywhere.
+#
+# What it needs before a real release:
+#   - PyPI: a "trusted publisher" registered on pypi.org for the project
+#     rustree-phylo, pointing at this repository, this workflow file (release.yml)
+#     and the GitHub environment "pypi".  No PyPI token is stored; the upload
+#     authenticates with GitHub's short-lived OIDC identity (id-token: write).
+#   - crates.io: a repository secret CARGO_REGISTRY_TOKEN holding a crates.io
+#     API token with publish rights on the crate rustree-phylo.
+#   - The tag must match `version` in Cargo.toml: the version published is
+#     Cargo.toml's (pyproject.toml takes it from there), not the tag's.
+#
+# One wheel per platform and CPython version (3.10 and up): maturin's
+# --find-interpreter builds for every CPython it finds on the runner.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build everything but publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: Wheel (${{ matrix.platform }} ${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-latest
+            target: x86_64
+            manylinux: "2014"
+          - platform: linux
+            runner: ubuntu-latest
+            target: aarch64
+            manylinux: "2014"
+          # macOS runners are Apple Silicon; the x86_64 wheel is
+          # cross-compiled on the same runner.
+          - platform: macos
+            runner: macos-latest
+            target: x86_64
+            manylinux: ""
+          - platform: macos
+            runner: macos-latest
+            target: aarch64
+            manylinux: ""
+          - platform: windows
+            runner: windows-latest
+            target: x64
+            manylinux: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Linux builds run inside manylinux containers that bring their own
+      # Python; macOS and Windows use the runner's.
+      - uses: actions/setup-python@v5
+        if: matrix.platform != 'linux'
+        with:
+          python-version: |
+            3.10
+            3.11
+            3.12
+            3.13
+
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          # pyproject.toml requires maturin >= 1.9.4; this is the version the
+          # wheel and sdist were last checked with locally.
+          maturin-version: v1.14.1
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --out dist --find-interpreter
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.platform }}-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Source distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: v1.14.1
+          command: sdist
+          args: --out dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [wheels, sdist]
+    # A pushed tag, or a manual run with dry_run unticked.
+    if: github.event_name == 'push' || inputs.dry_run == false
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+    permissions:
+      id-token: write  # trusted publishing: no PyPI token is stored
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+
+  publish-crate:
+    name: Publish to crates.io
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # In a dry run this packages and verify-builds the crate without
+      # uploading it, and needs no token.
+      - name: Publish
+        if: github.event_name == 'push' || inputs.dry_run == false
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+      - name: Publish (dry run)
+        if: github.event_name != 'push' && inputs.dry_run != false
+        run: cargo publish --locked --dry-run
