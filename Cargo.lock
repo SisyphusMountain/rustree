@@ -793,7 +793,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustree"
+name = "rustree-phylo"
 version = "0.1.0"
 dependencies = [
  "criterion",
