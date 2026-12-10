@@ -30,14 +30,8 @@ pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns) -> PyResul
     dict.set_item("right_child", &cols.right_child)?;
     dict.set_item("right_child_name", &cols.right_child_name)?;
     dict.set_item("length", &cols.length)?;
-    // depth as a number (None, so NaN in pandas, for a node without one); the CSV keeps text
-    let depth: Vec<Option<f64>> = cols
-        .depth
-        .iter()
-        .map(|d| if d.is_empty() { Ok(None) } else { d.parse::<f64>().map(Some) })
-        .collect::<Result<_, _>>()
-        .map_err(|e| PyValueError::new_err(format!("unreadable depth in the gene tree table: {e}")))?;
-    dict.set_item("depth", depth)?;
+    // a number: None (NaN in pandas) for a node without one
+    dict.set_item("depth", &cols.depth)?;
     dict.set_item("species_node", &cols.species_node)?;
     dict.set_item("species_node_left", &cols.species_node_left)?;
     dict.set_item("species_node_right", &cols.species_node_right)?;
