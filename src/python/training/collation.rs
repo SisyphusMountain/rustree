@@ -325,7 +325,7 @@ pub fn build_otf_batch(
     min_gene_leaves: usize,
     max_gene_nodes: usize,
     max_retries: usize,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     use crate::node::TraversalOrder;
 
     // Validate
@@ -380,7 +380,7 @@ pub fn build_otf_batch(
     // Python object interaction.  Releasing the GIL here lets other Python
     // threads (prefetcher producers, GPU transfer thread) run concurrently.
     let sample_order_owned = sample_order.to_owned();
-    let result_or_err = py.allow_threads(move || -> Result<_, String> {
+    let result_or_err = py.detach(move || -> Result<_, String> {
         let sample_order: &str = &sample_order_owned;
 
         // 1. Simulate species tree
@@ -562,7 +562,7 @@ pub fn build_batch_from_samples(
     map_coloring_seeds: Vec<u64>,
     evt_coloring_seeds: Vec<u64>,
     root_coloring_seeds: Vec<u64>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let n = base_samples.len();
     if n == 0 {
         return Err(PyValueError::new_err(
@@ -629,7 +629,7 @@ pub fn build_batch_from_samples(
         )));
     }
     let sample_order_owned = sample_order.to_owned();
-    let result_or_err = py.allow_threads(move || {
+    let result_or_err = py.detach(move || {
         assemble_batch(
             &species_names,
             &edges,
@@ -755,9 +755,9 @@ fn assemble_batch(
 
     // 6. Compute species GCN norm once on single-tree edges, then replicate B times
     let (sp_child_norm_src_s, sp_child_norm_dst_s, sp_child_ew_s) =
-        gcn_norm_internal(&sp_child_src_s, &sp_child_dst_s, n_sp_nodes);
+        gcn_norm_internal(sp_child_src_s, sp_child_dst_s, n_sp_nodes);
     let (sp_parent_norm_src_s, sp_parent_norm_dst_s, sp_parent_ew_s) =
-        gcn_norm_internal(&sp_parent_src_s, &sp_parent_dst_s, n_sp_nodes);
+        gcn_norm_internal(sp_parent_src_s, sp_parent_dst_s, n_sp_nodes);
 
     let b = n_gene_trees;
     let ReplicatedSpeciesTensors {
@@ -820,7 +820,7 @@ fn assemble_batch(
 
 /// Write an assembled batch as the flat dict of numpy arrays `build_otf_batch` returns.
 #[cfg(feature = "python")]
-fn batch_to_py_dict(py: Python, batch: &AssembledBatch) -> PyResult<PyObject> {
+fn batch_to_py_dict(py: Python, batch: &AssembledBatch) -> PyResult<Py<PyAny>> {
     use numpy::PyArray1;
     use pyo3::types::PyDict;
     let AssembledBatch {
@@ -843,7 +843,7 @@ fn batch_to_py_dict(py: Python, batch: &AssembledBatch) -> PyResult<PyObject> {
 
     let result = PyDict::new(py);
 
-    let edge_2d = |src: &[i32], dst: &[i32], name: &str| -> PyResult<PyObject> {
+    let edge_2d = |src: &[i32], dst: &[i32], name: &str| -> PyResult<Py<PyAny>> {
         use numpy::ndarray::Array2;
         use numpy::ToPyArray;
         let n = src.len();
@@ -856,21 +856,21 @@ fn batch_to_py_dict(py: Python, batch: &AssembledBatch) -> PyResult<PyObject> {
     };
 
     // Species (GCN-normalized edges with self-loops)
-    result.set_item("sp_x", PyArray1::from_slice(py, &sp_x))?;
+    result.set_item("sp_x", PyArray1::from_slice(py, sp_x))?;
     result.set_item(
         "sp_child_ei",
-        edge_2d(&sp_child_src, &sp_child_dst, "sp_child_ei")?,
+        edge_2d(sp_child_src, sp_child_dst, "sp_child_ei")?,
     )?;
-    result.set_item("sp_child_ew", PyArray1::from_slice(py, &sp_child_ew))?;
+    result.set_item("sp_child_ew", PyArray1::from_slice(py, sp_child_ew))?;
     result.set_item(
         "sp_parent_ei",
-        edge_2d(&sp_parent_src, &sp_parent_dst, "sp_parent_ei")?,
+        edge_2d(sp_parent_src, sp_parent_dst, "sp_parent_ei")?,
     )?;
-    result.set_item("sp_parent_ew", PyArray1::from_slice(py, &sp_parent_ew))?;
-    result.set_item("sp_ptr", PyArray1::from_slice(py, &sp_ptr))?;
-    result.set_item("sp_sizes", PyArray1::from_slice(py, &sp_sizes))?;
-    result.set_item("sp_batch", PyArray1::from_slice(py, &sp_batch))?;
-    result.set_item("cu_sp", PyArray1::from_slice(py, &cu_sp))?;
+    result.set_item("sp_parent_ew", PyArray1::from_slice(py, sp_parent_ew))?;
+    result.set_item("sp_ptr", PyArray1::from_slice(py, sp_ptr))?;
+    result.set_item("sp_sizes", PyArray1::from_slice(py, sp_sizes))?;
+    result.set_item("sp_batch", PyArray1::from_slice(py, sp_batch))?;
+    result.set_item("cu_sp", PyArray1::from_slice(py, cu_sp))?;
     result.set_item("max_sp", *max_sp)?;
 
     // Helper: write one collated task into result dict under a given prefix
@@ -981,7 +981,7 @@ pub fn compute_gcn_norm(
     py: Python,
     edge_index: &Bound<'_, numpy::PyArray2<i32>>,
     num_nodes: usize,
-) -> PyResult<(PyObject, PyObject)> {
+) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
     use numpy::ndarray::Array2;
     use numpy::ToPyArray;
     use numpy::{PyArray1, PyArrayMethods, PyUntypedArrayMethods};
@@ -1037,7 +1037,7 @@ pub fn build_inference_batch(
     n_copies: usize,
     seed: u64,
     sample_order: &str,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     use numpy::PyArray1;
     use pyo3::types::PyDict;
 
@@ -1053,7 +1053,7 @@ pub fn build_inference_batch(
     let n_sp_nodes = base.species_names.len();
     let sample_order_owned = sample_order.to_owned();
 
-    let result_or_err = py.allow_threads(move || -> Result<_, String> {
+    let result_or_err = py.detach(move || -> Result<_, String> {
         let sample_order: &str = &sample_order_owned;
 
         // Build species tensors (single copy)
@@ -1178,7 +1178,7 @@ pub fn build_inference_batch(
 
     let result = PyDict::new(py);
 
-    let edge_2d = |src: &[i32], dst: &[i32], name: &str| -> PyResult<PyObject> {
+    let edge_2d = |src: &[i32], dst: &[i32], name: &str| -> PyResult<Py<PyAny>> {
         use numpy::ndarray::Array2;
         use numpy::ToPyArray;
         let n = src.len();

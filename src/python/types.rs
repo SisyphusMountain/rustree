@@ -88,7 +88,7 @@ impl PyReconciliationStatistics {
     /// Returns a pandas DataFrame of mean transfers between species pairs.
     ///
     /// Columns: source, destination, mean_count
-    fn transfers_df(&self, py: Python) -> PyResult<PyObject> {
+    fn transfers_df(&self, py: Python) -> PyResult<Py<PyAny>> {
         let pandas = super::import_pymodule(py, "pandas")?;
         let dict = pyo3::types::PyDict::new(py);
 
@@ -116,7 +116,7 @@ impl PyReconciliationStatistics {
     ///
     /// Columns: species, speciations, speciation_losses, duplications,
     ///          duplication_losses, transfers, transfer_losses, losses, leaves
-    fn events_df(&self, py: Python) -> PyResult<PyObject> {
+    fn events_df(&self, py: Python) -> PyResult<Py<PyAny>> {
         let pandas = super::import_pymodule(py, "pandas")?;
         let dict = pyo3::types::PyDict::new(py);
 

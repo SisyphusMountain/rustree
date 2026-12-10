@@ -19,7 +19,7 @@ use super::reconciliation::{PyMultiSampleComparison, PyReconciliationComparison}
 use super::{extract_extant_gene_tree, parse_distance_type};
 
 /// Convert RecTreeColumns to a pandas DataFrame.
-pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns) -> PyResult<PyObject> {
+pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns) -> PyResult<Py<PyAny>> {
     let pandas = super::import_pymodule(py, "pandas")?;
     let dict = pyo3::types::PyDict::new(py);
     dict.set_item("node_id", &cols.node_id)?;
@@ -42,7 +42,7 @@ pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns) -> PyResul
 }
 
 /// A gene tree simulated under the DTL model.
-#[pyclass(name = "GeneTree")]
+#[pyclass(name = "GeneTree", from_py_object)]
 #[derive(Clone)]
 pub struct PyGeneTree {
     pub(crate) rec_tree: RecTree,
@@ -700,7 +700,7 @@ impl PyGeneTree {
         has_descendant_color: &str,
         discard_color: &str,
         color_transfers_by: Option<&str>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let svg = self.to_svg(
             None,
             false,
@@ -743,7 +743,7 @@ impl PyGeneTree {
     /// # Returns
     /// A pandas DataFrame with the gene tree data.
     #[pyo3(signature = (filepath=None))]
-    fn to_csv(&self, py: Python, filepath: Option<&str>) -> PyResult<PyObject> {
+    fn to_csv(&self, py: Python, filepath: Option<&str>) -> PyResult<Py<PyAny>> {
         let cols = self.rec_tree.to_columns();
 
         if let Some(path) = filepath {
@@ -755,7 +755,7 @@ impl PyGeneTree {
     }
 
     /// Return a DataFrame of transfer events (subset of `to_csv()` where event == "Transfer").
-    fn transfers(&self, py: Python) -> PyResult<PyObject> {
+    fn transfers(&self, py: Python) -> PyResult<Py<PyAny>> {
         let cols = self.rec_tree.to_columns().filter_by_event("Transfer");
         columns_to_dataframe(py, &cols)
     }
@@ -768,7 +768,7 @@ impl PyGeneTree {
     /// donor. Clade keys let transfers be matched across differently-labelled
     /// species trees (e.g. a tree and its pruned/relabelled counterpart) without
     /// re-deriving descendant-leaf sets in Python.
-    fn transfers_by_clade(&self, py: Python) -> PyResult<PyObject> {
+    fn transfers_by_clade(&self, py: Python) -> PyResult<Py<PyAny>> {
         let species_tree = &self.rec_tree.species_tree;
         let clades = species_tree.node_clades();
         let name_to_idx: std::collections::HashMap<&str, usize> = species_tree
@@ -782,10 +782,10 @@ impl PyGeneTree {
         let n = cols.species_node.len();
         let mut donor_species: Vec<String> = Vec::with_capacity(n);
         let mut recipient_species: Vec<String> = Vec::with_capacity(n);
-        let mut donor_clade: Vec<PyObject> = Vec::with_capacity(n);
-        let mut recipient_clade: Vec<PyObject> = Vec::with_capacity(n);
+        let mut donor_clade: Vec<Py<PyAny>> = Vec::with_capacity(n);
+        let mut recipient_clade: Vec<Py<PyAny>> = Vec::with_capacity(n);
 
-        let frozenset = |py: Python, name: &str| -> PyResult<PyObject> {
+        let frozenset = |py: Python, name: &str| -> PyResult<Py<PyAny>> {
             let &j = name_to_idx.get(name).ok_or_else(|| {
                 PyValueError::new_err(format!(
                     "transfer references species '{}', which is not a node of this \
@@ -836,25 +836,25 @@ impl PyGeneTree {
     }
 
     /// Return a DataFrame of duplication events (subset of `to_csv()` where event == "Duplication").
-    fn duplications(&self, py: Python) -> PyResult<PyObject> {
+    fn duplications(&self, py: Python) -> PyResult<Py<PyAny>> {
         let cols = self.rec_tree.to_columns().filter_by_event("Duplication");
         columns_to_dataframe(py, &cols)
     }
 
     /// Return a DataFrame of loss events (subset of `to_csv()` where event == "Loss").
-    fn losses(&self, py: Python) -> PyResult<PyObject> {
+    fn losses(&self, py: Python) -> PyResult<Py<PyAny>> {
         let cols = self.rec_tree.to_columns().filter_by_event("Loss");
         columns_to_dataframe(py, &cols)
     }
 
     /// Return a DataFrame of speciation events (subset of `to_csv()` where event == "Speciation").
-    fn speciations(&self, py: Python) -> PyResult<PyObject> {
+    fn speciations(&self, py: Python) -> PyResult<Py<PyAny>> {
         let cols = self.rec_tree.to_columns().filter_by_event("Speciation");
         columns_to_dataframe(py, &cols)
     }
 
     /// Return a DataFrame of leaf events (subset of `to_csv()` where event == "Leaf").
-    fn leaves(&self, py: Python) -> PyResult<PyObject> {
+    fn leaves(&self, py: Python) -> PyResult<Py<PyAny>> {
         let cols = self.rec_tree.to_columns().filter_by_event("Leaf");
         columns_to_dataframe(py, &cols)
     }
@@ -866,7 +866,7 @@ impl PyGeneTree {
         py: Python,
         distance_type: &str,
         leaves_only: bool,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let dist_type = parse_distance_type(distance_type)?;
 
         let distances = self
@@ -946,7 +946,7 @@ impl PyGeneTree {
         sampled_leaf_names: Vec<String>,
         mode: &str,
         remove_undetectable: bool,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         use crate::induced_transfers::{
             induced_transfers_with_algorithm_from_rec_tree, InducedTransferAlgorithm,
         };

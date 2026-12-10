@@ -226,7 +226,7 @@ impl PyReconciliationComparison {
     /// Columns: truth_node_idx, truth_node_name, inferred_node_idx, inferred_node_name,
     /// clade, truth_species, inferred_species, truth_event,
     /// inferred_event, mapping_correct, event_correct
-    fn to_dataframe(&self, py: Python) -> PyResult<PyObject> {
+    fn to_dataframe(&self, py: Python) -> PyResult<Py<PyAny>> {
         let pandas = super::import_pymodule(py, "pandas")?;
         let dict = pyo3::types::PyDict::new(py);
 
@@ -282,7 +282,7 @@ impl PyReconciliationComparison {
     /// Event confusion matrix as a pandas DataFrame.
     ///
     /// Columns: truth_event, inferred_event, count
-    fn confusion_matrix(&self, py: Python) -> PyResult<PyObject> {
+    fn confusion_matrix(&self, py: Python) -> PyResult<Py<PyAny>> {
         let pandas = super::import_pymodule(py, "pandas")?;
         let dict = pyo3::types::PyDict::new(py);
 
@@ -370,7 +370,7 @@ impl PyReconciliationComparison {
         species_color: &str,
         species_fontsize: f64,
         background: &str,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let svg = self.generate_svg(
             truth_color,
             inferred_color,

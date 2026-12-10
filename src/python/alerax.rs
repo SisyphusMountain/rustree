@@ -129,8 +129,8 @@ fn warn_skipped_families(
 #[allow(clippy::too_many_arguments)]
 pub fn reconcile_with_alerax(
     py: Python,
-    species_tree: PyObject,
-    gene_trees: PyObject,
+    species_tree: Py<PyAny>,
+    gene_trees: Py<PyAny>,
     output_dir: Option<String>,
     num_samples: usize,
     model: String,

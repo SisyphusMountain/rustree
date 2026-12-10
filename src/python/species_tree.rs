@@ -37,7 +37,7 @@ fn make_branch_rates(
 }
 
 /// A species tree simulated under the birth-death process.
-#[pyclass(name = "SpeciesTree")]
+#[pyclass(name = "SpeciesTree", from_py_object)]
 #[derive(Clone)]
 pub struct PySpeciesTree {
     pub(crate) tree: Arc<FlatTree>,
@@ -187,7 +187,7 @@ impl PySpeciesTree {
     /// clades are equal. Useful for matching species branches across trees
     /// (e.g. a tree and its pruned/relabelled counterpart) without relying on
     /// internal node names.
-    fn clades(&self, py: Python) -> PyResult<PyObject> {
+    fn clades(&self, py: Python) -> PyResult<Py<PyAny>> {
         let clades = self.tree.node_clades();
         let dict = pyo3::types::PyDict::new(py);
         for (i, node) in self.tree.nodes.iter().enumerate() {
@@ -520,7 +520,7 @@ impl PySpeciesTree {
         keep_color: &str,
         has_descendant_color: &str,
         discard_color: &str,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let svg = self.to_svg(
             None,
             false,
@@ -564,7 +564,7 @@ impl PySpeciesTree {
 
     /// Get birth-death events as a dictionary.
     #[pyo3(signature = (eps=None))]
-    fn get_bd_events(&self, py: Python, eps: Option<f64>) -> PyResult<PyObject> {
+    fn get_bd_events(&self, py: Python, eps: Option<f64>) -> PyResult<Py<PyAny>> {
         use crate::bd::{generate_events_from_tree, generate_events_with_extinction};
         use pyo3::types::PyDict;
 
@@ -608,7 +608,7 @@ impl PySpeciesTree {
 
     /// Get Lineages Through Time (LTT) data for plotting.
     #[pyo3(signature = (eps=None))]
-    fn get_ltt_data(&self, py: Python, eps: Option<f64>) -> PyResult<PyObject> {
+    fn get_ltt_data(&self, py: Python, eps: Option<f64>) -> PyResult<Py<PyAny>> {
         use crate::bd::{generate_events_from_tree, generate_events_with_extinction};
         use pyo3::types::PyDict;
 
@@ -672,7 +672,7 @@ impl PySpeciesTree {
 
         let plt = super::import_pymodule(py, "matplotlib.pyplot")?;
 
-        let dict = ltt_data.downcast_bound::<pyo3::types::PyDict>(py)?;
+        let dict = ltt_data.cast_bound::<pyo3::types::PyDict>(py)?;
         let times = dict
             .get_item("times")?
             .ok_or_else(|| PyValueError::new_err("Missing 'times' in LTT data"))?;
@@ -828,7 +828,7 @@ impl PySpeciesTree {
             crate::dtl::simulate_dtl_batch_parallel
         };
         let (rec_trees, all_events, abandoned) = py
-            .allow_threads(|| {
+            .detach(|| {
                 simulate(
                     &tree,
                     origin_species,
@@ -1194,7 +1194,7 @@ impl PySpeciesTree {
         py: Python,
         distance_type: &str,
         leaves_only: bool,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let dist_type = parse_distance_type(distance_type)?;
 
         let distances = self
@@ -1265,7 +1265,7 @@ impl PySpeciesTree {
         &self,
         py: Python,
         sampled_leaf_names: Vec<String>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         use crate::induced_transfers::ghost_lengths;
         let (sampled_tree, ghosts) = ghost_lengths(&self.tree, &sampled_leaf_names)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
@@ -1309,7 +1309,7 @@ impl PySpeciesTree {
         transfers: Vec<(f64, usize, String, String)>,
         mode: &str,
         remove_undetectable: bool,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         use crate::dtl::DTLEvent;
         use crate::induced_transfers::{
             induced_transfers_with_algorithm, InducedTransferAlgorithm,
