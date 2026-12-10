@@ -408,7 +408,7 @@ pub fn build_training_tensors(
     force_mask_last_added: bool,
     predict_root_position: bool,
     sample_order: &str,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     use numpy::PyArray1;
     use pyo3::types::PyDict;
     use rand::seq::SliceRandom;
@@ -844,7 +844,7 @@ pub fn build_training_tensors(
     result.set_item("mask_last_added_event", mask_last_added_event)?;
 
     // Edge indices as 2xE arrays -- build via ndarray then convert to numpy.
-    let edge_2d = |src: &[i32], dst: &[i32], name: &str| -> PyResult<PyObject> {
+    let edge_2d = |src: &[i32], dst: &[i32], name: &str| -> PyResult<Py<PyAny>> {
         use numpy::ndarray::Array2;
         use numpy::ToPyArray;
         let n = src.len();

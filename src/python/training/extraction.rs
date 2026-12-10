@@ -199,7 +199,7 @@ pub fn create_training_sample(
     sp_newick_path: &str,
     g_newick_path: &str,
     xml_path: &str,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     use crate::io::recphyloxml::parse_xml_gene_annotations_file;
     use crate::newick::parse_newick;
     use crate::node::TraversalOrder;
@@ -383,7 +383,7 @@ pub fn create_training_sample(
 /// three `*_path` keys which are set to empty strings).
 #[cfg(feature = "python")]
 #[pyfunction]
-pub fn create_training_sample_from_sim(py: Python, gene_tree: &PyGeneTree) -> PyResult<PyObject> {
+pub fn create_training_sample_from_sim(py: Python, gene_tree: &PyGeneTree) -> PyResult<Py<PyAny>> {
     use crate::node::TraversalOrder;
     use pyo3::types::{PyDict, PyList};
 

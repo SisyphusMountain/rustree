@@ -87,7 +87,8 @@ fn run(
         .build()
         .map_err(|e| RustreeError::Simulation(format!("cannot start {n_threads} threads: {e}")))?;
 
-    let results: Vec<Result<Option<(RecTree, Vec<DTLEvent>)>, RustreeError>> = pool.install(|| {
+    type Outcome = Result<Option<(RecTree, Vec<DTLEvent>)>, RustreeError>;
+    let results: Vec<Outcome> = pool.install(|| {
         seeds
             .par_iter()
             .map(|&seed| {

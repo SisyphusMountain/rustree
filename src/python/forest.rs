@@ -30,7 +30,7 @@ use super::{PyEventCounts, PyGeneTree, PyReconciliationStatistics, PySpeciesTree
 /// forest = rustree.GeneForest(st, gts)
 /// print(forest)  # GeneForest(species_leaves=20, gene_trees=5)
 /// ```
-#[pyclass(name = "GeneForest")]
+#[pyclass(name = "GeneForest", from_py_object)]
 #[derive(Clone)]
 pub struct PyGeneForest {
     pub(crate) forest: crate::node::gene_forest::GeneForest,
@@ -403,7 +403,7 @@ impl PyAleRaxForestResult {
 fn species_event_rows_to_df(
     py: Python,
     rows: &[crate::alerax::SpeciesEventRow],
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let pandas = super::import_pymodule(py, "pandas")?;
     let dict = pyo3::types::PyDict::new(py);
 
@@ -439,7 +439,7 @@ impl PyAleRaxForestResult {
     ///
     /// Columns: species_label, speciations, duplications, losses, transfers,
     ///          presence, origination, copies, singletons, transfers_to
-    fn mean_species_event_counts(&self, py: Python, family_name: &str) -> PyResult<PyObject> {
+    fn mean_species_event_counts(&self, py: Python, family_name: &str) -> PyResult<Py<PyAny>> {
         let rows = self
             .mean_species_event_counts
             .get(family_name)
@@ -457,7 +457,7 @@ impl PyAleRaxForestResult {
     /// Columns: species_label, speciations, duplications, losses, transfers,
     ///          presence, origination, copies, singletons, transfers_to
     #[getter]
-    fn total_species_event_counts(&self, py: Python) -> PyResult<PyObject> {
+    fn total_species_event_counts(&self, py: Python) -> PyResult<Py<PyAny>> {
         species_event_rows_to_df(py, &self.total_species_event_counts_data)
     }
 
@@ -465,7 +465,7 @@ impl PyAleRaxForestResult {
     ///
     /// Columns: source, destination, count
     #[getter]
-    fn total_transfers(&self, py: Python) -> PyResult<PyObject> {
+    fn total_transfers(&self, py: Python) -> PyResult<Py<PyAny>> {
         let pandas = super::import_pymodule(py, "pandas")?;
         let dict = pyo3::types::PyDict::new(py);
 
