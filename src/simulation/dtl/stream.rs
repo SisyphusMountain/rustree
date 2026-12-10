@@ -16,7 +16,7 @@ use super::event::DTLEvent;
 use super::gillespie::{simulate_dtl_gillespie, simulate_dtl_gillespie_until, DTLMode};
 use super::utils::count_extant_genes;
 pub(crate) use super::utils::{simulate_dtl_gillespie_prepared, PreparedDtlRuntime};
-use super::{DTLConfig, ParallelBatch};
+use super::{BatchWithAbandoned, DTLConfig};
 
 pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 
@@ -167,7 +167,7 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
     pub fn collect_with_ceiling(
         self,
         max_alive_copies: usize,
-    ) -> Result<ParallelBatch, RustreeError> {
+    ) -> Result<BatchWithAbandoned, RustreeError> {
         if self.require_extant {
             return Err(RustreeError::Validation(
                 "a ceiling on alive copies cannot be combined with require_extant".to_string(),

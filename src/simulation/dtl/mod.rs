@@ -17,7 +17,7 @@ use crate::error::RustreeError;
 
 pub use event::DTLEvent;
 pub use parallel::{
-    simulate_dtl_batch_parallel, simulate_dtl_per_species_batch_parallel, ParallelBatch,
+    simulate_dtl_batch_parallel, simulate_dtl_per_species_batch_parallel, BatchWithAbandoned,
 };
 pub use per_gene::{
     simulate_dtl, simulate_dtl_batch, simulate_dtl_batch_with_branch_rates,

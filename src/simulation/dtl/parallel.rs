@@ -14,9 +14,9 @@ use super::DTLConfig;
 use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};
 
-/// Trees and events of the finished histories, in seed order, and the positions in `seeds` of
-/// the abandoned ones.
-pub type ParallelBatch = (Vec<RecTree>, Vec<Vec<DTLEvent>>, Vec<usize>);
+/// Trees and events of the finished histories, in draw order, and the draw positions of
+/// the abandoned ones (for a parallel batch: their positions in `seeds`).
+pub type BatchWithAbandoned = (Vec<RecTree>, Vec<Vec<DTLEvent>>, Vec<usize>);
 
 /// Simulates one gene tree per seed under the per-gene-copy model, on `n_threads` threads.
 ///
@@ -30,7 +30,7 @@ pub fn simulate_dtl_batch_parallel(
     seeds: &[u64],
     max_alive_copies: Option<usize>,
     n_threads: usize,
-) -> Result<ParallelBatch, RustreeError> {
+) -> Result<BatchWithAbandoned, RustreeError> {
     run(
         DTLMode::PerGene,
         species_tree,
@@ -50,7 +50,7 @@ pub fn simulate_dtl_per_species_batch_parallel(
     seeds: &[u64],
     max_alive_copies: Option<usize>,
     n_threads: usize,
-) -> Result<ParallelBatch, RustreeError> {
+) -> Result<BatchWithAbandoned, RustreeError> {
     run(
         DTLMode::PerSpecies,
         species_tree,
@@ -70,7 +70,7 @@ fn run(
     seeds: &[u64],
     max_alive_copies: Option<usize>,
     n_threads: usize,
-) -> Result<ParallelBatch, RustreeError> {
+) -> Result<BatchWithAbandoned, RustreeError> {
     if n_threads == 0 {
         return Err(RustreeError::Validation(
             "n_threads must be at least 1".to_string(),

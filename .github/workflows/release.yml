@@ -17,8 +17,9 @@
 #   - The tag must match `version` in Cargo.toml: the version published is
 #     Cargo.toml's (pyproject.toml takes it from there), not the tag's.
 #
-# One wheel per platform and CPython version (3.10 and up): maturin's
-# --find-interpreter builds for every CPython it finds on the runner.
+# One wheel per platform: the python feature builds against Python's stable
+# ABI from 3.10 up (pyo3 feature abi3-py310 in Cargo.toml), so a single
+# cp310-abi3 wheel installs on every CPython >= 3.10.
 
 name: Release
 
@@ -73,11 +74,7 @@ jobs:
       - uses: actions/setup-python@v5
         if: matrix.platform != 'linux'
         with:
-          python-version: |
-            3.10
-            3.11
-            3.12
-            3.13
+          python-version: "3.10"
 
       - name: Build wheel
         uses: PyO3/maturin-action@v1
@@ -87,7 +84,7 @@ jobs:
           maturin-version: v1.14.1
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-          args: --release --out dist --find-interpreter
+          args: --release --out dist
 
       - uses: actions/upload-artifact@v4
         with:

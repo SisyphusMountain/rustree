@@ -11,7 +11,7 @@ use rand::Rng;
 use super::event::DTLEvent;
 use super::gillespie::DTLMode;
 use super::stream::DtlSimIter;
-use super::{prepare_simulation, BranchDTLRates, DTLConfig, ParallelBatch};
+use super::{prepare_simulation, BatchWithAbandoned, BranchDTLRates, DTLConfig};
 
 /// Returns a lazy iterator that generates gene trees one at a time.
 ///
@@ -211,7 +211,7 @@ pub fn simulate_dtl_batch_with_ceiling<R: Rng>(
     n_simulations: usize,
     max_alive_copies: usize,
     rng: &mut R,
-) -> Result<ParallelBatch, RustreeError> {
+) -> Result<BatchWithAbandoned, RustreeError> {
     simulate_dtl_iter(
         species_tree,
         origin_species,
