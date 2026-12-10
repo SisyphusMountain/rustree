@@ -30,7 +30,14 @@ pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns) -> PyResul
     dict.set_item("right_child", &cols.right_child)?;
     dict.set_item("right_child_name", &cols.right_child_name)?;
     dict.set_item("length", &cols.length)?;
-    dict.set_item("depth", &cols.depth)?;
+    // depth as a number (None, so NaN in pandas, for a node without one); the CSV keeps text
+    let depth: Vec<Option<f64>> = cols
+        .depth
+        .iter()
+        .map(|d| if d.is_empty() { Ok(None) } else { d.parse::<f64>().map(Some) })
+        .collect::<Result<_, _>>()
+        .map_err(|e| PyValueError::new_err(format!("unreadable depth in the gene tree table: {e}")))?;
+    dict.set_item("depth", depth)?;
     dict.set_item("species_node", &cols.species_node)?;
     dict.set_item("species_node_left", &cols.species_node_left)?;
     dict.set_item("species_node_right", &cols.species_node_right)?;
@@ -208,9 +215,22 @@ impl PyGeneTree {
         // Also prune the species tree to extant-only and get species_old_to_new mapping.
         // This ensures the returned gene tree's node_mapping references the pruned species tree,
         // which is consistent with what ALERax sees during reconciliation.
+        // A species tree without birth-death annotations (from parse_species_tree) does not say
+        // which lineages are extinct, so it cannot be pruned to extant species (as
+        // SpeciesTree.sample_extant refuses it).
+        if self.rec_tree.species_tree.nodes.iter().all(|n| n.bd_event.is_none()) {
+            return Err(PyValueError::new_err(
+                "sample_extant needs a species tree with birth-death annotations (from \
+                 simulate_species_tree); this gene tree was simulated on one without them \
+                 (from parse_species_tree), which does not say which species are extinct. \
+                 Keep the genes of chosen species with \
+                 sample_by_species_names(species_tree.leaf_names()) instead.",
+            ));
+        }
         let (sampled_species_tree, species_old_to_new) =
-            extract_extant_subtree(&self.rec_tree.species_tree)
-                .ok_or_else(|| PyValueError::new_err("Failed to extract extant species subtree"))?;
+            extract_extant_subtree(&self.rec_tree.species_tree).ok_or_else(|| {
+                PyValueError::new_err("No extant species found in the species tree: every lineage went extinct")
+            })?;
 
         // Use the existing remap function to correctly translate both gene and species indices
         let (new_node_mapping, new_event_mapping) = remap_gene_tree_indices(

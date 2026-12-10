@@ -656,6 +656,31 @@ def test_to_csv_returns_dataframe():
         pass  # Skip if pandas not installed
 
 
+def test_sample_extant_refuses_a_parsed_species_tree():
+    """A gene tree simulated on a species tree from parse_species_tree (no birth-death
+    annotations) cannot be pruned to extant species: refused with a message naming
+    sample_by_species_names, which keeps every gene of the chosen species."""
+    sp = rustree.parse_species_tree("((A:1,B:1)AB:1,(C:1.5,D:1.5)CD:0.5)R;")
+    gt = sp.simulate_dtl(0.1, 0.1, 0.1, require_extant=True, seed=7)
+    try:
+        gt.sample_extant()
+        raise AssertionError("sample_extant should refuse a parsed species tree")
+    except ValueError as e:
+        assert "sample_by_species_names" in str(e), str(e)
+    kept = gt.sample_by_species_names(sp.leaf_names())
+    assert kept.num_extant() == len(gt.extant_gene_names())
+
+
+def test_transfers_depth_is_a_number():
+    """The depth column of to_csv()/transfers() is a number, as length is."""
+    gt = SP_TREE.simulate_dtl(0.2, 1.0, 0.2, require_extant=True, seed=15200)
+    df = gt.transfers()
+    assert len(df) > 0
+    assert df["depth"].dtype.kind == "f", df["depth"].dtype
+    assert df["length"].dtype.kind == "f"
+    assert (df["depth"] >= 0).all()
+
+
 def test_to_csv_has_expected_columns():
     """Test DataFrame has expected columns."""
     gt = SP_TREE.simulate_dtl(0.5, 0.2, 0.3, seed=15100)

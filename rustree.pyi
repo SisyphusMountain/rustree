@@ -1155,7 +1155,10 @@ class GeneTree:
         Every kept transfer keeps its ``recipient`` (``to_csv``).
 
         Raises:
-            ValueError: If no extant genes to sample.
+            ValueError: If no extant genes to sample, or if the gene tree was
+                simulated on a species tree without birth-death annotations
+                (from ``parse_species_tree``), which does not say which species
+                are extinct: use ``sample_by_species_names`` there.
         """
         ...
 
@@ -1297,7 +1300,8 @@ class GeneTree:
         Columns: ``node_id``, ``name``, ``parent``, ``left_child``,
         ``left_child_name``, ``right_child``, ``right_child_name``,
         ``length``, ``depth``, ``species_node``, ``species_node_left``,
-        ``species_node_right``, ``event``, ``recipient``.
+        ``species_node_right``, ``event``, ``recipient``. ``length`` and
+        ``depth`` are numbers; the other columns are text.
 
         ``depth`` is the node's time from the species tree's origin, a float at
         full precision (NaN when unknown); the CSV file gives it as the shortest
