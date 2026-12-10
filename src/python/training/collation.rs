@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use crate::bd::simulate_bd_tree_bwd;
 use crate::dtl::simulate_dtl_per_species;
-use crate::node::{remap_gene_tree_indices, Event, RecTree};
+use crate::node::{remap_gene_tree_indices, remap_transfer_recipients, Event, RecTree};
 use crate::sampling::extract_extant_subtree;
 use crate::sampling::extract_induced_subtree;
 
@@ -416,7 +416,7 @@ pub fn build_otf_batch(
                         Err(_) => continue,
                     };
                     rec_tree.species_tree = Arc::clone(&extant_sp_arc);
-                    rec_tree.dtl_events = Some(events);
+                    rec_tree.set_dtl_events(events);
 
                     // Extract extant gene leaves
                     let extant_gene_indices: std::collections::HashSet<usize> = rec_tree
@@ -460,12 +460,19 @@ pub fn build_otf_batch(
                         Err(_) => continue,
                     };
 
+                    let recipients = remap_transfer_recipients(
+                        &gene_old_to_new,
+                        &rec_tree.transfer_recipient,
+                        &species_identity,
+                        extant_gene_tree.nodes.len(),
+                    );
                     return Ok(RecTree::new(
                         Arc::clone(&extant_sp_arc),
                         extant_gene_tree,
                         new_node_mapping,
                         new_event_mapping,
-                    ));
+                    )
+                    .with_transfer_recipient(recipients));
                 }
                 Err(format!(
                     "build_otf_batch: gene tree slot {} failed after {} retries",

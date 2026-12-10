@@ -711,6 +711,30 @@ def test_to_csv_saves_file():
             os.remove(filepath)
 
 
+def test_to_csv_full_depth_and_transfer_recipient():
+    """depth is a float at full precision. At a transfer the left child stays in the donor (the node's own
+    species) and the right child lands in the recipient; the recipient column survives sample_extant."""
+    species_tree = rustree.simulate_species_tree(30, 1.0, 0.0, seed=17000)  # no extinction: nothing pruned
+    forest = species_tree.simulate_dtl_batch(60, 0.3, 0.6, 0.4, None, seed=17001)
+    kept = 0
+    for gt in forest:
+        full = gt.to_csv()
+        assert full["depth"].dtype == float
+        transfers = full[full["event"] == "Transfer"]
+        assert (transfers["species_node_left"] == transfers["species_node"]).all()
+        assert (transfers["species_node_right"] == transfers["recipient"]).all()
+        assert (full.loc[full["event"] != "Transfer", "recipient"] == "").all()
+        if gt.num_extant() < 2:
+            continue
+        recipient = dict(zip(transfers["name"], transfers["recipient"]))
+        extant = gt.sample_extant().to_csv()
+        extant = extant[extant["event"] == "Transfer"]
+        assert all(recipient[name] == r for name, r in zip(extant["name"], extant["recipient"]))
+        kept += len(extant)
+    assert kept > 0
+    assert (full["depth"] != full["depth"].round(6)).any()  # more than the 6 decimals of the earlier text
+
+
 # =============================================================================
 # Tests for GeneTree.save_newick()
 # =============================================================================

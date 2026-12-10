@@ -114,7 +114,7 @@ impl PyDtlSimIter {
                 Ok((mut rec_tree, events)) => {
                     if !self.require_extant || count_extant_genes(&rec_tree) > 0 {
                         self.completed += 1;
-                        rec_tree.dtl_events = Some(events);
+                        rec_tree.set_dtl_events(events);
                         return Some(Ok(rec_tree));
                     }
                     // Retry: tree had no extant genes

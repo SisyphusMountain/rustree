@@ -1152,6 +1152,8 @@ class GeneTree:
         Returns a new gene tree containing only the induced subtree of
         extant genes.
 
+        Every kept transfer keeps its ``recipient`` (``to_csv``).
+
         Raises:
             ValueError: If no extant genes to sample.
         """
@@ -1295,7 +1297,21 @@ class GeneTree:
         Columns: ``node_id``, ``name``, ``parent``, ``left_child``,
         ``left_child_name``, ``right_child``, ``right_child_name``,
         ``length``, ``depth``, ``species_node``, ``species_node_left``,
-        ``species_node_right``, ``event``.
+        ``species_node_right``, ``event``, ``recipient``.
+
+        ``depth`` is the node's time from the species tree's origin, a float at
+        full precision (NaN when unknown); the CSV file gives it as the shortest
+        decimal that reads back as the same float.
+
+        At a transfer of a simulated tree, the left child is the copy that stays
+        in the donor (the node's own ``species_node``) and the right child is the
+        copy that lands in the recipient. ``recipient`` is the species node the
+        transferred copy landed in (empty for the other events, and when not
+        known: a tree read from a file whose event history could not be
+        rebuilt). It survives ``sample_extant`` and the other sampling methods,
+        whereas ``species_node_right`` of a pruned tree is the species of the
+        next surviving node below the transfer, which can lie further down than
+        the recipient.
 
         Args:
             filepath: Optional path to save as CSV file.

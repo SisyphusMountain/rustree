@@ -21,17 +21,25 @@ pub struct RecTreeColumns {
     pub right_child: Vec<String>,
     pub right_child_name: Vec<String>,
     pub length: Vec<f64>,
-    pub depth: Vec<String>,
+    /// Time from the species tree's origin, at full precision; `None` when the node has no depth.
+    pub depth: Vec<Option<f64>>,
     pub species_node: Vec<String>,
     pub species_node_left: Vec<String>,
     pub species_node_right: Vec<String>,
     pub event: Vec<String>,
+    /// A transfer's recipient species node (`RecTree::transfer_recipient`); empty for the other events.
+    pub recipient: Vec<String>,
+}
+
+/// A depth as CSV text: the shortest decimal that reads back as the same float (Rust's `{}`), empty for `None`.
+fn depth_text(depth: Option<f64>) -> String {
+    depth.map_or(String::new(), |d| format!("{}", d))
 }
 
 impl RecTreeColumns {
     /// CSV header line.
     pub fn csv_header() -> &'static str {
-        "node_id,name,parent,left_child,left_child_name,right_child,right_child_name,length,depth,species_node,species_node_left,species_node_right,event"
+        "node_id,name,parent,left_child,left_child_name,right_child,right_child_name,length,depth,species_node,species_node_left,species_node_right,event,recipient"
     }
 
     /// Convert to a full CSV string (header + rows).
@@ -43,7 +51,7 @@ impl RecTreeColumns {
         csv.push('\n');
         for i in 0..n {
             csv.push_str(&format!(
-                "{},{},{},{},{},{},{},{:.6},{},{},{},{},{}\n",
+                "{},{},{},{},{},{},{},{:.6},{},{},{},{},{},{}\n",
                 self.node_id[i],
                 self.name[i],
                 self.parent[i],
@@ -52,11 +60,12 @@ impl RecTreeColumns {
                 self.right_child[i],
                 self.right_child_name[i],
                 self.length[i],
-                self.depth[i],
+                depth_text(self.depth[i]),
                 self.species_node[i],
                 self.species_node_left[i],
                 self.species_node_right[i],
                 self.event[i],
+                self.recipient[i],
             ));
         }
         csv
@@ -70,7 +79,7 @@ impl RecTreeColumns {
         for i in 0..self.node_id.len() {
             writeln!(
                 writer,
-                "{},{},{},{},{},{},{},{:.6},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{:.6},{},{},{},{},{},{}",
                 self.node_id[i],
                 self.name[i],
                 self.parent[i],
@@ -79,11 +88,12 @@ impl RecTreeColumns {
                 self.right_child[i],
                 self.right_child_name[i],
                 self.length[i],
-                self.depth[i],
+                depth_text(self.depth[i]),
                 self.species_node[i],
                 self.species_node_left[i],
                 self.species_node_right[i],
                 self.event[i],
+                self.recipient[i],
             )?;
         }
         writer.flush()
@@ -126,7 +136,7 @@ impl RecTreeColumns {
                 .map(|&i| self.right_child_name[i].clone())
                 .collect(),
             length: indices.iter().map(|&i| self.length[i]).collect(),
-            depth: indices.iter().map(|&i| self.depth[i].clone()).collect(),
+            depth: indices.iter().map(|&i| self.depth[i]).collect(),
             species_node: indices
                 .iter()
                 .map(|&i| self.species_node[i].clone())
@@ -140,6 +150,7 @@ impl RecTreeColumns {
                 .map(|&i| self.species_node_right[i].clone())
                 .collect(),
             event: indices.iter().map(|&i| self.event[i].clone()).collect(),
+            recipient: indices.iter().map(|&i| self.recipient[i].clone()).collect(),
         }
     }
 }
@@ -164,6 +175,7 @@ impl RecTree {
             species_node_left: Vec::with_capacity(n),
             species_node_right: Vec::with_capacity(n),
             event: Vec::with_capacity(n),
+            recipient: Vec::with_capacity(n),
         };
 
         for (i, node) in nodes.iter().enumerate() {
@@ -184,8 +196,7 @@ impl RecTree {
                     .map_or(String::new(), |c| nodes[c].name.clone()),
             );
             cols.length.push(node.length);
-            cols.depth
-                .push(node.depth.map_or(String::new(), |d| format!("{:.6}", d)));
+            cols.depth.push(node.depth);
             cols.species_node.push(match self.node_mapping[i] {
                 Some(idx) => self.species_tree.nodes[idx].name.clone(),
                 None => String::new(),
@@ -212,6 +223,10 @@ impl RecTree {
                 Event::Transfer => "Transfer".to_string(),
                 Event::Loss => "Loss".to_string(),
                 Event::Leaf => "Leaf".to_string(),
+            });
+            cols.recipient.push(match self.transfer_recipient[i] {
+                Some(idx) => self.species_tree.nodes[idx].name.clone(),
+                None => String::new(),
             });
         }
 
