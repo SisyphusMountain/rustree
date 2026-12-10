@@ -790,6 +790,58 @@ impl PySpeciesTree {
         Ok(self.wrap_gene_forest(rec_trees, all_events, Vec::new()))
     }
 
+    /// Simulate one gene tree per seed on `n_threads` threads, under the per-gene-copy model
+    /// (`per_species=False`) or the per-species model (`per_species=True`).
+    ///
+    /// Gene tree `i` draws from its own random stream seeded with `seeds[i]`, so the batch is the
+    /// same for any `n_threads`. A history with more than `max_alive_copies` copies alive at once
+    /// is abandoned (`None`: never); `abandoned_draws` lists the positions of abandoned seeds.
+    #[pyo3(signature = (seeds, lambda_d, lambda_t, lambda_l, transfer_alpha, replacement_transfer, max_alive_copies, per_species, n_threads))]
+    fn simulate_dtl_batch_parallel(
+        &self,
+        py: Python<'_>,
+        seeds: Vec<u64>,
+        lambda_d: f64,
+        lambda_t: f64,
+        lambda_l: f64,
+        transfer_alpha: Option<f64>,
+        replacement_transfer: Option<f64>,
+        max_alive_copies: Option<usize>,
+        per_species: bool,
+        n_threads: usize,
+    ) -> PyResult<PyGeneForest> {
+        validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
+        validate_replacement_transfer(replacement_transfer)?;
+        let config = DTLConfig::new(
+            lambda_d,
+            lambda_t,
+            lambda_l,
+            transfer_alpha,
+            replacement_transfer,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let tree = Arc::clone(&self.tree);
+        let origin_species = tree.root;
+        let simulate = if per_species {
+            crate::dtl::simulate_dtl_per_species_batch_parallel
+        } else {
+            crate::dtl::simulate_dtl_batch_parallel
+        };
+        let (rec_trees, all_events, abandoned) = py
+            .allow_threads(|| {
+                simulate(
+                    &tree,
+                    origin_species,
+                    config,
+                    &seeds,
+                    max_alive_copies,
+                    n_threads,
+                )
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(self.wrap_gene_forest(rec_trees, all_events, abandoned))
+    }
+
     /// Simulate a gene tree using full branch-specific DTL rates and origination probabilities.
     ///
     /// Each vector must contain exactly one value per species-tree node. Node indices identify

@@ -11,6 +11,7 @@ Tests cover:
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "target", "release"))
+import pytest
 import rustree
 import tempfile
 import numpy as np
@@ -961,3 +962,25 @@ def main():
 if __name__ == "__main__":
     success = main()
     sys.exit(0 if success else 1)
+
+
+def test_simulate_dtl_batch_parallel_same_for_any_thread_count():
+    sp = rustree.simulate_species_tree(30, 1.0, 0.3, seed=5)
+    seeds = list(range(60))
+
+    def newicks(n_threads, per_species):
+        forest = sp.simulate_dtl_batch_parallel(
+            seeds, 0.3, 0.3, 0.2, None, None, None, per_species, n_threads
+        )
+        return [forest[i].to_newick() for i in range(len(forest))]
+
+    for per_species in (False, True):
+        one = newicks(1, per_species)
+        assert len(one) == len(seeds)
+        assert one == newicks(5, per_species)
+
+
+def test_simulate_dtl_batch_parallel_refuses_zero_threads():
+    sp = rustree.simulate_species_tree(10, 1.0, 0.3, seed=5)
+    with pytest.raises(ValueError):
+        sp.simulate_dtl_batch_parallel([1], 0.3, 0.3, 0.2, None, None, None, False, 0)

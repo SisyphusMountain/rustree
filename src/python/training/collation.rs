@@ -357,7 +357,11 @@ pub fn build_otf_batch(
             n_gene_trees
         )));
     }
-    for (name, rates) in [("lambda_d", &lambda_d), ("lambda_t", &lambda_t), ("lambda_l", &lambda_l)] {
+    for (name, rates) in [
+        ("lambda_d", &lambda_d),
+        ("lambda_t", &lambda_t),
+        ("lambda_l", &lambda_l),
+    ] {
         if rates.len() != n_gene_trees {
             return Err(PyValueError::new_err(format!(
                 "{} length {} != n_gene_trees {}",
@@ -561,7 +565,9 @@ pub fn build_batch_from_samples(
 ) -> PyResult<PyObject> {
     let n = base_samples.len();
     if n == 0 {
-        return Err(PyValueError::new_err("build_batch_from_samples: no base samples"));
+        return Err(PyValueError::new_err(
+            "build_batch_from_samples: no base samples",
+        ));
     }
     for (name, seeds, used) in [
         ("map_coloring_seeds", &map_coloring_seeds, true),
@@ -727,14 +733,7 @@ fn assemble_batch(
             .enumerate()
             .map(|(i, s)| {
                 let mut rng = StdRng::seed_from_u64(evt_coloring_seeds[i]);
-                build_task_tensors_internal(
-                    s,
-                    &sp_name_to_id,
-                    &mut rng,
-                    true,
-                    false,
-                    sample_order,
-                )
+                build_task_tensors_internal(s, &sp_name_to_id, &mut rng, true, false, sample_order)
             })
             .collect::<Result<Vec<_>, _>>()?
     } else {
@@ -747,14 +746,7 @@ fn assemble_batch(
             .enumerate()
             .map(|(i, s)| {
                 let mut rng = StdRng::seed_from_u64(root_coloring_seeds[i]);
-                build_task_tensors_internal(
-                    s,
-                    &sp_name_to_id,
-                    &mut rng,
-                    false,
-                    true,
-                    sample_order,
-                )
+                build_task_tensors_internal(s, &sp_name_to_id, &mut rng, false, true, sample_order)
             })
             .collect::<Result<Vec<_>, _>>()?
     } else {

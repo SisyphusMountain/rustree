@@ -738,6 +738,42 @@ class SpeciesTree:
         """
         ...
 
+    def simulate_dtl_batch_parallel(
+        self,
+        seeds: List[int],
+        lambda_d: float,
+        lambda_t: float,
+        lambda_l: float,
+        transfer_alpha: Optional[float],
+        replacement_transfer: Optional[float],
+        max_alive_copies: Optional[int],
+        per_species: bool,
+        n_threads: int,
+    ) -> GeneForest:
+        """Simulate one gene tree per seed on ``n_threads`` threads.
+
+        Gene tree ``i`` draws from its own random stream seeded with ``seeds[i]``, so the batch
+        is the same for any ``n_threads``. Every argument is required.
+
+        Args:
+            seeds: One seed per gene tree.
+            lambda_d: Duplication rate per unit time.
+            lambda_t: Transfer rate per unit time.
+            lambda_l: Loss rate per unit time.
+            transfer_alpha: Distance decay for assortative transfers; None: uniform.
+            replacement_transfer: Probability of replacement transfer; None: additive only.
+            max_alive_copies: None: no ceiling. A number: abandon a history as soon as more than
+                this many gene copies are alive at once; the positions of abandoned seeds are in
+                the forest's ``abandoned_draws``.
+            per_species: False: rates per gene copy (as ``simulate_dtl``). True: rates per
+                occupied species (as ``simulate_dtl_per_species``).
+            n_threads: Number of threads (at least 1).
+
+        Raises:
+            ValueError: If rates are invalid, n_threads is 0, or a simulation fails.
+        """
+        ...
+
     def simulate_dtl_per_species(
         self,
         lambda_d: float,

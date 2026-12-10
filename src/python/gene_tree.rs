@@ -212,7 +212,13 @@ impl PyGeneTree {
         // A species tree without birth-death annotations (from parse_species_tree) does not say
         // which lineages are extinct, so it cannot be pruned to extant species (as
         // SpeciesTree.sample_extant refuses it).
-        if self.rec_tree.species_tree.nodes.iter().all(|n| n.bd_event.is_none()) {
+        if self
+            .rec_tree
+            .species_tree
+            .nodes
+            .iter()
+            .all(|n| n.bd_event.is_none())
+        {
             return Err(PyValueError::new_err(
                 "sample_extant needs a species tree with birth-death annotations (from \
                  simulate_species_tree); this gene tree was simulated on one without them \
@@ -223,7 +229,9 @@ impl PyGeneTree {
         }
         let (sampled_species_tree, species_old_to_new) =
             extract_extant_subtree(&self.rec_tree.species_tree).ok_or_else(|| {
-                PyValueError::new_err("No extant species found in the species tree: every lineage went extinct")
+                PyValueError::new_err(
+                    "No extant species found in the species tree: every lineage went extinct",
+                )
             })?;
 
         // Use the existing remap function to correctly translate both gene and species indices
