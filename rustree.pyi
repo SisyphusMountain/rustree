@@ -7,7 +7,7 @@ and ML/training tensor construction -- all implemented in Rust via PyO3.
 
 from __future__ import annotations
 
-from typing import Dict, FrozenSet, Iterator, List, Optional, Tuple, Union
+from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -295,6 +295,33 @@ def build_otf_batch(
 
     Raises:
         ValueError: If inputs are invalid or simulation fails.
+    """
+    ...
+
+def build_batch_from_samples(
+    base_samples: List[Dict[str, Any]],
+    enable_event: bool,
+    enable_root: bool,
+    sample_order: str,
+    map_coloring_seeds: List[int],
+    evt_coloring_seeds: List[int],
+    root_coloring_seeds: List[int],
+) -> Dict[str, Any]:
+    """Build a training batch from given base samples, in exactly the format of ``build_otf_batch``.
+
+    For gene trees simulated elsewhere: each base sample is the dict
+    ``create_training_sample_from_sim`` returns for one reconciled gene tree, all on the same
+    species tree. Everything ``build_otf_batch`` does after its simulation is shared, so a batch
+    built from the samples ``build_otf_batch`` simulated, with the same seeds, equals its batch.
+
+    Args:
+        base_samples: One base sample per gene tree (same ``species_names`` and ``sp_children``).
+        enable_event: Include ``evt_*`` keys in the returned dict.
+        enable_root: Include ``root_*`` keys in the returned dict.
+        sample_order: ``"random"`` or ``"bottom_up"``.
+        map_coloring_seeds: Per-sample seeds of the mapping task's tensors.
+        evt_coloring_seeds: Per-sample seeds of the event task (read only with ``enable_event``).
+        root_coloring_seeds: Per-sample seeds of the root task (read only with ``enable_root``).
     """
     ...
 

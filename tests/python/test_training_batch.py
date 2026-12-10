@@ -159,3 +159,101 @@ def test_otf_batch_rejects_rate_lists_of_the_wrong_length():
             max_gene_nodes=5000,
             max_retries=50,
         )
+
+
+# build_batch_from_samples: the second half of build_otf_batch, from given samples.
+
+BFS_N_SP = 20
+BFS_N_GENE_TREES = 6
+BFS_SP_SEED = 7
+BFS_RATES = (0.3, 0.2, 0.25)
+BFS_MIN_LEAVES = 3
+BFS_MAX_NODES = 5000
+BFS_MAX_RETRIES = 50
+
+
+def _bfs_seeds():
+    gt = [1000 + 17 * i for i in range(BFS_N_GENE_TREES)]
+    return gt, [10 + i for i in gt], [20 + i for i in gt], [30 + i for i in gt]
+
+
+def _bfs_otf_batch(sample_order):
+    gt, m, e, r = _bfs_seeds()
+    d, t, l = BFS_RATES
+    return rustree.build_otf_batch(
+        n_sp=BFS_N_SP, lambda_birth=1.0, mu_death=0.3, sp_seed=BFS_SP_SEED,
+        n_gene_trees=BFS_N_GENE_TREES, gt_seeds=gt,
+        lambda_d=[d] * BFS_N_GENE_TREES, lambda_t=[t] * BFS_N_GENE_TREES, lambda_l=[l] * BFS_N_GENE_TREES,
+        enable_event=True, enable_root=True, sample_order=sample_order,
+        map_coloring_seeds=m, evt_coloring_seeds=e, root_coloring_seeds=r,
+        min_gene_leaves=BFS_MIN_LEAVES, max_gene_nodes=BFS_MAX_NODES, max_retries=BFS_MAX_RETRIES,
+    )
+
+
+def _bfs_same_samples():
+    """The gene trees build_otf_batch simulates, simulated again one by one from Python:
+    same species tree (extant part of the same birth-death tree), same per-species simulation,
+    same seeds, same retry rule."""
+    species = rustree.simulate_species_tree(n=BFS_N_SP, lambda_=1.0, mu=0.3, seed=BFS_SP_SEED).sample_extant()
+    gt, _, _, _ = _bfs_seeds()
+    d, t, l = BFS_RATES
+    samples = []
+    for seed in gt:
+        for attempt in range(BFS_MAX_RETRIES + 1):
+            full = species.simulate_dtl_per_species(lambda_d=d, lambda_t=t, lambda_l=l, require_extant=False,
+                                                    seed=seed + attempt)
+            if full.num_extant() < BFS_MIN_LEAVES:
+                continue
+            extant = full.sample_extant()
+            if extant.num_nodes() > BFS_MAX_NODES:
+                continue
+            samples.append(rustree.create_training_sample_from_sim(extant))
+            break
+        else:
+            raise AssertionError(f"gene tree seed {seed}: no tree after {BFS_MAX_RETRIES} retries")
+    return samples
+
+
+@pytest.mark.parametrize("sample_order", ["random", "bottom_up"])
+def test_batch_from_samples_equals_otf_batch(sample_order):
+    """Built from the very samples build_otf_batch simulated, with the same seeds, the batch is
+    identical to build_otf_batch's, array by array (same keys, dtypes, shapes and values)."""
+    otf = _bfs_otf_batch(sample_order)
+    _, m, e, r = _bfs_seeds()
+    built = rustree.build_batch_from_samples(_bfs_same_samples(), True, True, sample_order, m, e, r)
+    assert sorted(built) == sorted(otf)
+    for key, value in otf.items():
+        if isinstance(value, np.ndarray):
+            assert built[key].dtype == value.dtype, key
+            assert built[key].shape == value.shape, key
+            assert np.array_equal(built[key], value), key
+        else:
+            assert built[key] == value, key
+
+
+def test_batch_from_samples_without_event_and_root_tasks():
+    _, m, _, _ = _bfs_seeds()
+    built = rustree.build_batch_from_samples(_bfs_same_samples(), False, False, "random", m, [], [])
+    assert not any(k.startswith(("evt_", "root_")) for k in built)
+    assert "map_gene_x" in built
+
+
+def test_batch_from_samples_rejects_wrong_seed_count():
+    _, m, e, r = _bfs_seeds()
+    with pytest.raises(ValueError, match="map_coloring_seeds length"):
+        rustree.build_batch_from_samples(_bfs_same_samples(), True, True, "random", m[:-1], e, r)
+
+
+def test_batch_from_samples_rejects_two_species_trees():
+    samples = _bfs_same_samples()
+    other_species = rustree.simulate_species_tree(n=BFS_N_SP, lambda_=1.0, mu=0.3, seed=BFS_SP_SEED + 1).sample_extant()
+    other = other_species.simulate_dtl(lambda_d=0.3, lambda_t=0.2, lambda_l=0.25, require_extant=True, seed=5)
+    samples[-1] = rustree.create_training_sample_from_sim(other.sample_extant())
+    _, m, e, r = _bfs_seeds()
+    with pytest.raises(ValueError, match="another species tree"):
+        rustree.build_batch_from_samples(samples, True, True, "random", m, e, r)
+
+
+def test_batch_from_samples_rejects_empty_list():
+    with pytest.raises(ValueError, match="no base samples"):
+        rustree.build_batch_from_samples([], True, True, "random", [], [], [])
