@@ -37,7 +37,7 @@ The package is published as `rustree-phylo` (the name `rustree` was already
 taken on PyPI) and imported as `rustree`:
 
 ```bash
-pip install rustree-phylo                 # numpy is installed with it
+pip install rustree-phylo
 pip install "rustree-phylo[all]"          # also pandas (tables) and matplotlib (plots)
 ```
 

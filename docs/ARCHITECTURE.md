@@ -59,7 +59,8 @@ src/
 │   ├── species_tree.rs       # SpeciesTree
 │   ├── gene_tree.rs          # GeneTree
 │   ├── compact_forest.rs     # CompactGeneForest
-│   ├── training/             # ML tensor construction
+│   ├── from_reconciliation.rs # GeneTree from Newick trees + per-node annotations
+│   ├── training/             # neural-network training data (feature `training`, not published; docs/TRAINING.md)
 │   │   ├── extraction.rs     # Per-sample feature extraction
 │   │   ├── tensors.rs        # Tensor assembly
 │   │   └── collation.rs      # Batch collation

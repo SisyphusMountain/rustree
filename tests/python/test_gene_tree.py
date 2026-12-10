@@ -14,7 +14,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import pytest
 import rustree
 import tempfile
-import numpy as np
 
 # Create a shared species tree for all tests
 SP_TREE = rustree.simulate_species_tree(30, 1.0, 0.3, seed=42)
@@ -860,17 +859,6 @@ def test_rf_distance_error_on_mismatched_leaf_sets():
         assert False, "rf_distance should raise on mismatched leaf labels"
     except ValueError as e:
         assert "identical leaf labels" in str(e)
-
-
-def test_compute_gcn_norm_invalid_shape():
-    """Test compute_gcn_norm rejects arrays that are not shape (2, E)."""
-    bad_edge_index = np.array([[0, 1, 2]], dtype=np.int32)
-
-    try:
-        rustree.compute_gcn_norm(bad_edge_index, 3)
-        assert False, "compute_gcn_norm should reject non-(2, E) arrays"
-    except ValueError as e:
-        assert "shape (2, E)" in str(e)
 
 
 def test_from_reconciliation_invalid_event_code():

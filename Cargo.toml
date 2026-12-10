@@ -36,7 +36,9 @@ tempfile = "3.8"
 
 [features]
 default = []
-python = ["pyo3", "numpy"]
+python = ["pyo3"]
+# Neural-network training data (src/python/training): not part of published builds.
+training = ["python", "numpy"]
 r = ["extendr-api", "extendr-engine"]
 
 [dev-dependencies]

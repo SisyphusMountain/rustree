@@ -1,5 +1,6 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+# 1.9.4: first maturin that tells pyo3 not to link libpython (pyo3 no longer has extension-module here)
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -11,7 +12,6 @@ readme = "README.md"
 authors = [{ name = "Enzo Marsot" }]
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = ["numpy"]
 keywords = ["phylogenetics", "simulation", "reconciliation", "bioinformatics"]
 classifiers = [
     "License :: OSI Approved :: MIT License",

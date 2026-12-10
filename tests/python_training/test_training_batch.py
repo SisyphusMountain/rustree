@@ -257,3 +257,14 @@ def test_batch_from_samples_rejects_two_species_trees():
 def test_batch_from_samples_rejects_empty_list():
     with pytest.raises(ValueError, match="no base samples"):
         rustree.build_batch_from_samples([], True, True, "random", [], [], [])
+
+
+def test_compute_gcn_norm_invalid_shape():
+    """Test compute_gcn_norm rejects arrays that are not shape (2, E)."""
+    bad_edge_index = np.array([[0, 1, 2]], dtype=np.int32)
+
+    try:
+        rustree.compute_gcn_norm(bad_edge_index, 3)
+        assert False, "compute_gcn_norm should reject non-(2, E) arrays"
+    except ValueError as e:
+        assert "shape (2, E)" in str(e)
