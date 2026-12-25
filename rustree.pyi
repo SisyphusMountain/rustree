@@ -458,6 +458,9 @@ class SpeciesTree:
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        near_transfer_rate: Optional[float] = None,
+        near_transfer_alpha: Optional[float] = None,
+        near_transfer_replacement: Optional[float] = None,
     ) -> GeneTree:
         """Simulate a gene tree along this species tree using the DTL model.
 
@@ -472,6 +475,10 @@ class SpeciesTree:
             require_extant: If True, retry until a tree with extant genes
                 is produced.
             seed: Random seed for reproducibility.
+            near_transfer_rate, near_transfer_alpha, near_transfer_replacement: A second
+                kind of transfer (all three or none), on top of ``lambda_t``, with its own
+                rate per unit time, distance decay and replacement probability. With a large
+                alpha: frequent exchange between close relatives only.
 
         Returns:
             A GeneTree containing the simulated gene tree.
@@ -492,6 +499,9 @@ class SpeciesTree:
         replacement_transfer: Optional[float] = None,
         require_extant: bool = False,
         seed: Optional[int] = None,
+        near_transfer_rate: Optional[float] = None,
+        near_transfer_alpha: Optional[float] = None,
+        near_transfer_replacement: Optional[float] = None,
     ) -> GeneForest:
         """Simulate multiple gene trees efficiently with shared pre-computed data.
 
@@ -512,6 +522,10 @@ class SpeciesTree:
             replacement_transfer: Probability of replacement transfer.
             require_extant: If True, only include trees with extant genes.
             seed: Random seed for reproducibility.
+            near_transfer_rate, near_transfer_alpha, near_transfer_replacement: A second
+                kind of transfer (all three or none), on top of ``lambda_t``, with its own
+                rate per unit time, distance decay and replacement probability. With a large
+                alpha: frequent exchange between close relatives only.
 
         Returns:
             A GeneForest containing the simulated gene trees.

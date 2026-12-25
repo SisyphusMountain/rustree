@@ -240,6 +240,7 @@ Simulate a gene tree along this species tree using the **per-gene-copy** DTL mod
 | `replacement_transfer` | `float`, optional | Probability that a transfer replaces the recipient gene (0.0-1.0). `None` or `0.0` = additive transfers only. `1.0` = all transfers are replacements. |
 | `require_extant` | `bool` | If `True`, retry simulation until at least one gene survives to present (default: `False`) |
 | `seed` | `int`, optional | Random seed |
+| `near_transfer_rate`, `near_transfer_alpha`, `near_transfer_replacement` | `float`, optional | A second kind of transfer (all three or none), on top of `lambda_t`, with its own rate per gene copy per unit time, distance decay and replacement probability. With a large alpha: frequent exchange between close relatives only. |
 
 **Returns:** `GeneTree`
 

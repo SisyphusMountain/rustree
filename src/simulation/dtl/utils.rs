@@ -99,7 +99,11 @@ pub(crate) fn prepare_simulation(
     depths.dedup();
 
     let contemporaneity = species_tree.find_contemporaneity(&depths);
-    let lca_depths = precompute_lca(species_tree, config.transfer_alpha)?;
+    // near transfers also choose their recipient by distance
+    let alpha = config
+        .transfer_alpha
+        .or(config.near_transfers.map(|near| near.alpha));
+    let lca_depths = precompute_lca(species_tree, alpha)?;
     let runtime = PreparedDtlRuntime::from_parts(
         origin_start_time,
         branch_start_times,

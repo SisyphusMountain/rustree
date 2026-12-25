@@ -253,6 +253,21 @@ impl BranchDTLRates {
     }
 }
 
+/// A second kind of transfer, on top of the `lambda_t` ones, with its own rate per unit time,
+/// distance decay (as `transfer_alpha`: recipient weight exp(-alpha * distance)) and replacement
+/// probability. With a large alpha it models frequent exchange between close relatives only.
+/// The two kinds are independent: a transfer is of this kind with probability
+/// rate / (lambda_t + rate).
+#[derive(Clone, Copy, Debug)]
+pub struct NearTransfers {
+    /// Rate per unit time, on top of `lambda_t`
+    pub rate: f64,
+    /// Distance decay of the recipient's weight
+    pub alpha: f64,
+    /// Probability that the transfer replaces a copy of the recipient
+    pub replacement: f64,
+}
+
 /// Configuration for DTL (Duplication-Transfer-Loss) simulation.
 #[derive(Clone, Debug)]
 pub struct DTLConfig {
@@ -268,6 +283,8 @@ pub struct DTLConfig {
     pub replacement_transfer: Option<f64>,
     /// Optional full per-branch DTL rates and origination probabilities
     pub branch_rates: Option<BranchDTLRates>,
+    /// Optional second kind of transfer
+    pub near_transfers: Option<NearTransfers>,
 }
 
 impl DTLConfig {
@@ -286,6 +303,7 @@ impl DTLConfig {
             transfer_alpha,
             replacement_transfer,
             branch_rates: None,
+            near_transfers: None,
         };
         config.validate()?;
         Ok(config)
@@ -304,9 +322,17 @@ impl DTLConfig {
             transfer_alpha,
             replacement_transfer,
             branch_rates: Some(branch_rates),
+            near_transfers: None,
         };
         config.validate()?;
         Ok(config)
+    }
+
+    /// Add a second kind of transfer. Not available with per-branch rates.
+    pub fn with_near_transfers(mut self, near: NearTransfers) -> Result<Self, RustreeError> {
+        self.near_transfers = Some(near);
+        self.validate()?;
+        Ok(self)
     }
 
     /// Validate all numeric configuration values.
@@ -335,6 +361,27 @@ impl DTLConfig {
             branch_rates.validate()?;
         }
 
+        if let Some(near) = &self.near_transfers {
+            validate_rate("Near transfer", near.rate)?;
+            if near.alpha < 0.0 || !near.alpha.is_finite() {
+                return Err(RustreeError::Validation(format!(
+                    "near transfer alpha must be non-negative and finite, got {}",
+                    near.alpha
+                )));
+            }
+            if !(0.0..=1.0).contains(&near.replacement) {
+                return Err(RustreeError::Validation(format!(
+                    "near transfer replacement must be between 0.0 and 1.0, got {}",
+                    near.replacement
+                )));
+            }
+            if self.uses_branch_rates() {
+                return Err(RustreeError::Validation(
+                    "near transfers are not implemented with per-branch rates".to_string(),
+                ));
+            }
+        }
+
         Ok(())
     }
 
@@ -349,11 +396,10 @@ impl DTLConfig {
 
     #[inline]
     pub(crate) fn branch_total_rate(&self, species_idx: usize) -> f64 {
-        self.branch_rates
-            .as_ref()
-            .map_or(self.lambda_d + self.lambda_t + self.lambda_l, |rates| {
-                rates.total_rate(species_idx)
-            })
+        self.branch_rates.as_ref().map_or(
+            self.lambda_d + self.lambda_t + self.lambda_l + self.near_rate(),
+            |rates| rates.total_rate(species_idx),
+        )
     }
 
     #[inline]
@@ -369,6 +415,13 @@ impl DTLConfig {
         self.branch_rates
             .as_ref()
             .map_or(default_origin, |rates| rates.sample_origin(rng))
+    }
+
+    /// Rate of the second kind of transfer, 0 without it: every sum of rates and every random
+    /// draw is then as if it did not exist.
+    #[inline]
+    pub(crate) fn near_rate(&self) -> f64 {
+        self.near_transfers.map_or(0.0, |near| near.rate)
     }
 
     pub(crate) fn uses_branch_rates(&self) -> bool {

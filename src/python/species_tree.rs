@@ -9,8 +9,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use crate::dtl::{
-    prepare_simulation, simulate_dtl, simulate_dtl_iter_with_config, simulate_dtl_per_species,
-    simulate_dtl_per_species_batch, BranchDTLRates, DTLConfig, DTLEvent, PreparedDtlSimulation,
+    prepare_simulation, simulate_dtl_iter_with_config, simulate_dtl_per_species,
+    simulate_dtl_per_species_batch, BranchDTLRates, DTLConfig, DTLEvent, NearTransfers,
+    PreparedDtlSimulation,
 };
 use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};
@@ -35,6 +36,34 @@ fn make_branch_rates(
 ) -> PyResult<BranchDTLRates> {
     BranchDTLRates::new(lambda_d, lambda_t, lambda_l, origination_probability)
         .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// Configuration with a second kind of transfer when the three `near_transfer_*` values are given.
+fn make_config(
+    rates: [f64; 3],
+    transfer_alpha: Option<f64>,
+    replacement_transfer: Option<f64>,
+    near: [Option<f64>; 3],
+) -> PyResult<DTLConfig> {
+    let [d, t, l] = rates;
+    let config = DTLConfig::new(d, t, l, transfer_alpha, replacement_transfer);
+    match near {
+        [None, None, None] => config,
+        [Some(rate), Some(alpha), Some(replacement)] => config.and_then(|config| {
+            config.with_near_transfers(NearTransfers {
+                rate,
+                alpha,
+                replacement,
+            })
+        }),
+        _ => {
+            return Err(PyValueError::new_err(
+                "give all three of near_transfer_rate, near_transfer_alpha and \
+                 near_transfer_replacement, or none",
+            ))
+        }
+    }
+    .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// A rate of a batch: one number for all gene trees, or one value per gene tree.
@@ -718,7 +747,11 @@ impl PySpeciesTree {
     }
 
     /// Simulate a gene tree along this species tree using the DTL model.
-    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    ///
+    /// `near_transfer_rate`, `near_transfer_alpha`, `near_transfer_replacement` (all three or
+    /// none): a second kind of transfer with its own rate, distance decay and replacement
+    /// probability.
+    #[pyo3(signature = (lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None, near_transfer_rate=None, near_transfer_alpha=None, near_transfer_replacement=None))]
     fn simulate_dtl(
         &self,
         lambda_d: f64,
@@ -728,22 +761,30 @@ impl PySpeciesTree {
         replacement_transfer: Option<f64>,
         require_extant: bool,
         seed: Option<u64>,
+        near_transfer_rate: Option<f64>,
+        near_transfer_alpha: Option<f64>,
+        near_transfer_replacement: Option<f64>,
     ) -> PyResult<PyGeneTree> {
-        validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
-        validate_replacement_transfer(replacement_transfer)?;
-        let mut rng = init_rng(seed);
-        let origin_species = self.tree.root;
-        let (rec_tree, events) = simulate_dtl(
-            &self.tree,
-            origin_species,
-            lambda_d,
-            lambda_t,
-            lambda_l,
+        let config = make_config(
+            [lambda_d, lambda_t, lambda_l],
             transfer_alpha,
             replacement_transfer,
+            [
+                near_transfer_rate,
+                near_transfer_alpha,
+                near_transfer_replacement,
+            ],
+        )?;
+        let mut rng = init_rng(seed);
+        let (rec_tree, events) = simulate_dtl_iter_with_config(
+            &self.tree,
+            self.tree.root,
+            config,
+            1,
             require_extant,
             &mut rng,
         )
+        .and_then(|trees| trees.single())
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         Ok(self.wrap_gene_tree(rec_tree, events))
@@ -752,13 +793,14 @@ impl PySpeciesTree {
     /// Simulate multiple gene trees efficiently with shared pre-computed data.
     ///
     /// Each rate is one number for all gene trees, or a list with one value per gene tree.
+    /// The `near_transfer_*` values are those of `simulate_dtl`, the same for all gene trees.
     ///
     /// `max_alive_copies` (required, no default; `None` for no ceiling): abandon a history as soon
     /// as more than this many gene copies are alive at once. Abandoned histories are left out of
     /// the returned forest and their draw positions listed in its `abandoned_draws`. Until a
     /// history passes the ceiling the random stream is consumed as without one, so a batch with no
     /// abandoned history is identical to the batch without a ceiling. Not with `require_extant`.
-    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, max_alive_copies, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
+    #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, max_alive_copies, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None, near_transfer_rate=None, near_transfer_alpha=None, near_transfer_replacement=None))]
     fn simulate_dtl_batch(
         &self,
         n: usize,
@@ -770,6 +812,9 @@ impl PySpeciesTree {
         replacement_transfer: Option<f64>,
         require_extant: bool,
         seed: Option<u64>,
+        near_transfer_rate: Option<f64>,
+        near_transfer_alpha: Option<f64>,
+        near_transfer_replacement: Option<f64>,
     ) -> PyResult<PyGeneForest> {
         if max_alive_copies.is_some() && require_extant {
             return Err(PyValueError::new_err(
@@ -781,8 +826,16 @@ impl PySpeciesTree {
         let t = lambda_t.per_tree("lambda_t", n)?;
         let l = lambda_l.per_tree("lambda_l", n)?;
         let rates = (0..n).map(|i| [d[i], t[i], l[i]]).collect();
-        let config =
-            DTLConfig::new(0.0, 0.0, 0.0, transfer_alpha, replacement_transfer).map_err(to_py)?;
+        let config = make_config(
+            [0.0; 3],
+            transfer_alpha,
+            replacement_transfer,
+            [
+                near_transfer_rate,
+                near_transfer_alpha,
+                near_transfer_replacement,
+            ],
+        )?;
         let mut rng = init_rng(seed);
         let trees = simulate_dtl_iter_with_config(
             &self.tree,

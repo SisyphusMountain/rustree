@@ -179,8 +179,6 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
     max_alive_copies: Option<usize>,
     rng: &mut R,
 ) -> Result<Option<(RecTree, Vec<DTLEvent>)>, RustreeError> {
-    let transfer_alpha = config.transfer_alpha;
-    let replacement_transfer = config.replacement_transfer;
     let origin_species = config.sample_origin(origin_species, rng);
 
     // Preallocate as many gene nodes as species nodes (for default case where there are no transfers, no duplications, no losses)
@@ -337,7 +335,8 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
 
             // Determine event type
             let (lambda_d, lambda_t, lambda_l) = config.branch_event_rates(affected_species);
-            let branch_total_rate = lambda_d + lambda_t + lambda_l;
+            let near_rate = config.near_rate();
+            let branch_total_rate = lambda_d + lambda_t + lambda_l + near_rate;
             if branch_total_rate <= 0.0 {
                 continue;
             }
@@ -346,8 +345,14 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
             if event_draw < lambda_d {
                 // Duplication
                 state.handle_duplication(affected_gene, affected_species, current_time);
-            } else if event_draw < lambda_d + lambda_t {
-                // Transfer
+            } else if event_draw < lambda_d + lambda_t + near_rate {
+                // Transfer: of the second kind from lambda_d + lambda_t on
+                let (transfer_alpha, replacement_transfer) = match config.near_transfers {
+                    Some(near) if event_draw >= lambda_d + lambda_t => {
+                        (Some(near.alpha), Some(near.replacement))
+                    }
+                    _ => (config.transfer_alpha, config.replacement_transfer),
+                };
                 let recipient = match (transfer_alpha, lca_depths) {
                     (Some(alpha), Some(lca)) => select_transfer_recipient_assortative(
                         depths,

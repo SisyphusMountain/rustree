@@ -194,6 +194,29 @@ def test_simulate_dtl_batch_rates_per_tree():
             SP_TREE.simulate_dtl_batch(5, 0.5, wrong, 0.3, **kw)
 
 
+def test_near_transfers():
+    """A second kind of transfer with its own rate, distance decay and replacement probability."""
+    near = dict(near_transfer_rate=1.0, near_transfer_alpha=0.0, near_transfer_replacement=1.0)
+    kw = dict(max_alive_copies=None, transfer_alpha=2.0, seed=6560)
+    newicks = lambda batch: [t.to_newick() for t in batch]
+    plain = SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, **kw)
+    none = SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, **kw, **dict(near, near_transfer_rate=0.0))
+    assert newicks(plain) == newicks(none), "a rate of 0 must change nothing"
+    # only near transfers, all replacing a copy: every species keeps exactly one gene
+    only = SP_TREE.simulate_dtl_batch(20, 0.0, 0.0, 0.0, **kw, **near)
+    assert all(len(t.transfers()) > 0 for t in only)
+    assert {t.num_extant() for t in only} == {SP_TREE.simulate_dtl(0, 0, 0, seed=1).num_extant()}
+    # same rate, uniform recipients, no replacement: near transfers are ordinary transfers
+    one = SP_TREE.simulate_dtl(0.1, 0.5, 0.1, transfer_alpha=1.0, seed=6570)
+    two = SP_TREE.simulate_dtl(0.1, 0.0, 0.1, seed=6570, near_transfer_rate=0.5, near_transfer_alpha=1.0,
+                               near_transfer_replacement=0.0)
+    assert len(one.transfers()) > 0 and one.count_events() == two.count_events()
+    for wrong in (dict(near_transfer_rate=1.0), dict(near, near_transfer_rate=-1.0), dict(near, near_transfer_alpha=-1.0),
+                  dict(near, near_transfer_replacement=2.0)):
+        with pytest.raises(ValueError):
+            SP_TREE.simulate_dtl(0.5, 0.2, 0.3, seed=1, **wrong)
+
+
 def test_simulate_dtl_batch_reproducibility():
     """Test batch reproducibility with seed."""
     trees1 = SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, max_alive_copies=None, seed=6600)
