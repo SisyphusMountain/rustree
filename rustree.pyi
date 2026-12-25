@@ -484,9 +484,9 @@ class SpeciesTree:
     def simulate_dtl_batch(
         self,
         n: int,
-        lambda_d: float,
-        lambda_t: float,
-        lambda_l: float,
+        lambda_d: Union[float, List[float]],
+        lambda_t: Union[float, List[float]],
+        lambda_l: Union[float, List[float]],
         max_alive_copies: Optional[int],
         transfer_alpha: Optional[float] = None,
         replacement_transfer: Optional[float] = None,
@@ -495,7 +495,8 @@ class SpeciesTree:
     ) -> GeneForest:
         """Simulate multiple gene trees efficiently with shared pre-computed data.
 
-        Faster than calling ``simulate_dtl`` multiple times.
+        Faster than calling ``simulate_dtl`` multiple times. Each rate is one number for all
+        gene trees, or a list with one value per gene tree.
 
         Args:
             n: Number of gene trees to simulate.

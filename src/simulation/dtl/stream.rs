@@ -54,6 +54,7 @@ pub struct DtlSimIter<'a, R: Rng> {
     // Simulation parameters
     origin_species: usize,
     config: DTLConfig,
+    family_rates: Option<Vec<[f64; 3]>>,
     n_simulations: usize,
     require_extant: bool,
     mode: DTLMode,
@@ -87,11 +88,48 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
             runtime,
             origin_species,
             config,
+            family_rates: None,
             n_simulations,
             require_extant,
             mode,
             rng,
             completed: 0,
+        }
+    }
+
+    /// Give each gene tree its own rates: gene tree `i` is simulated with `rates[i]`, its
+    /// duplication, transfer and loss rates, instead of the rates the iterator was created with.
+    ///
+    /// Everything computed from the species tree is still computed once for the whole batch. When
+    /// all rates are equal, the trees are those of the iterator without family rates. Needs one
+    /// set of rates per gene tree; not available with per-branch rates.
+    pub fn with_family_rates(mut self, rates: Vec<[f64; 3]>) -> Result<Self, RustreeError> {
+        if self.config.uses_branch_rates() {
+            return Err(RustreeError::Validation(
+                "rates per gene tree cannot be combined with per-branch rates".to_string(),
+            ));
+        }
+        if rates.len() != self.n_simulations {
+            return Err(RustreeError::Validation(format!(
+                "{} sets of rates given for {} gene trees",
+                rates.len(),
+                self.n_simulations
+            )));
+        }
+        for &[lambda_d, lambda_t, lambda_l] in &rates {
+            DTLConfig::new(lambda_d, lambda_t, lambda_l, None, None)?;
+        }
+        self.family_rates = Some(rates);
+        Ok(self)
+    }
+
+    /// Put the rates of gene tree `i` in the configuration, if each gene tree has its own.
+    fn set_rates_of(&mut self, i: usize) {
+        if let Some(rates) = &self.family_rates {
+            let [lambda_d, lambda_t, lambda_l] = rates[i];
+            self.config.lambda_d = lambda_d;
+            self.config.lambda_t = lambda_t;
+            self.config.lambda_l = lambda_l;
         }
     }
 
@@ -165,7 +203,7 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
     /// draws of the batch differ. Not available with `require_extant` (an abandoned history would
     /// have to be redrawn) or with per-branch rates.
     pub fn collect_with_ceiling(
-        self,
+        mut self,
         max_alive_copies: usize,
     ) -> Result<BatchWithAbandoned, RustreeError> {
         if self.require_extant {
@@ -182,6 +220,7 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
         let mut all_events = Vec::with_capacity(self.n_simulations);
         let mut abandoned = Vec::new();
         for draw in 0..self.n_simulations {
+            self.set_rates_of(draw);
             let result = simulate_dtl_gillespie_until(
                 self.mode,
                 &self.species_arc,
@@ -213,6 +252,7 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
         if self.completed >= self.n_simulations {
             return None;
         }
+        self.set_rates_of(self.completed);
 
         let mut attempts = 0;
 

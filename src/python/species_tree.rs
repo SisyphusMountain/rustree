@@ -9,9 +9,10 @@ use std::process::Command;
 use std::sync::Arc;
 
 use crate::dtl::{
-    prepare_simulation, simulate_dtl, simulate_dtl_batch, simulate_dtl_per_species,
+    prepare_simulation, simulate_dtl, simulate_dtl_iter_with_config, simulate_dtl_per_species,
     simulate_dtl_per_species_batch, BranchDTLRates, DTLConfig, DTLEvent, PreparedDtlSimulation,
 };
+use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};
 use crate::sampling::{
     extract_extant_subtree, extract_induced_subtree_by_names, find_leaf_indices_by_names,
@@ -34,6 +35,27 @@ fn make_branch_rates(
 ) -> PyResult<BranchDTLRates> {
     BranchDTLRates::new(lambda_d, lambda_t, lambda_l, origination_probability)
         .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// A rate of a batch: one number for all gene trees, or one value per gene tree.
+#[derive(FromPyObject)]
+enum BatchRate {
+    Shared(f64),
+    PerTree(Vec<f64>),
+}
+
+impl BatchRate {
+    /// One value for each of the `n` gene trees.
+    fn per_tree(self, name: &str, n: usize) -> PyResult<Vec<f64>> {
+        match self {
+            BatchRate::Shared(rate) => Ok(vec![rate; n]),
+            BatchRate::PerTree(rates) if rates.len() == n => Ok(rates),
+            BatchRate::PerTree(rates) => Err(PyValueError::new_err(format!(
+                "{name} has {} values for {n} gene trees",
+                rates.len()
+            ))),
+        }
+    }
 }
 
 /// A species tree simulated under the birth-death process.
@@ -729,6 +751,8 @@ impl PySpeciesTree {
 
     /// Simulate multiple gene trees efficiently with shared pre-computed data.
     ///
+    /// Each rate is one number for all gene trees, or a list with one value per gene tree.
+    ///
     /// `max_alive_copies` (required, no default; `None` for no ceiling): abandon a history as soon
     /// as more than this many gene copies are alive at once. Abandoned histories are left out of
     /// the returned forest and their draw positions listed in its `abandoned_draws`. Until a
@@ -738,56 +762,46 @@ impl PySpeciesTree {
     fn simulate_dtl_batch(
         &self,
         n: usize,
-        lambda_d: f64,
-        lambda_t: f64,
-        lambda_l: f64,
+        lambda_d: BatchRate,
+        lambda_t: BatchRate,
+        lambda_l: BatchRate,
         max_alive_copies: Option<usize>,
         transfer_alpha: Option<f64>,
         replacement_transfer: Option<f64>,
         require_extant: bool,
         seed: Option<u64>,
     ) -> PyResult<PyGeneForest> {
-        validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
-        validate_replacement_transfer(replacement_transfer)?;
-        let mut rng = init_rng(seed);
-
-        let origin_species = self.tree.root;
-        if let Some(ceiling) = max_alive_copies {
-            if require_extant {
-                return Err(PyValueError::new_err(
-                    "max_alive_copies cannot be combined with require_extant=True",
-                ));
-            }
-            let (rec_trees, all_events, abandoned) = crate::dtl::simulate_dtl_batch_with_ceiling(
-                &self.tree,
-                origin_species,
-                lambda_d,
-                lambda_t,
-                lambda_l,
-                transfer_alpha,
-                replacement_transfer,
-                n,
-                ceiling,
-                &mut rng,
-            )
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            return Ok(self.wrap_gene_forest(rec_trees, all_events, abandoned));
+        if max_alive_copies.is_some() && require_extant {
+            return Err(PyValueError::new_err(
+                "max_alive_copies cannot be combined with require_extant=True",
+            ));
         }
-        let (rec_trees, all_events) = simulate_dtl_batch(
+        let to_py = |e: RustreeError| PyValueError::new_err(e.to_string());
+        let d = lambda_d.per_tree("lambda_d", n)?;
+        let t = lambda_t.per_tree("lambda_t", n)?;
+        let l = lambda_l.per_tree("lambda_l", n)?;
+        let rates = (0..n).map(|i| [d[i], t[i], l[i]]).collect();
+        let config =
+            DTLConfig::new(0.0, 0.0, 0.0, transfer_alpha, replacement_transfer).map_err(to_py)?;
+        let mut rng = init_rng(seed);
+        let trees = simulate_dtl_iter_with_config(
             &self.tree,
-            origin_species,
-            lambda_d,
-            lambda_t,
-            lambda_l,
-            transfer_alpha,
-            replacement_transfer,
+            self.tree.root,
+            config,
             n,
             require_extant,
             &mut rng,
         )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_gene_forest(rec_trees, all_events, Vec::new()))
+        .and_then(|trees| trees.with_family_rates(rates))
+        .map_err(to_py)?;
+        let (rec_trees, all_events, abandoned) = match max_alive_copies {
+            Some(ceiling) => trees.collect_with_ceiling(ceiling).map_err(to_py)?,
+            None => {
+                let (rec_trees, all_events) = trees.collect_all().map_err(to_py)?;
+                (rec_trees, all_events, Vec::new())
+            }
+        };
+        Ok(self.wrap_gene_forest(rec_trees, all_events, abandoned))
     }
 
     /// Simulate one gene tree per seed on `n_threads` threads, under the per-gene-copy model

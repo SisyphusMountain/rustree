@@ -255,10 +255,13 @@ gene = tree.simulate_dtl(
 
 #### `simulate_dtl_batch(n, lambda_d, lambda_t, lambda_l, ...) -> list[GeneTree]`
 
-Simulate `n` gene trees efficiently. Pre-computes shared data (depths, contemporaneity) once. Same parameters as `simulate_dtl` plus `n`.
+Simulate `n` gene trees efficiently. Pre-computes shared data (depths, contemporaneity) once. Same parameters as `simulate_dtl` plus `n` and `max_alive_copies` (`None`: no ceiling). Each rate is one number for all gene trees, or a list with one value per gene tree.
 
 ```python
-gene_trees = tree.simulate_dtl_batch(n=100, lambda_d=0.5, lambda_t=0.3, lambda_l=0.2, seed=42)
+gene_trees = tree.simulate_dtl_batch(n=100, lambda_d=0.5, lambda_t=0.3, lambda_l=0.2, max_alive_copies=None, seed=42)
+
+# One transfer rate per gene tree
+gene_trees = tree.simulate_dtl_batch(n=3, lambda_d=0.5, lambda_t=[0.1, 0.3, 0.9], lambda_l=0.2, max_alive_copies=None, seed=42)
 ```
 
 #### `simulate_dtl_per_species(lambda_d, lambda_t, lambda_l, ...) -> GeneTree`

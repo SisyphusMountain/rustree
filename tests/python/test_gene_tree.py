@@ -180,6 +180,20 @@ def test_simulate_dtl_batch_transfer_alpha():
     assert len(trees_assort) == 10, "Assortative batch should have 10 trees"
 
 
+def test_simulate_dtl_batch_rates_per_tree():
+    """A list gives each gene tree its own rate; a list of equal rates changes nothing."""
+    kw = dict(max_alive_copies=None, transfer_alpha=2.0, seed=6550)
+    same = SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, **kw)
+    listed = SP_TREE.simulate_dtl_batch(5, 0.5, [0.2] * 5, 0.3, **kw)
+    assert [t.to_newick() for t in same] == [t.to_newick() for t in listed]
+    trees = SP_TREE.simulate_dtl_batch(20, 0.0, [0.0] * 10 + [1.0] * 10, 0.0, **kw)
+    transfers = [len(t.transfers()) for t in trees]
+    assert sum(transfers[:10]) == 0 and min(transfers[10:]) > 0, transfers
+    for wrong in ([0.2] * 4, [0.2] * 4 + [-1.0]):
+        with pytest.raises(ValueError):
+            SP_TREE.simulate_dtl_batch(5, 0.5, wrong, 0.3, **kw)
+
+
 def test_simulate_dtl_batch_reproducibility():
     """Test batch reproducibility with seed."""
     trees1 = SP_TREE.simulate_dtl_batch(5, 0.5, 0.2, 0.3, max_alive_copies=None, seed=6600)
