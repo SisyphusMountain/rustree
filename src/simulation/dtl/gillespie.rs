@@ -8,6 +8,7 @@ use crate::bd::BDEvent;
 use crate::error::RustreeError;
 use rand::Rng;
 
+use super::copies::CopyBuffers;
 use super::state::{DtlHistory, SimulationState};
 use super::timeline::{Cursor, TransferWeights};
 use super::utils::{PreparedDtlRuntime, PreparedDtlSimulation};
@@ -49,6 +50,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
     prepared: &PreparedDtlSimulation,
     config: &DTLConfig,
     max_alive_copies: Option<usize>,
+    buffers: &mut CopyBuffers,
     rng: &mut R,
 ) -> Result<Option<DtlHistory>, RustreeError> {
     let species_tree = &prepared.species_tree;
@@ -66,7 +68,8 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
     let mut state = SimulationState::new(
         mode,
         species_tree,
-        branch_rates,
+        config,
+        buffers,
         origin_species,
         origin_start_time,
     );
@@ -245,5 +248,6 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
         }
     }
 
+    state.copies.recycle(buffers);
     Ok(Some(state.history))
 }

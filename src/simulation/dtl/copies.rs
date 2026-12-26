@@ -9,6 +9,14 @@ use smallvec::SmallVec;
 // Most species carry only one or two copies. Keep those indices inline.
 pub(super) type Genes = SmallVec<[usize; 2]>;
 
+/// Allocation retained by one iterator or parallel worker. Only complete,
+/// empty populations can be reused. Aborted draws drop their live copies.
+#[derive(Default)]
+pub(crate) struct CopyBuffers {
+    genes: Vec<Genes>,
+    ranks: Option<Ranks>,
+}
+
 pub(super) struct Copies<'a> {
     genes: Vec<Genes>,
     pub total: usize,
@@ -26,18 +34,39 @@ enum Index<'a> {
 }
 
 impl<'a> Copies<'a> {
-    pub fn new(mode: DTLMode, species: usize, rates: Option<&'a [f64]>) -> Self {
+    pub fn new(
+        mode: DTLMode,
+        species: usize,
+        rates: Option<&'a [f64]>,
+        buffers: &mut CopyBuffers,
+    ) -> Self {
+        let mut genes = std::mem::take(&mut buffers.genes);
+        if genes.len() != species {
+            genes.resize_with(species, Genes::new);
+            buffers.ranks = None;
+        }
         let index = match (mode, rates) {
             (DTLMode::PerSpecies, _) => Index::Species,
-            (DTLMode::PerGene, None) => Index::Uniform(Ranks::new(species)),
+            (DTLMode::PerGene, None) => {
+                Index::Uniform(buffers.ranks.take().unwrap_or_else(|| Ranks::new(species)))
+            }
             (DTLMode::PerGene, Some(rates)) => Index::Weighted(BranchIndex::new(rates)),
         };
-        let mut genes = Vec::with_capacity(species);
-        genes.resize_with(species, Genes::new);
         Self {
             genes,
             total: 0,
             index,
+        }
+    }
+
+    pub fn recycle(self, buffers: &mut CopyBuffers) {
+        if self.total == 0 {
+            debug_assert!(self.genes.iter().all(Genes::is_empty));
+            buffers.genes = self.genes;
+            if let Index::Uniform(ranks) = self.index {
+                debug_assert!(ranks.sums.iter().all(|&x| x == 0));
+                buffers.ranks = Some(ranks);
+            }
         }
     }
 
@@ -226,8 +255,18 @@ mod tests {
     fn bulk_inheritance_and_replacement_match_individual_updates() {
         let rates = [0.1, 0.3, 0.7, 0.11];
         for branch_rates in [None, Some(rates.as_slice())] {
-            let mut actual = Copies::new(DTLMode::PerGene, rates.len(), branch_rates);
-            let mut reference = Copies::new(DTLMode::PerGene, rates.len(), branch_rates);
+            let mut actual = Copies::new(
+                DTLMode::PerGene,
+                rates.len(),
+                branch_rates,
+                &mut CopyBuffers::default(),
+            );
+            let mut reference = Copies::new(
+                DTLMode::PerGene,
+                rates.len(),
+                branch_rates,
+                &mut CopyBuffers::default(),
+            );
             let mut rng = StdRng::seed_from_u64(17);
             let mut reference_rng = rng.clone();
             for count in [1, 2, 4, 17] {
@@ -253,7 +292,7 @@ mod tests {
     fn every_rank_matches_species_order_after_insertions_and_removals() {
         let mut rng = StdRng::seed_from_u64(42);
         for n in [1, 2, 15, 16, 17, 63, 64, 65, 257] {
-            let mut copies = Copies::new(DTLMode::PerGene, n, None);
+            let mut copies = Copies::new(DTLMode::PerGene, n, None, &mut CopyBuffers::default());
             let mut reference = vec![Vec::new(); n];
             for gene in 0..500 {
                 let sp = rng.gen_range(0..n);

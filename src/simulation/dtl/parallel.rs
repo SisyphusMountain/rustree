@@ -7,6 +7,7 @@ use rand::rngs::StdRng;
 use rand::SeedableRng;
 use rayon::prelude::*;
 
+use super::copies::CopyBuffers;
 use super::event::DTLEvent;
 use super::gillespie::{simulate_dtl_gillespie_until, DTLMode};
 use super::utils::{prepare_simulation, PreparedDtlSimulation};
@@ -104,15 +105,16 @@ pub(crate) fn run_prepared<T: Send>(
             "parallel batches are not implemented with per-branch rates".to_string(),
         ));
     }
-    let draw = |&seed: &u64| {
+    let draw = |buffers: &mut CopyBuffers, &seed: &u64| {
         let mut rng = StdRng::seed_from_u64(seed);
-        simulate_dtl_gillespie_until(mode, prepared, config, max_alive_copies, &mut rng)
+        simulate_dtl_gillespie_until(mode, prepared, config, max_alive_copies, buffers, &mut rng)
             .map(|result| result.map(&finish))
     };
 
     // No thread pool startup or cross-thread deallocation for serial draws.
     let results: Vec<_> = if n_threads == 1 || seeds.len() <= 1 {
-        seeds.iter().map(draw).collect()
+        let mut buffers = CopyBuffers::default();
+        seeds.iter().map(|seed| draw(&mut buffers, seed)).collect()
     } else {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(n_threads.min(seeds.len()))
@@ -120,7 +122,12 @@ pub(crate) fn run_prepared<T: Send>(
             .map_err(|e| {
                 RustreeError::Simulation(format!("cannot start {n_threads} threads: {e}"))
             })?;
-        pool.install(|| seeds.par_iter().map(draw).collect())
+        pool.install(|| {
+            seeds
+                .par_iter()
+                .map_init(CopyBuffers::default, draw)
+                .collect()
+        })
     };
 
     let mut trees = Vec::with_capacity(seeds.len());

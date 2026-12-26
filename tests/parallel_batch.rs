@@ -73,6 +73,39 @@ fn parallel_batch_does_not_depend_on_the_thread_count() {
 }
 
 #[test]
+fn aborted_draws_do_not_leak_copies_into_later_histories() {
+    let sp = species_tree();
+    let seeds: Vec<u64> = (0..100).collect();
+    for simulate in [
+        simulate_dtl_batch_parallel,
+        simulate_dtl_per_species_batch_parallel,
+    ] {
+        // A single worker exercises reuse in a fixed order. Each reference
+        // draw starts with a fresh population and its own random stream.
+        let run = |seeds: &[u64]| simulate(&sp, sp.root, config(), seeds, Some(40), 1).unwrap();
+        let (trees, events, abandoned) = run(&seeds);
+        assert!(!trees.is_empty() && !abandoned.is_empty());
+        let mut completed = trees.iter().zip(&events);
+        let mut skipped = Vec::new();
+        for (i, seed) in seeds.iter().enumerate() {
+            let (single, single_events, _) = run(std::slice::from_ref(seed));
+            if single.is_empty() {
+                skipped.push(i);
+            } else {
+                let (tree, log) = completed.next().unwrap();
+                assert_eq!(
+                    tree.gene_tree.to_newick().unwrap(),
+                    single[0].gene_tree.to_newick().unwrap()
+                );
+                assert_eq!(format!("{log:?}"), format!("{:?}", single_events[0]));
+            }
+        }
+        assert_eq!(abandoned, skipped);
+        assert!(completed.next().is_none());
+    }
+}
+
+#[test]
 fn parallel_batch_refuses_zero_threads() {
     let sp = species_tree();
     assert!(simulate_dtl_batch_parallel(&sp, sp.root, config(), &[1, 2], None, 0).is_err());

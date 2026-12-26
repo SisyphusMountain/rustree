@@ -11,6 +11,7 @@ use crate::simulation::utils::digit_width;
 use rand::Rng;
 use std::sync::Arc;
 
+pub(crate) use super::copies::CopyBuffers;
 use super::event::DTLEvent;
 use super::gillespie::{simulate_dtl_gillespie_until, DTLMode};
 use super::utils::PreparedDtlSimulation;
@@ -25,11 +26,12 @@ pub(crate) fn draw_history<R: Rng>(
     prepared: &PreparedDtlSimulation,
     config: &DTLConfig,
     require_extant: bool,
+    buffers: &mut CopyBuffers,
     rng: &mut R,
 ) -> Result<DtlHistory, RustreeError> {
     for _ in 0..MAX_EXTANT_ATTEMPTS {
-        let result =
-            simulate_dtl_gillespie_until(mode, prepared, config, None, rng)?.ok_or_else(|| {
+        let result = simulate_dtl_gillespie_until(mode, prepared, config, None, buffers, rng)?
+            .ok_or_else(|| {
                 RustreeError::Simulation(
                     "a history without a ceiling cannot be abandoned".to_string(),
                 )
@@ -83,6 +85,7 @@ pub struct DtlSimIter<'a, R: Rng> {
     require_extant: bool,
     mode: DTLMode,
     // Mutable state
+    buffers: CopyBuffers,
     rng: &'a mut R,
     completed: usize,
 }
@@ -106,6 +109,7 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
             mode,
             rng,
             completed: 0,
+            buffers: CopyBuffers::default(),
         }
     }
 
@@ -227,6 +231,7 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
             &self.prepared,
             &self.config,
             self.require_extant,
+            &mut self.buffers,
             self.rng,
         );
         if result.is_ok() {
@@ -282,6 +287,7 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
                 &self.prepared,
                 &self.config,
                 ceiling,
+                &mut self.buffers,
                 &mut *self.rng,
             )?;
             match result {

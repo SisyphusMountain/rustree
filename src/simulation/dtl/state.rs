@@ -2,9 +2,10 @@
 //! reconciled tree after the draw, when we know its exact size. Abandoned
 //! histories never allocate nodes or names.
 
-use super::copies::Copies;
+use super::copies::{Copies, CopyBuffers};
 use super::event::DTLEvent;
 use super::gillespie::DTLMode;
+use super::DTLConfig;
 use crate::node::view::Label;
 use crate::node::{Event, FlatNode, FlatTree, RecTree};
 mod view;
@@ -34,12 +35,26 @@ impl<'a> SimulationState<'a> {
     pub fn new(
         mode: DTLMode,
         species_tree: &Arc<FlatTree>,
-        branch_total_rates: Option<&'a [f64]>,
+        config: &'a DTLConfig,
+        buffers: &mut CopyBuffers,
         origin: usize,
         start: f64,
     ) -> Self {
         let species = species_tree.nodes.len();
-        let mut copies = Copies::new(mode, species, branch_total_rates);
+        let rates = config
+            .branch_rates
+            .as_ref()
+            .map(|r| r.lambda_total.as_slice());
+        let mut copies = Copies::new(mode, species, rates, buffers);
+        // Under net loss most families die out early. A full species-sized
+        // buffer per attempt would keep mostly empty pages in a large batch.
+        let capacity = if rates.is_none()
+            && config.lambda_l > config.lambda_d + config.lambda_t + config.near_rate()
+        {
+            species.min(16)
+        } else {
+            species
+        };
         copies.push(origin, 0);
         Self {
             copies,
@@ -49,7 +64,7 @@ impl<'a> SimulationState<'a> {
                 extant: 0,
                 duplications: 0,
                 transfers: 0,
-                events: Vec::with_capacity(species),
+                events: Vec::with_capacity(capacity),
                 origin,
                 start,
             },

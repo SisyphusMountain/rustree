@@ -114,6 +114,7 @@ impl PySpeciesTree {
             &prepared,
             &config,
             require_extant,
+            &mut Default::default(),
             &mut init_rng(seed),
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -168,6 +169,7 @@ impl PySpeciesTree {
             n_simulations: n,
             require_extant,
             mode,
+            buffers: Default::default(),
             rng: init_rng(seed),
             completed: 0,
         })

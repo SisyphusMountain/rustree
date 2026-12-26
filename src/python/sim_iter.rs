@@ -55,6 +55,7 @@ pub struct PyDtlSimIter {
     pub(crate) require_extant: bool,
     pub(crate) mode: DTLMode,
     // Mutable state
+    pub(crate) buffers: crate::dtl::stream::CopyBuffers,
     pub(crate) rng: StdRng,
     pub(crate) completed: usize,
 }
@@ -74,6 +75,7 @@ impl PyDtlSimIter {
             &self.prepared,
             &self.config,
             self.require_extant,
+            &mut self.buffers,
             &mut self.rng,
         );
         Some(result.map(|history| {
