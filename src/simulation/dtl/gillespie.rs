@@ -6,13 +6,12 @@
 
 use crate::bd::BDEvent;
 use crate::error::RustreeError;
-use crate::node::{Event, RecTree};
+
 use rand::Rng;
 
-use super::event::DTLEvent;
-use super::state::SimulationState;
+use super::state::{History, SimulationState};
 use super::timeline::{Cursor, TransferWeights};
-use super::utils::{finalize_simulation, PreparedDtlRuntime, PreparedDtlSimulation};
+use super::utils::{PreparedDtlRuntime, PreparedDtlSimulation};
 use super::DTLConfig;
 use crate::simulation::utils::draw_waiting_time;
 
@@ -66,7 +65,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
     config: &DTLConfig,
     max_alive_copies: Option<usize>,
     rng: &mut R,
-) -> Result<Option<(RecTree, Vec<DTLEvent>)>, RustreeError> {
+) -> Result<Option<History>, RustreeError> {
     let species_tree = &prepared.species_tree;
     let species_events = &prepared.species_events;
     let mut alive = prepared.timeline.cursor();
@@ -75,20 +74,15 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
     let runtime = &prepared.runtime;
     let origin_species = config.sample_origin(prepared.origin_species, rng);
     let origin_start_time = runtime.origin_start_time(origin_species);
-    let mut state = SimulationState::with_branch_total_rates(
+    let mut state = SimulationState::new(
         mode,
-        species_tree,
+        species_tree.nodes.len(),
         runtime.branch_total_rates.as_deref(),
+        origin_species,
+        origin_start_time,
     );
     let mut species_event_idx =
         species_events.partition_point(|event| event.time < origin_start_time);
-
-    // Create initial gene at origin
-    // We don't have an "Origination" like in ALE_dated or ALE_undated, so we just use a speciation event with no parent,
-    // on the origination species.
-    let initial_gene_idx =
-        state.create_gene_node(None, origin_species, Event::Speciation, origin_start_time);
-    state.copies.push(origin_species, initial_gene_idx);
 
     // Nudge past origin so the rate computation sees the stem interval
     // (same half-open boundary issue as speciations).
@@ -262,14 +256,5 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
         }
     }
 
-    // Finalize tree
-    let rec_tree = finalize_simulation(
-        species_tree.clone(),
-        state.gene_nodes,
-        state.node_mapping,
-        state.event_mapping,
-        origin_species,
-        origin_start_time,
-    )?;
-    Ok(Some((rec_tree, state.events)))
+    Ok(Some(state.history))
 }

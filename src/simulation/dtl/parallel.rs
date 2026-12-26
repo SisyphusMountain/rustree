@@ -95,7 +95,9 @@ pub(crate) fn run_prepared(
     }
     let draw = |&seed: &u64| {
         let mut rng = StdRng::seed_from_u64(seed);
-        simulate_dtl_gillespie_until(mode, prepared, config, max_alive_copies, &mut rng)
+        simulate_dtl_gillespie_until(mode, prepared, config, max_alive_copies, &mut rng)?
+            .map(|history| history.into_tree(prepared.species_tree.clone()))
+            .transpose()
     };
 
     // No thread pool startup or cross-thread deallocation for serial draws.

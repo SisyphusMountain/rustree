@@ -2,7 +2,7 @@
 
 use crate::bd::{generate_events_from_tree, BDEvent, TreeEvent};
 use crate::error::RustreeError;
-use crate::node::{Event, FlatNode, FlatTree, RecTree};
+use crate::node::{Event, FlatTree, RecTree};
 use std::sync::Arc;
 
 use super::gillespie::DTLMode;
@@ -176,50 +176,6 @@ fn precompute_branch_start_times(
     (0..species_tree.nodes.len())
         .map(|idx| branch_start_time(species_tree, idx, operation))
         .collect()
-}
-
-/// Finalizes simulation by finding the root and handling edge cases.
-pub(crate) fn finalize_simulation(
-    species_tree: Arc<FlatTree>,
-    gene_nodes: Vec<FlatNode>,
-    node_mapping: Vec<Option<usize>>,
-    mut event_mapping: Vec<Event>,
-    origin_species: usize,
-    origin_depth: f64,
-) -> Result<RecTree, RustreeError> {
-    let mut final_gene_nodes = gene_nodes;
-    let mut final_node_mapping = node_mapping;
-
-    // Handle edge case: gene lost before any events
-    // Node name format: {species_name}_{gene_idx}
-    if final_gene_nodes.is_empty() {
-        let sp_name = &species_tree.nodes[origin_species].name;
-        final_gene_nodes.push(FlatNode {
-            name: format!("{}_0", sp_name),
-            left_child: None,
-            right_child: None,
-            parent: None,
-            depth: Some(origin_depth),
-            length: 0.0,
-            bd_event: None,
-        });
-        final_node_mapping.push(Some(origin_species));
-        event_mapping.push(Event::Loss);
-    }
-
-    let root_idx = final_gene_nodes
-        .iter()
-        .position(|n| n.parent.is_none())
-        .ok_or_else(|| {
-            RustreeError::Simulation("gene tree must have at least one root node".to_string())
-        })?;
-
-    let gene_tree = FlatTree {
-        nodes: final_gene_nodes,
-        root: root_idx,
-    };
-
-    RecTree::try_new(species_tree, gene_tree, final_node_mapping, event_mapping)
 }
 
 /// Counts the number of extant genes (gene leaves mapped to extant species leaves).

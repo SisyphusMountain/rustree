@@ -35,8 +35,8 @@ pub(crate) fn draw_tree<R: Rng>(
                 )
             })?;
         // Simulated Leaf events are produced only at surviving species tips.
-        if !require_extant || result.0.event_mapping.contains(&crate::Event::Leaf) {
-            return Ok(result);
+        if !require_extant || result.extant > 0 {
+            return result.into_tree(prepared.species_tree.clone());
         }
     }
     let rate_hint = if config.uses_branch_rates() {
@@ -241,7 +241,9 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
                 &mut *self.rng,
             )?;
             match result {
-                Some((rec_tree, events)) => {
+                Some(history) => {
+                    let (rec_tree, events) =
+                        history.into_tree(self.prepared.species_tree.clone())?;
                     trees.push(rec_tree);
                     all_events.push(events);
                 }
