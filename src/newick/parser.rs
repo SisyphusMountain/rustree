@@ -153,9 +153,9 @@ fn extract_label(pair: pest::iterators::Pair<Rule>) -> String {
 }
 impl Node {
     pub fn to_newick(&self) -> Result<String, RustreeError> {
-        let mut out = String::new();
+        let mut out = Vec::new();
         node_to_newick_recursive(self, 0, &mut out)?;
-        Ok(out)
+        String::from_utf8(out).map_err(|e| RustreeError::Tree(e.to_string()))
     }
 }
 
@@ -193,16 +193,15 @@ pub(crate) fn newick_bytes(tree: &impl TreeView) -> Result<Vec<u8>, RustreeError
 fn node_to_newick_recursive(
     node: &Node,
     index: usize,
-    out: &mut String,
+    out: &mut Vec<u8>,
 ) -> Result<(), RustreeError> {
-    use std::fmt::Write;
     match (&node.left_child, &node.right_child) {
         (Some(left), Some(right)) => {
-            out.push('(');
+            out.push(b'(');
             node_to_newick_recursive(left, index + 1, out)?;
-            out.push(',');
+            out.push(b',');
             node_to_newick_recursive(right, index + 2, out)?;
-            out.push(')');
+            out.push(b')');
         }
         (None, None) => {}
         _ => {
@@ -213,8 +212,13 @@ fn node_to_newick_recursive(
             )))
         }
     }
-    write!(out, "{}:{:.6}", node.name, node.length).expect("writing to a String cannot fail");
-    Ok(())
+    out.extend_from_slice(node.name.as_bytes());
+    // Recursive nodes historically use the standard formatter's signed zero.
+    if node.length.to_bits() == (-0.0_f64).to_bits() {
+        out.extend_from_slice(b":-0.000000");
+        return Ok(());
+    }
+    push_length_fixed6(out, node.length)
 }
 
 fn write_flat_newick_vec_recursive(
@@ -249,61 +253,42 @@ fn write_flat_newick_vec_recursive(
         }
     }
     tree.label(index).append_bytes(out);
-    out.push(b':');
     push_length_fixed6(out, tree.length(index))
 }
 
+/// Append a colon and a length with exactly six fractional digits.
+/// Use one fixed-size write for the common single-digit integer part.
+#[inline]
 fn push_length_fixed6(out: &mut Vec<u8>, length: f64) -> Result<(), RustreeError> {
-    if !push_length_fixed6_fast(out, length) {
-        write!(out, "{:.6}", length)?;
-    }
-    Ok(())
-}
-
-fn push_length_fixed6_fast(out: &mut Vec<u8>, length: f64) -> bool {
-    if !length.is_finite() || length < 0.0 {
-        return false;
-    }
-
     let scaled = length * 1_000_000.0;
-    if !scaled.is_finite() || scaled >= 9_007_199_254_740_992.0 {
-        return false;
+    if (0.0..10_000_000.0).contains(&scaled) {
+        let base = scaled as u32;
+        let fraction = scaled - base as f64;
+        let rounded = base + u32::from(fraction > 0.5);
+        // Delegate ties and near ties to the standard formatter. Half an
+        // ulp of the scaled value is below 1e-9 throughout this interval.
+        if (fraction - 0.5).abs() > 1e-9 && rounded < 10_000_000 {
+            let digit = (rounded / 1_000_000) as u8;
+            let [a, b, c] = THREE_DIGIT_TABLE[(rounded / 1000 % 1000) as usize];
+            let [d, e, f] = THREE_DIGIT_TABLE[(rounded % 1000) as usize];
+            out.extend_from_slice(&[b':', b'0' + digit, b'.', a, b, c, d, e, f]);
+            return Ok(());
+        }
+    } else if (10_000_000.0..9_007_199_254_740_992.0).contains(&scaled) {
+        let base = scaled as u64;
+        let fraction = scaled - base as f64;
+        if (fraction - 0.5).abs() > 1e-9 {
+            let rounded = base + u64::from(fraction > 0.5);
+            out.push(b':');
+            out.extend_from_slice(itoa::Buffer::new().format(rounded / 1_000_000).as_bytes());
+            let [a, b, c] = THREE_DIGIT_TABLE[(rounded / 1000 % 1000) as usize];
+            let [d, e, f] = THREE_DIGIT_TABLE[(rounded % 1000) as usize];
+            out.extend_from_slice(&[b'.', a, b, c, d, e, f]);
+            return Ok(());
+        }
     }
-
-    let base = scaled.trunc();
-    let frac = scaled - base;
-
-    // Rust's fixed-precision float formatter uses tie-to-even rounding. Exact
-    // and near half-way cases are rare for simulated lengths but subtle, so let
-    // the standard formatter handle them to preserve byte-for-byte output.
-    if (frac - 0.5).abs() <= 1e-9 {
-        return false;
-    }
-
-    let rounded = if frac > 0.5 {
-        base as u64 + 1
-    } else {
-        base as u64
-    };
-
-    if rounded < 1_000_000 {
-        out.push(b'0');
-        out.push(b'.');
-        push_u64_padded6(out, rounded);
-        return true;
-    }
-
-    out.extend_from_slice(itoa::Buffer::new().format(rounded / 1_000_000).as_bytes());
-    out.push(b'.');
-    push_u64_padded6(out, rounded % 1_000_000);
-    true
-}
-
-fn push_u64_padded6(out: &mut Vec<u8>, mut value: u64) {
-    let high = (value / 1000) as usize;
-    value %= 1000;
-    out.extend_from_slice(&THREE_DIGIT_TABLE[high]);
-    out.extend_from_slice(&THREE_DIGIT_TABLE[value as usize]);
+    write!(out, ":{length:.6}")?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -326,6 +311,36 @@ mod tests {
         let mut written = Vec::new();
         tree.write_newick(&mut written).unwrap();
         assert_eq!(written, optimized.as_bytes());
+    }
+
+    #[test]
+    fn fixed_six_matches_standard_rounding_across_digit_boundaries() {
+        let check = |x: f64| {
+            let mut out = Vec::new();
+            push_length_fixed6(&mut out, x).unwrap();
+            assert_eq!(out, format!(":{x:.6}").as_bytes(), "length {x:?}");
+        };
+        for whole in [0., 1., 9., 10., 99., 1000., 123_456_789.] {
+            for digits in [0., 1., 9., 999., 19_997., 123_456., 999_998., 999_999.] {
+                let half: f64 = whole + (digits + 0.5) / 1e6;
+                for x in [half.next_down(), half, half.next_up()] {
+                    check(x);
+                }
+            }
+        }
+        for i in 0..10_000 {
+            check(i as f64 / 997.0);
+        }
+        for length in [
+            -1.25,
+            0.,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            check(length);
+        }
     }
 
     // --- Original tests ---

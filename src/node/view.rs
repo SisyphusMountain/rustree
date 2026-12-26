@@ -21,6 +21,7 @@ impl Label<'_> {
         }
     }
 
+    #[inline]
     pub fn append_bytes(&self, out: &mut Vec<u8>) {
         match *self {
             Self::Stored(s) => out.extend_from_slice(s.as_bytes()),
@@ -32,6 +33,7 @@ impl Label<'_> {
         }
     }
 
+    #[inline]
     pub fn into_string(self) -> String {
         match self {
             Self::Stored(s) => s.to_owned(),
