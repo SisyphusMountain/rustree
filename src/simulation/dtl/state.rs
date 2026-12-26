@@ -6,18 +6,24 @@ use super::copies::Copies;
 use super::event::DTLEvent;
 use super::gillespie::DTLMode;
 use crate::node::{Event, FlatNode, FlatTree, RecTree};
-use crate::RustreeError;
 use std::sync::Arc;
 
 pub(super) struct SimulationState<'a> {
     pub copies: Copies<'a>,
-    pub history: History,
+    pub history: DtlHistory,
 }
 
-pub(crate) struct History {
-    pub events: Vec<DTLEvent>,
-    pub nodes: usize,
-    pub extant: usize,
+/// One complete DTL draw in chronological order. The log describes the tree
+/// without allocating a name and a flat node for every gene. Obtain a history
+/// with [`DtlSimIter::next_history`](super::DtlSimIter::next_history).
+#[derive(Debug)]
+pub struct DtlHistory {
+    species_tree: Arc<FlatTree>,
+    events: Vec<DTLEvent>,
+    nodes: usize,
+    extant: usize,
+    duplications: usize,
+    transfers: usize,
     origin: usize,
     start: f64,
 }
@@ -25,18 +31,22 @@ pub(crate) struct History {
 impl<'a> SimulationState<'a> {
     pub fn new(
         mode: DTLMode,
-        species: usize,
+        species_tree: &Arc<FlatTree>,
         branch_total_rates: Option<&'a [f64]>,
         origin: usize,
         start: f64,
     ) -> Self {
+        let species = species_tree.nodes.len();
         let mut copies = Copies::new(mode, species, branch_total_rates);
         copies.push(origin, 0);
         Self {
             copies,
-            history: History {
+            history: DtlHistory {
+                species_tree: Arc::clone(species_tree),
                 nodes: 1,
                 extant: 0,
+                duplications: 0,
+                transfers: 0,
                 events: Vec::with_capacity(species),
                 origin,
                 start,
@@ -54,6 +64,7 @@ impl<'a> SimulationState<'a> {
 
     pub fn handle_duplication(&mut self, gene_id: usize, species_id: usize, time: f64) {
         let (child1, child2) = self.children(species_id, species_id);
+        self.history.duplications += 1;
         self.history.events.push(DTLEvent::Duplication {
             time,
             gene_id,
@@ -72,6 +83,7 @@ impl<'a> SimulationState<'a> {
         vertical_recipient_parent: Option<usize>,
     ) {
         let (donor_child, recipient_child) = self.children(species_id, to_species);
+        self.history.transfers += 1;
         self.history.events.push(DTLEvent::Transfer {
             time,
             gene_id,
@@ -120,16 +132,64 @@ impl<'a> SimulationState<'a> {
     }
 }
 
-impl History {
-    /// Events are chronological. A split appends its two children in order,
-    /// so the log also fixes node IDs, names and the initial depth of each edge.
-    pub fn into_tree(
-        self,
-        species: Arc<FlatTree>,
-    ) -> Result<(RecTree, Vec<DTLEvent>), RustreeError> {
+impl DtlHistory {
+    /// Events in simulation order, with gene and species node indices.
+    pub fn events(&self) -> &[DTLEvent] {
+        &self.events
+    }
+
+    /// The species tree referenced by the event log.
+    pub fn species_tree(&self) -> &Arc<FlatTree> {
+        &self.species_tree
+    }
+
+    /// Number of gene nodes, including losses.
+    pub fn num_nodes(&self) -> usize {
+        self.nodes
+    }
+
+    /// Number of surviving gene copies.
+    pub fn num_extant(&self) -> usize {
+        self.extant
+    }
+
+    /// Counts of speciation, duplication, transfer, loss and leaf events,
+    /// in the same order as [`count_events`](super::count_events).
+    pub fn count_events(&self) -> (usize, usize, usize, usize, usize) {
+        // Each split creates two nodes. All other events terminate a copy.
+        let splits = self.nodes / 2;
+        let speciations = splits - self.duplications - self.transfers;
+        let losses = self.events.len() - splits - self.extant;
+        (
+            speciations,
+            self.duplications,
+            self.transfers,
+            losses,
+            self.extant,
+        )
+    }
+
+    /// Build a reconciled tree with the complete event log and transfer
+    /// recipients attached. This consumes no additional random numbers.
+    pub fn into_tree(self) -> RecTree {
+        let (mut tree, events) = self.build(true);
+        tree.dtl_events = Some(events);
+        tree
+    }
+
+    /// Return the same tree and separate event vector as the standard iterator.
+    pub fn into_parts(self) -> (RecTree, Vec<DTLEvent>) {
+        self.build(false)
+    }
+
+    fn build(self, attach_recipients: bool) -> (RecTree, Vec<DTLEvent>) {
+        // Events are chronological. Each split appends its two children in
+        // order, fixing node IDs, names and the initial depth of each edge.
+        let species = self.species_tree;
         let mut nodes = Vec::with_capacity(self.nodes);
         let mut mapping = Vec::with_capacity(self.nodes);
         let mut kinds = Vec::with_capacity(self.nodes);
+        let mut transfer_recipient = vec![None; self.nodes];
         nodes.push(new_node(&species, self.origin, 0, None, self.start));
         mapping.push(Some(self.origin));
         kinds.push(Event::Speciation);
@@ -154,12 +214,17 @@ impl History {
                     species_id,
                     to_species,
                     ..
-                } => (
-                    gene_id,
-                    time,
-                    Event::Transfer,
-                    Some([species_id, to_species]),
-                ),
+                } => {
+                    if attach_recipients {
+                        transfer_recipient[gene_id] = Some(to_species);
+                    }
+                    (
+                        gene_id,
+                        time,
+                        Event::Transfer,
+                        Some([species_id, to_species]),
+                    )
+                }
                 DTLEvent::Speciation {
                     gene_id,
                     time,
@@ -190,8 +255,20 @@ impl History {
                 }
             }
         }
-        let tree = RecTree::try_new(species, FlatTree { nodes, root: 0 }, mapping, kinds)?;
-        Ok((tree, self.events))
+        // Each call to new_node indexes the species tree and appends exactly
+        // one mapping and one kind. The log is private and immutable.
+        debug_assert_eq!(nodes.len(), self.nodes);
+        debug_assert_eq!(mapping.len(), self.nodes);
+        debug_assert_eq!(kinds.len(), self.nodes);
+        let tree = RecTree {
+            species_tree: species,
+            gene_tree: FlatTree { nodes, root: 0 },
+            node_mapping: mapping,
+            event_mapping: kinds,
+            dtl_events: None,
+            transfer_recipient,
+        };
+        (tree, self.events)
     }
 }
 

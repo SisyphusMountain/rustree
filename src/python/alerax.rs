@@ -400,14 +400,21 @@ pub fn reconcile_with_alerax(
         let (shared_species_tree, first_py_gene_tree) = match first_rec_tree {
             Some(rt) => {
                 let shared = Arc::clone(&rt.species_tree);
-                (shared, Some(PyGeneTree { rec_tree: rt }))
+                (
+                    shared,
+                    Some(PyGeneTree {
+                        rec_tree: rt.into(),
+                    }),
+                )
             }
             None => (Arc::new(species_tree_obj.tree.as_ref().clone()), None),
         };
         let mut py_gene_trees: Vec<PyGeneTree> = first_py_gene_tree.into_iter().collect();
         py_gene_trees.extend(rec_trees_iter.map(|mut rec_tree| {
             rec_tree.species_tree = Arc::clone(&shared_species_tree);
-            PyGeneTree { rec_tree }
+            PyGeneTree {
+                rec_tree: rec_tree.into(),
+            }
         }));
 
         // Convert statistics

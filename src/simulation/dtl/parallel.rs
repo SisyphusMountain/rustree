@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use super::event::DTLEvent;
 use super::gillespie::{simulate_dtl_gillespie_until, DTLMode};
 use super::utils::{prepare_simulation, PreparedDtlSimulation};
-use super::DTLConfig;
+use super::{DTLConfig, DtlHistory};
 use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};
 
@@ -72,17 +72,28 @@ fn run(
     n_threads: usize,
 ) -> Result<BatchWithAbandoned, RustreeError> {
     let prepared = prepare_simulation(mode, species_tree, origin_species, &config)?;
-    run_prepared(mode, &prepared, &config, seeds, max_alive_copies, n_threads)
+    let (completed, abandoned) = run_prepared(
+        mode,
+        &prepared,
+        &config,
+        seeds,
+        max_alive_copies,
+        n_threads,
+        DtlHistory::into_parts,
+    )?;
+    let (trees, events) = completed.into_iter().unzip();
+    Ok((trees, events, abandoned))
 }
 
-pub(crate) fn run_prepared(
+pub(crate) fn run_prepared<T: Send>(
     mode: DTLMode,
     prepared: &PreparedDtlSimulation,
     config: &DTLConfig,
     seeds: &[u64],
     max_alive_copies: Option<usize>,
     n_threads: usize,
-) -> Result<BatchWithAbandoned, RustreeError> {
+    finish: impl Fn(DtlHistory) -> T + Sync,
+) -> Result<(Vec<T>, Vec<usize>), RustreeError> {
     if n_threads == 0 {
         return Err(RustreeError::Validation(
             "n_threads must be at least 1".to_string(),
@@ -95,9 +106,8 @@ pub(crate) fn run_prepared(
     }
     let draw = |&seed: &u64| {
         let mut rng = StdRng::seed_from_u64(seed);
-        simulate_dtl_gillespie_until(mode, prepared, config, max_alive_copies, &mut rng)?
-            .map(|history| history.into_tree(prepared.species_tree.clone()))
-            .transpose()
+        simulate_dtl_gillespie_until(mode, prepared, config, max_alive_copies, &mut rng)
+            .map(|result| result.map(&finish))
     };
 
     // No thread pool startup or cross-thread deallocation for serial draws.
@@ -114,16 +124,12 @@ pub(crate) fn run_prepared(
     };
 
     let mut trees = Vec::with_capacity(seeds.len());
-    let mut all_events = Vec::with_capacity(seeds.len());
     let mut abandoned = Vec::new();
     for (i, result) in results.into_iter().enumerate() {
         match result? {
-            Some((tree, events)) => {
-                trees.push(tree);
-                all_events.push(events);
-            }
+            Some(tree) => trees.push(tree),
             None => abandoned.push(i),
         }
     }
-    Ok((trees, all_events, abandoned))
+    Ok((trees, abandoned))
 }

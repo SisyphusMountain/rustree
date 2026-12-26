@@ -746,15 +746,20 @@ impl PySpeciesTree {
         };
         let prepared = self.prepare(mode, &config)?;
         py.detach(|| {
-            let (trees, events, abandoned) = run_prepared(
+            let (trees, abandoned) = run_prepared(
                 mode,
                 &prepared,
                 &config,
                 &seeds,
                 max_alive_copies,
                 n_threads,
+                super::shared_tree::SharedTree::simulated,
             )?;
-            Ok(self.wrap_gene_forest(trees, events, abandoned))
+            Ok(PyGeneForest::from_trees(
+                Arc::clone(&self.tree),
+                trees,
+                abandoned,
+            ))
         })
         .map_err(|e: RustreeError| PyValueError::new_err(e.to_string()))
     }

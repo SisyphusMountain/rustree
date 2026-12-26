@@ -2,11 +2,12 @@
 
 use super::PySpeciesTree;
 use crate::dtl::{
-    gillespie::DTLMode, prepare_shared, BranchDTLRates, DTLConfig, DTLEvent, DtlSimIter,
-    NearTransfers, PreparedDtlSimulation,
+    gillespie::DTLMode, prepare_shared, BranchDTLRates, DTLConfig, DtlSimIter, NearTransfers,
+    PreparedDtlSimulation,
 };
+use crate::python::shared_tree::SharedTree;
 use crate::python::{init_rng, PyDtlSimIter, PyGeneForest, PyGeneTree};
-use crate::{FlatTree, RecTree, RustreeError};
+use crate::{FlatTree, RustreeError};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::sync::{Arc, OnceLock};
@@ -108,7 +109,7 @@ impl PySpeciesTree {
         seed: Option<u64>,
     ) -> PyResult<PyGeneTree> {
         let prepared = self.prepare(mode, &config)?;
-        let (mut rec_tree, events) = crate::dtl::stream::draw_tree(
+        let history = crate::dtl::stream::draw_history(
             mode,
             &prepared,
             &config,
@@ -116,8 +117,9 @@ impl PySpeciesTree {
             &mut init_rng(seed),
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        rec_tree.attach_simulation(events);
-        Ok(PyGeneTree { rec_tree })
+        Ok(PyGeneTree {
+            rec_tree: SharedTree::simulated(history),
+        })
     }
 
     pub(super) fn draw_batch(
@@ -140,31 +142,15 @@ impl PySpeciesTree {
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
         }
         py.detach(|| {
-            let (trees, events, abandoned) = match ceiling {
-                Some(limit) => iter.collect_with_ceiling(limit)?,
-                None => {
-                    let (trees, events) = iter.collect_all()?;
-                    (trees, events, Vec::new())
-                }
-            };
-            Ok(self.wrap_gene_forest(trees, events, abandoned))
+            let (histories, abandoned) = iter.collect_histories(ceiling)?;
+            let trees = histories.into_iter().map(SharedTree::simulated).collect();
+            Ok(PyGeneForest::from_trees(
+                Arc::clone(&self.tree),
+                trees,
+                abandoned,
+            ))
         })
         .map_err(|e: RustreeError| PyValueError::new_err(e.to_string()))
-    }
-
-    pub(super) fn wrap_gene_forest(
-        &self,
-        mut trees: Vec<RecTree>,
-        all_events: Vec<Vec<DTLEvent>>,
-        abandoned_draws: Vec<usize>,
-    ) -> PyGeneForest {
-        for (tree, events) in trees.iter_mut().zip(all_events) {
-            tree.attach_simulation(events);
-        }
-        PyGeneForest {
-            forest: crate::GeneForest::from_rec_trees(Arc::clone(&self.tree), trees),
-            abandoned_draws,
-        }
     }
 
     /// Build the lazy iterator from a prepared simulation.

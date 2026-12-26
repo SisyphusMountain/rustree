@@ -5,7 +5,8 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::node::RecTree;
+use super::shared_tree::SharedTree;
+use crate::node::{FlatTree, GeneForest};
 
 use super::alerax::PyAleRaxResult;
 use super::{PyEventCounts, PyGeneTree, PyReconciliationStatistics, PySpeciesTree};
@@ -33,10 +34,45 @@ use super::{PyEventCounts, PyGeneTree, PyReconciliationStatistics, PySpeciesTree
 #[pyclass(name = "GeneForest", from_py_object)]
 #[derive(Clone)]
 pub struct PyGeneForest {
-    pub(crate) forest: crate::node::gene_forest::GeneForest,
+    pub(crate) forest: Arc<GeneForest<SharedTree>>,
     /// Draw positions of the histories abandoned by `simulate_dtl_batch`'s `max_alive_copies`
     /// ceiling (not in the forest); empty for every other forest.
     pub(crate) abandoned_draws: Vec<usize>,
+}
+
+impl PyGeneForest {
+    pub(crate) fn from_trees(
+        species_tree: Arc<FlatTree>,
+        gene_trees: Vec<SharedTree>,
+        abandoned_draws: Vec<usize>,
+    ) -> Self {
+        let family_names = crate::node::gene_forest::default_family_names(gene_trees.len());
+        Self {
+            forest: Arc::new(GeneForest {
+                species_tree,
+                gene_trees,
+                family_names,
+            }),
+            abandoned_draws,
+        }
+    }
+}
+
+impl From<GeneForest> for PyGeneForest {
+    fn from(forest: GeneForest) -> Self {
+        Self {
+            forest: Arc::new(GeneForest {
+                species_tree: forest.species_tree,
+                gene_trees: forest
+                    .gene_trees
+                    .into_iter()
+                    .map(SharedTree::from)
+                    .collect(),
+                family_names: forest.family_names,
+            }),
+            abandoned_draws: Vec::new(),
+        }
+    }
 }
 
 #[pymethods]
@@ -45,19 +81,19 @@ impl PyGeneForest {
     #[new]
     fn new(species_tree: &PySpeciesTree, gene_trees: Vec<PyGeneTree>) -> PyResult<Self> {
         let species_arc = Arc::clone(&species_tree.tree);
-        let rec_trees: Vec<RecTree> = gene_trees
+        let trees = gene_trees
             .into_iter()
             .map(|gt| {
-                let mut rt = gt.rec_tree;
-                rt.species_tree = Arc::clone(&species_arc);
-                rt
+                if Arc::ptr_eq(gt.rec_tree.species(), &species_arc) {
+                    gt.rec_tree
+                } else {
+                    let mut tree = (*gt.rec_tree).clone();
+                    tree.species_tree = Arc::clone(&species_arc);
+                    tree.into()
+                }
             })
             .collect();
-
-        Ok(PyGeneForest {
-            forest: crate::node::gene_forest::GeneForest::from_rec_trees(species_arc, rec_trees),
-            abandoned_draws: Vec::new(),
-        })
+        Ok(Self::from_trees(species_arc, trees, Vec::new()))
     }
 
     /// Draw positions (0-based) of the histories that `simulate_dtl_batch` abandoned because more
@@ -76,6 +112,7 @@ impl PyGeneForest {
     /// Get a gene tree by index.
     fn __getitem__(&self, idx: usize) -> PyResult<PyGeneTree> {
         self.forest
+            .gene_trees
             .get(idx)
             .map(|rt| PyGeneTree {
                 rec_tree: rt.clone(),
@@ -122,10 +159,7 @@ impl PyGeneForest {
             .forest
             .sample_extant()
             .map_err(|e| PyValueError::new_err(format!("Failed to sample extant: {}", e)))?;
-        Ok(PyGeneForest {
-            forest: sampled,
-            abandoned_draws: Vec::new(),
-        })
+        Ok(sampled.into())
     }
 
     /// Prune the forest to match a target species tree.
@@ -137,10 +171,7 @@ impl PyGeneForest {
             .forest
             .prune_to_species_tree(&target.tree)
             .map_err(|e| PyValueError::new_err(format!("Failed to prune: {}", e)))?;
-        Ok(PyGeneForest {
-            forest: pruned,
-            abandoned_draws: Vec::new(),
-        })
+        Ok(pruned.into())
     }
 
     /// Sample leaves and filter all trees accordingly.
@@ -152,10 +183,7 @@ impl PyGeneForest {
             .forest
             .sample_leaves(&names)
             .map_err(|e| PyValueError::new_err(format!("Failed to sample: {}", e)))?;
-        Ok(PyGeneForest {
-            forest: sampled,
-            abandoned_draws: Vec::new(),
-        })
+        Ok(sampled.into())
     }
 
     /// Reconcile the gene forest with ALERax.
@@ -241,9 +269,9 @@ impl PyGeneForest {
 }
 
 /// Iterator over gene trees in a GeneForest.
-#[pyclass(name = "SkippedAleRaxFamily")]
+#[pyclass(name = "GeneForestIter")]
 struct PyGeneForestIter {
-    forest: crate::node::gene_forest::GeneForest,
+    forest: Arc<GeneForest<SharedTree>>,
     pos: usize,
 }
 
@@ -254,7 +282,7 @@ impl PyGeneForestIter {
     }
 
     fn __next__(&mut self) -> Option<PyGeneTree> {
-        let gt = self.forest.get(self.pos)?;
+        let gt = self.forest.gene_trees.get(self.pos)?;
         self.pos += 1;
         Some(PyGeneTree {
             rec_tree: gt.clone(),
@@ -325,7 +353,9 @@ impl PyAleRaxForestResult {
             let py_gene_trees: Vec<PyGeneTree> = family_result
                 .reconciled_trees
                 .into_iter()
-                .map(|rt| PyGeneTree { rec_tree: rt })
+                .map(|rt| PyGeneTree {
+                    rec_tree: rt.into(),
+                })
                 .collect();
 
             let mean_event_counts = PyEventCounts {

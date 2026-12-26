@@ -34,6 +34,7 @@ pub use per_species::{
     simulate_dtl_per_species_iter_with_branch_rates, simulate_dtl_per_species_iter_with_config,
     simulate_dtl_per_species_with_branch_rates,
 };
+pub use state::DtlHistory;
 pub use stream::DtlSimIter;
 pub(crate) use utils::prepare_simulation;
 pub use utils::{count_events, count_extant_genes};

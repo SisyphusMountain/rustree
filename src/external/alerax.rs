@@ -1220,7 +1220,7 @@ pub(crate) fn rename_family_results_to_original(
 /// 7. Returns a comprehensive result object
 #[allow(clippy::too_many_arguments)]
 pub fn reconcile_forest(
-    forest: &GeneForest,
+    forest: &GeneForest<impl std::borrow::Borrow<crate::RecTree>>,
     output_dir: Option<PathBuf>,
     num_samples: usize,
     model: ModelType,

@@ -119,3 +119,78 @@ fn wrong_family_rates_are_refused() {
         ));
     }
 }
+
+#[test]
+fn histories_and_trees_share_the_same_draws_and_family_rates() {
+    use rand::RngCore;
+    use rustree::dtl::{count_events, count_extant_genes};
+
+    let sp = species_tree();
+    let rates = vec![[0.0; 3], [0.2, 0.6, 0.2], [0.2, 0.8, 0.3], [0.3, 0.1, 0.5]];
+    let mut rng = StdRng::seed_from_u64(7);
+    let mut reference_rng = rng.clone();
+    let mut iter = simulate_dtl_iter(
+        &sp,
+        sp.root,
+        0.,
+        0.,
+        0.,
+        ALPHA,
+        REPLACEMENT,
+        rates.len(),
+        true,
+        &mut rng,
+    )
+    .unwrap()
+    .with_family_rates(rates.clone())
+    .unwrap();
+
+    for (i, [d, t, l]) in rates.into_iter().enumerate() {
+        let (mut reference, events) = simulate_dtl(
+            &sp,
+            sp.root,
+            d,
+            t,
+            l,
+            ALPHA,
+            REPLACEMENT,
+            true,
+            &mut reference_rng,
+        )
+        .unwrap();
+        if i % 2 == 0 {
+            let (tree, actual) = iter.next().unwrap().unwrap();
+            assert_eq!(tree.to_xml(), reference.to_xml());
+            assert_eq!(format!("{actual:?}"), format!("{events:?}"));
+        } else {
+            let history = iter.next_history().unwrap().unwrap();
+            assert_eq!(history.num_nodes(), reference.gene_tree.nodes.len());
+            assert_eq!(history.num_extant(), count_extant_genes(&reference));
+            assert_eq!(history.count_events(), count_events(&reference));
+            assert_eq!(history.species_tree().root, sp.root);
+            assert_eq!(format!("{:?}", history.events()), format!("{events:?}"));
+            reference.set_dtl_events(events);
+            let tree = history.into_tree();
+            assert_eq!(tree.to_xml(), reference.to_xml());
+            assert_eq!(tree.transfer_recipient, reference.transfer_recipient);
+            assert!(tree.dtl_events.is_some());
+        }
+    }
+    assert!(iter.next_history().is_none());
+    assert!(iter.next().is_none());
+    assert_eq!(rng.next_u64(), reference_rng.next_u64());
+}
+
+#[test]
+fn ceiling_only_visits_remaining_draws_and_preserves_original_indices() {
+    let sp = species_tree();
+    let mut rng = StdRng::seed_from_u64(9);
+    let mut iter =
+        simulate_dtl_iter(&sp, sp.root, 0., 0., 0., None, None, 4, false, &mut rng).unwrap();
+    iter.next_history().unwrap().unwrap();
+    iter.next().unwrap().unwrap();
+    assert_eq!(iter.size_hint(), (2, Some(2)));
+    let (trees, events, abandoned) = iter.collect_with_ceiling(0).unwrap();
+    assert!(trees.is_empty() && events.is_empty());
+    assert_eq!(abandoned, vec![2, 3]);
+}

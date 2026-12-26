@@ -45,43 +45,14 @@ pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns) -> PyResul
 #[pyclass(name = "GeneTree", from_py_object)]
 #[derive(Clone)]
 pub struct PyGeneTree {
-    pub(crate) rec_tree: RecTree,
+    pub(crate) rec_tree: super::shared_tree::SharedTree,
 }
 
 #[pymethods]
 impl PyGeneTree {
     fn __repr__(&self) -> String {
-        let n_leaves = self
-            .rec_tree
-            .gene_tree
-            .nodes
-            .iter()
-            .filter(|n| n.left_child.is_none() && n.right_child.is_none())
-            .count();
-        let s = self
-            .rec_tree
-            .event_mapping
-            .iter()
-            .filter(|e| **e == Event::Speciation)
-            .count();
-        let d = self
-            .rec_tree
-            .event_mapping
-            .iter()
-            .filter(|e| **e == Event::Duplication)
-            .count();
-        let t = self
-            .rec_tree
-            .event_mapping
-            .iter()
-            .filter(|e| **e == Event::Transfer)
-            .count();
-        let l = self
-            .rec_tree
-            .event_mapping
-            .iter()
-            .filter(|e| **e == Event::Loss)
-            .count();
+        let n_leaves = self.rec_tree.num_leaves();
+        let (s, d, t, l, _) = self.rec_tree.count_events();
         format!(
             "GeneTree(leaves={}, events={{S:{}, D:{}, T:{}, L:{}}})",
             n_leaves, s, d, t, l
@@ -121,44 +92,24 @@ impl PyGeneTree {
 
     /// Get the number of nodes in the gene tree.
     fn num_nodes(&self) -> usize {
-        self.rec_tree.gene_tree.nodes.len()
+        self.rec_tree.num_nodes()
     }
 
     /// Get the number of extant genes (leaves that survived, not losses).
     fn num_extant(&self) -> usize {
-        self.rec_tree
-            .gene_tree
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(i, n)| {
-                n.left_child.is_none()
-                    && n.right_child.is_none()
-                    && self.rec_tree.event_mapping[*i] == Event::Leaf
-            })
-            .count()
+        self.rec_tree.num_extant()
     }
 
     /// Get the number of events by type as a dictionary.
-    fn count_events(&self) -> std::collections::HashMap<String, usize> {
-        let mut counts = std::collections::HashMap::new();
-        counts.insert("speciations".to_string(), 0);
-        counts.insert("duplications".to_string(), 0);
-        counts.insert("transfers".to_string(), 0);
-        counts.insert("losses".to_string(), 0);
-        counts.insert("leaves".to_string(), 0);
-
-        for event in &self.rec_tree.event_mapping {
-            match event {
-                Event::Speciation => *counts.get_mut("speciations").unwrap() += 1,
-                Event::Duplication => *counts.get_mut("duplications").unwrap() += 1,
-                Event::Transfer => *counts.get_mut("transfers").unwrap() += 1,
-                Event::Loss => *counts.get_mut("losses").unwrap() += 1,
-                Event::Leaf => *counts.get_mut("leaves").unwrap() += 1,
-            }
-        }
-
-        counts
+    fn count_events(&self) -> HashMap<String, usize> {
+        let (s, d, t, l, leaves) = self.rec_tree.count_events();
+        HashMap::from([
+            ("speciations".into(), s),
+            ("duplications".into(), d),
+            ("transfers".into(), t),
+            ("losses".into(), l),
+            ("leaves".into(), leaves),
+        ])
     }
 
     /// Get names of extant genes (genes that survived to present).
@@ -257,7 +208,8 @@ impl PyGeneTree {
                 new_node_mapping,
                 new_event_mapping,
             )
-            .with_transfer_recipient(recipients),
+            .with_transfer_recipient(recipients)
+            .into(),
         })
     }
 
@@ -306,7 +258,8 @@ impl PyGeneTree {
                 new_node_mapping,
                 new_event_mapping,
             )
-            .with_transfer_recipient(recipients),
+            .with_transfer_recipient(recipients)
+            .into(),
         })
     }
 
@@ -390,7 +343,8 @@ impl PyGeneTree {
                 new_node_mapping,
                 new_event_mapping,
             )
-            .with_transfer_recipient(recipients),
+            .with_transfer_recipient(recipients)
+            .into(),
         })
     }
 
@@ -1036,7 +990,7 @@ impl PyGeneTree {
         samples: Vec<PyGeneTree>,
     ) -> PyResult<PyMultiSampleComparison> {
         let sample_recs: Vec<_> = samples.iter().map(|s| s.rec_tree.clone()).collect();
-        let result = crate::comparison::compare_reconciliations_multi(&self.rec_tree, &sample_recs)
+        let result = crate::comparison::compare_borrowed_samples(&self.rec_tree, &sample_recs)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(PyMultiSampleComparison { inner: result })
     }

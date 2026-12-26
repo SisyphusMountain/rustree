@@ -9,25 +9,26 @@
 use crate::node::rectree::Event;
 use crate::node::{FlatTree, RecTree};
 use crate::sampling::{extract_induced_subtree, extract_induced_subtree_by_names};
+use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
 /// A collection of gene trees associated with a single species tree.
 ///
-/// All `RecTree` instances in the forest share the same `Arc<FlatTree>`
-/// species tree, so cloning the forest is cheap (O(n) in gene trees,
-/// O(1) for the species tree).
+/// By default the forest owns each [`RecTree`]. Read-only operations also
+/// work on handles that borrow a tree, so bindings can share trees without
+/// duplicating their nodes. The species tree is shared via `Arc<FlatTree>`.
 #[derive(Clone, Debug)]
-pub struct GeneForest {
+pub struct GeneForest<T = RecTree> {
     pub species_tree: Arc<FlatTree>,
-    pub gene_trees: Vec<RecTree>,
+    pub gene_trees: Vec<T>,
     /// Per-gene-tree family name (`len == gene_trees.len()`). Preserved across
     /// sampling/pruning so a family keeps its identity; defaults to `family_{i}`.
     pub family_names: Vec<String>,
 }
 
 /// Default positional family names `family_0 .. family_{n-1}`.
-fn default_family_names(n: usize) -> Vec<String> {
+pub(crate) fn default_family_names(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("family_{i}")).collect()
 }
 
@@ -96,19 +97,6 @@ impl GeneForest {
         }
     }
 
-    /// Family names, one per gene tree.
-    pub fn family_names(&self) -> &[String] {
-        &self.family_names
-    }
-
-    /// Family name for a gene-tree index (falls back to `family_{idx}`).
-    pub fn family_name(&self, idx: usize) -> String {
-        self.family_names
-            .get(idx)
-            .cloned()
-            .unwrap_or_else(|| format!("family_{idx}"))
-    }
-
     /// Add a gene tree to the forest with an auto-generated `family_{i}` name.
     ///
     /// The gene tree is wrapped in a `RecTree` sharing this forest's species tree.
@@ -138,6 +126,20 @@ impl GeneForest {
         ));
         self.family_names.push(family_name);
     }
+}
+impl<T: Borrow<RecTree>> GeneForest<T> {
+    /// Family names, one per gene tree.
+    pub fn family_names(&self) -> &[String] {
+        &self.family_names
+    }
+
+    /// Family name for a gene-tree index (falls back to `family_{idx}`).
+    pub fn family_name(&self, idx: usize) -> String {
+        self.family_names
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| format!("family_{idx}"))
+    }
 
     /// Number of gene trees in the forest.
     pub fn len(&self) -> usize {
@@ -151,12 +153,12 @@ impl GeneForest {
 
     /// Iterate over the gene trees.
     pub fn iter(&self) -> impl Iterator<Item = &RecTree> {
-        self.gene_trees.iter()
+        self.gene_trees.iter().map(Borrow::borrow)
     }
 
     /// Get a gene tree by index.
     pub fn get(&self, idx: usize) -> Option<&RecTree> {
-        self.gene_trees.get(idx)
+        self.gene_trees.get(idx).map(Borrow::borrow)
     }
 
     /// Get a reference to the shared species tree.
@@ -169,7 +171,7 @@ impl GeneForest {
     /// Prunes the species tree to keep only the specified leaves, then
     /// filters each gene tree to keep only genes mapping to the remaining
     /// species. Returns a new `GeneForest` with the pruned trees.
-    pub fn sample_leaves(&self, names: &[String]) -> Result<Self, String> {
+    pub fn sample_leaves(&self, names: &[String]) -> Result<GeneForest, String> {
         Ok(self.sample_leaves_with_survivors(names)?.0)
     }
 
@@ -180,7 +182,7 @@ impl GeneForest {
     pub fn sample_leaves_with_survivors(
         &self,
         names: &[String],
-    ) -> Result<(Self, Vec<usize>), String> {
+    ) -> Result<(GeneForest, Vec<usize>), String> {
         let (sampled_species_tree, species_old_to_new) =
             extract_induced_subtree_by_names(&self.species_tree, names)
                 .ok_or_else(|| "Failed to sample species tree".to_string())?;
@@ -194,7 +196,7 @@ impl GeneForest {
 
         let mut sampled_trees = Vec::with_capacity(self.gene_trees.len());
         let mut survivors = Vec::with_capacity(self.gene_trees.len());
-        for (idx, rt) in self.gene_trees.iter().enumerate() {
+        for (idx, rt) in self.iter().enumerate() {
             match sample_single_gene_tree(
                 rt,
                 &species_leaf_name_set,
@@ -236,7 +238,10 @@ impl GeneForest {
     ///
     /// This is a convenience wrapper around `sample_leaves` that
     /// accepts a `FlatTree` instead of a list of leaf names.
-    pub fn prune_to_species_tree(&self, target_species_tree: &FlatTree) -> Result<Self, String> {
+    pub fn prune_to_species_tree(
+        &self,
+        target_species_tree: &FlatTree,
+    ) -> Result<GeneForest, String> {
         let leaf_names: Vec<String> = target_species_tree
             .nodes
             .iter()
@@ -253,12 +258,12 @@ impl GeneForest {
     ///
     /// For each gene tree, keeps only leaf nodes whose event is `Event::Leaf`
     /// (i.e., extant genes). Gene trees with zero extant leaves are dropped.
-    pub fn sample_extant(&self) -> Result<Self, String> {
+    pub fn sample_extant(&self) -> Result<GeneForest, String> {
         let shared_species = Arc::clone(&self.species_tree);
         let mut sampled_trees = Vec::with_capacity(self.gene_trees.len());
         let mut survivors = Vec::with_capacity(self.gene_trees.len());
 
-        for (idx, rt) in self.gene_trees.iter().enumerate() {
+        for (idx, rt) in self.iter().enumerate() {
             // Find extant leaf indices
             let extant_indices: HashSet<usize> = rt
                 .gene_tree

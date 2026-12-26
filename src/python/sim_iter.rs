@@ -6,11 +6,11 @@ use rand::rngs::StdRng;
 use std::fs;
 use std::sync::Arc;
 
+use super::shared_tree::SharedTree;
 use crate::dtl::{DTLConfig, PreparedDtlSimulation};
 use crate::error::RustreeError;
-use crate::node::RecTree;
 use crate::simulation::dtl::gillespie::DTLMode;
-use crate::simulation::dtl::stream::draw_tree;
+use crate::simulation::dtl::stream::draw_history;
 use crate::simulation::utils::digit_width;
 
 use super::forest::PyGeneForest;
@@ -64,22 +64,21 @@ impl PyDtlSimIter {
     ///
     /// Retries if `require_extant` is true and the tree has no extant genes.
     /// Returns `None` when all requested simulations have been completed.
-    fn next_simulation(&mut self) -> Option<Result<RecTree, RustreeError>> {
+    fn next_simulation(&mut self) -> Option<Result<SharedTree, RustreeError>> {
         if self.completed >= self.n_simulations {
             return None;
         }
 
-        let result = draw_tree(
+        let result = draw_history(
             self.mode,
             &self.prepared,
             &self.config,
             self.require_extant,
             &mut self.rng,
         );
-        Some(result.map(|(mut tree, events)| {
+        Some(result.map(|history| {
             self.completed += 1;
-            tree.attach_simulation(events);
-            tree
+            SharedTree::simulated(history)
         }))
     }
 }
@@ -153,13 +152,11 @@ impl PyDtlSimIter {
                 Some(Err(e)) => return Err(PyValueError::new_err(e.to_string())),
             }
         }
-        Ok(PyGeneForest {
-            forest: crate::node::gene_forest::GeneForest::from_rec_trees(
-                Arc::clone(&self.prepared.species_tree),
-                trees,
-            ),
-            abandoned_draws: Vec::new(),
-        })
+        Ok(PyGeneForest::from_trees(
+            Arc::clone(&self.prepared.species_tree),
+            trees,
+            Vec::new(),
+        ))
     }
 
     /// Save each remaining gene tree as RecPhyloXML to the given directory.

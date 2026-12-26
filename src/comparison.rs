@@ -432,6 +432,13 @@ pub fn compare_reconciliations_multi(
     truth: &RecTree,
     samples: &[RecTree],
 ) -> Result<MultiSampleComparison, RustreeError> {
+    compare_borrowed_samples(truth, samples)
+}
+
+pub(crate) fn compare_borrowed_samples<T: std::borrow::Borrow<RecTree>>(
+    truth: &RecTree,
+    samples: &[T],
+) -> Result<MultiSampleComparison, RustreeError> {
     if samples.is_empty() {
         return Err(RustreeError::Validation(
             "No samples to compare".to_string(),
@@ -441,7 +448,7 @@ pub fn compare_reconciliations_multi(
     // Per-sample comparisons
     let per_sample: Vec<ReconciliationComparison> = samples
         .iter()
-        .map(|s| compare_reconciliations(truth, s))
+        .map(|s| compare_reconciliations(truth, s.borrow()))
         .collect::<Result<Vec<_>, _>>()?;
 
     // Mean accuracies
@@ -469,6 +476,7 @@ pub fn compare_reconciliations_multi(
     let mut event_votes: HashMap<BTreeSet<String>, HashMap<Event, usize>> = HashMap::new();
 
     for sample in samples {
+        let sample = sample.borrow();
         let inf_clade_map = build_extant_clade_map(&sample.gene_tree, &sample.event_mapping);
         let sample_sp_clades = build_species_clades(&sample.species_tree);
 

@@ -22,6 +22,7 @@ pub mod forest;
 pub mod from_reconciliation;
 pub mod gene_tree;
 pub mod reconciliation;
+mod shared_tree;
 pub mod sim_iter;
 pub mod species_tree;
 pub mod types;
@@ -143,7 +144,9 @@ fn parse_recphyloxml(filepath: &str) -> PyResult<PyGeneTree> {
     let rec_tree = RecTree::from_xml_file(filepath)
         .map_err(|e| PyValueError::new_err(format!("Failed to parse RecPhyloXML: {}", e)))?;
 
-    Ok(PyGeneTree { rec_tree })
+    Ok(PyGeneTree {
+        rec_tree: rec_tree.into(),
+    })
 }
 
 // ============================================================================

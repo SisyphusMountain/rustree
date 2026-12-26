@@ -6,7 +6,8 @@ use pyo3::prelude::*;
 use std::fs;
 use std::process::Command;
 
-use crate::node::{Event, RecTree};
+use super::shared_tree::SharedTree;
+use crate::node::Event;
 
 use super::PyGeneTree;
 
@@ -29,7 +30,7 @@ pub struct PyReconciliationComparison {
     pub(crate) inner: crate::comparison::ReconciliationComparison,
     /// Truth and inferred RecTrees, stored for display(). None for sub-comparisons
     /// extracted from MultiSampleComparison (consensus, per-sample).
-    pub(crate) trees: Option<(RecTree, RecTree)>,
+    pub(crate) trees: Option<(SharedTree, SharedTree)>,
 }
 
 impl PyReconciliationComparison {
@@ -526,7 +527,7 @@ pub fn compare_reconciliations_multi(
     samples: Vec<PyGeneTree>,
 ) -> PyResult<PyMultiSampleComparison> {
     let sample_recs: Vec<_> = samples.iter().map(|s| s.rec_tree.clone()).collect();
-    let result = crate::comparison::compare_reconciliations_multi(&truth.rec_tree, &sample_recs)
+    let result = crate::comparison::compare_borrowed_samples(&truth.rec_tree, &sample_recs)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyMultiSampleComparison { inner: result })
 }

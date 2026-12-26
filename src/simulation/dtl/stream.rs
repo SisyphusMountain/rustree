@@ -14,19 +14,19 @@ use std::sync::Arc;
 use super::event::DTLEvent;
 use super::gillespie::{simulate_dtl_gillespie_until, DTLMode};
 use super::utils::PreparedDtlSimulation;
-use super::{BatchWithAbandoned, DTLConfig};
+use super::{BatchWithAbandoned, DTLConfig, DtlHistory};
 
 const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 
 /// Run up to one accepted draw on the caller's random stream. The Python and
 /// Rust iterators use the same retry policy and consume exactly the same draws.
-pub(crate) fn draw_tree<R: Rng>(
+pub(crate) fn draw_history<R: Rng>(
     mode: DTLMode,
     prepared: &PreparedDtlSimulation,
     config: &DTLConfig,
     require_extant: bool,
     rng: &mut R,
-) -> Result<(RecTree, Vec<DTLEvent>), RustreeError> {
+) -> Result<DtlHistory, RustreeError> {
     for _ in 0..MAX_EXTANT_ATTEMPTS {
         let result =
             simulate_dtl_gillespie_until(mode, prepared, config, None, rng)?.ok_or_else(|| {
@@ -35,8 +35,8 @@ pub(crate) fn draw_tree<R: Rng>(
                 )
             })?;
         // Simulated Leaf events are produced only at surviving species tips.
-        if !require_extant || result.extant > 0 {
-            return result.into_tree(prepared.species_tree.clone());
+        if !require_extant || result.num_extant() > 0 {
+            return Ok(result);
         }
     }
     let rate_hint = if config.uses_branch_rates() {
@@ -205,65 +205,26 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
         Ok((trees, all_events))
     }
 
-    /// Run all `n_simulations` histories, abandoning each one as soon as more than
-    /// `max_alive_copies` gene copies are alive at once.
+    /// Draw the next reconciled history without building a named tree.
+    /// This advances the same iterator as [`Iterator::next`], including per-family
+    /// rates and retries. Use [`DtlHistory::into_parts`] to obtain the usual pair.
     ///
-    /// Returns the finished trees and their events, in draw order, and the positions (0-based draw
-    /// numbers) of the abandoned histories. Until a history passes the ceiling, the random stream
-    /// is consumed exactly as by [`collect_all`](Self::collect_all), so a batch with no abandoned
-    /// history gives the same trees as without a ceiling; after an abandoned history the following
-    /// draws of the batch differ. Not available with `require_extant` (an abandoned history would
-    /// have to be redrawn) or with per-branch rates.
-    pub fn collect_with_ceiling(
-        mut self,
-        max_alive_copies: usize,
-    ) -> Result<BatchWithAbandoned, RustreeError> {
-        if self.require_extant {
-            return Err(RustreeError::Validation(
-                "a ceiling on alive copies cannot be combined with require_extant".to_string(),
-            ));
-        }
-        if self.config.uses_branch_rates() {
-            return Err(RustreeError::Validation(
-                "a ceiling on alive copies is not implemented with per-branch rates".to_string(),
-            ));
-        }
-        let mut trees = Vec::with_capacity(self.n_simulations - self.completed);
-        let mut all_events = Vec::with_capacity(self.n_simulations - self.completed);
-        let mut abandoned = Vec::new();
-        for draw in 0..self.n_simulations {
-            self.set_rates_of(draw);
-            let result = simulate_dtl_gillespie_until(
-                self.mode,
-                &self.prepared,
-                &self.config,
-                Some(max_alive_copies),
-                &mut *self.rng,
-            )?;
-            match result {
-                Some(history) => {
-                    let (rec_tree, events) =
-                        history.into_tree(self.prepared.species_tree.clone())?;
-                    trees.push(rec_tree);
-                    all_events.push(events);
-                }
-                None => abandoned.push(draw),
-            }
-        }
-        Ok((trees, all_events, abandoned))
-    }
-}
-
-impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
-    type Item = Result<(RecTree, Vec<DTLEvent>), RustreeError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
+    /// ```
+    /// use rand::{rngs::StdRng, SeedableRng};
+    /// use rustree::{bd::simulate_bd_tree, dtl::simulate_dtl_iter};
+    /// let mut rng = StdRng::seed_from_u64(42);
+    /// let sp = simulate_bd_tree(20, 1.0, 0.3, &mut rng).unwrap();
+    /// let mut iter = simulate_dtl_iter(&sp, sp.root, 0.2, 0.2, 0.1, None, None, 2, true, &mut rng).unwrap();
+    /// let history = iter.next_history().unwrap().unwrap();
+    /// assert!(history.num_extant() > 0);
+    /// assert_eq!(iter.count(), 1);
+    /// ```
+    pub fn next_history(&mut self) -> Option<Result<DtlHistory, RustreeError>> {
         if self.completed >= self.n_simulations {
             return None;
         }
         self.set_rates_of(self.completed);
-
-        let result = draw_tree(
+        let result = draw_history(
             self.mode,
             &self.prepared,
             &self.config,
@@ -274,6 +235,72 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
             self.completed += 1;
         }
         Some(result)
+    }
+
+    /// Run all remaining histories, abandoning each one as soon as more than
+    /// `max_alive_copies` gene copies are alive at once.
+    ///
+    /// Returns the finished trees and their events, in draw order, and the positions (0-based draw
+    /// numbers) of the abandoned histories. Until a history passes the ceiling, the random stream
+    /// is consumed exactly as by [`collect_all`](Self::collect_all), so a batch with no abandoned
+    /// history gives the same trees as without a ceiling; after an abandoned history the following
+    /// draws of the batch differ. Not available with `require_extant` (an abandoned history would
+    /// have to be redrawn) or with per-branch rates.
+    pub fn collect_with_ceiling(
+        self,
+        max_alive_copies: usize,
+    ) -> Result<BatchWithAbandoned, RustreeError> {
+        let (histories, abandoned) = self.collect_histories(Some(max_alive_copies))?;
+        let (trees, events) = histories.into_iter().map(DtlHistory::into_parts).unzip();
+        Ok((trees, events, abandoned))
+    }
+
+    pub(crate) fn collect_histories(
+        mut self,
+        ceiling: Option<usize>,
+    ) -> Result<(Vec<DtlHistory>, Vec<usize>), RustreeError> {
+        let mut histories = Vec::with_capacity(self.n_simulations - self.completed);
+        let mut abandoned = Vec::new();
+        if ceiling.is_none() {
+            while let Some(history) = self.next_history() {
+                histories.push(history?);
+            }
+            return Ok((histories, abandoned));
+        }
+        if self.require_extant {
+            return Err(RustreeError::Validation(
+                "a ceiling on alive copies cannot be combined with require_extant".to_string(),
+            ));
+        }
+        if self.config.uses_branch_rates() {
+            return Err(RustreeError::Validation(
+                "a ceiling on alive copies is not implemented with per-branch rates".to_string(),
+            ));
+        }
+        for draw in self.completed..self.n_simulations {
+            self.set_rates_of(draw);
+            let result = simulate_dtl_gillespie_until(
+                self.mode,
+                &self.prepared,
+                &self.config,
+                ceiling,
+                &mut *self.rng,
+            )?;
+            match result {
+                Some(history) => histories.push(history),
+                None => abandoned.push(draw),
+            }
+        }
+        Ok((histories, abandoned))
+    }
+}
+
+impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
+    type Item = Result<(RecTree, Vec<DTLEvent>), RustreeError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_history()
+            .map(|draw| draw.map(DtlHistory::into_parts))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

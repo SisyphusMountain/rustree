@@ -44,3 +44,36 @@ def test_concurrent_batches_share_only_the_species_tree_setup():
     with ThreadPoolExecutor(max_workers=4) as pool:
         actual = list(pool.map(lambda seed: batch(sp, seed), range(8)))
     assert actual == [batch(species(), seed) for seed in range(8)]
+
+
+def test_forest_views_survive_independently_and_preserve_counts():
+    sp = species()
+    forest = sp.simulate_dtl_batch(12, 0.2, 0.3, 0.1, None,
+                                   replacement_transfer=0.5, seed=13)
+    trees = forest.gene_trees
+    first = forest[0]
+    stream = iter(forest)
+    del forest
+    assert next(stream).to_xml() == first.to_xml()
+    assert [t.to_newick() for t in stream] == [t.to_newick() for t in trees[1:]]
+    rebuilt = rustree.GeneForest(sp, trees)
+    assert rebuilt.family_names == [f"family_{i}" for i in range(len(trees))]
+    assert [t.to_xml() for t in rebuilt] == [t.to_xml() for t in trees]
+    del sp, trees, rebuilt
+    assert len(first.extant_gene_names()) == first.num_extant()
+
+
+def test_tree_summaries_and_concurrent_exports_agree():
+    sp = species()
+    rates = (0.25, 0.3, 0.2)
+    forest = sp.simulate_dtl_batch(1, *rates, None, seed=13)
+    tree = forest[0]
+    counts = tree.count_events()
+    assert sum(counts.values()) == tree.num_nodes()
+    assert counts["leaves"] == tree.num_extant()
+    assert f'leaves={counts["leaves"] + counts["losses"]},' in repr(tree)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        exports = list(pool.map(lambda _: forest[0].to_xml(), range(16)))
+    assert exports == [sp.simulate_dtl(*rates, seed=13).to_xml()] * 16
+    assert tree.num_extant() == len(tree.extant_gene_names())
+    assert counts == tree.count_events()

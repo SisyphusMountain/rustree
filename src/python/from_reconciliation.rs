@@ -111,7 +111,9 @@ pub fn from_reconciliation(
     }
 
     let rec_tree = RecTree::new_owned(sp_tree, g_tree, node_mapping, event_mapping);
-    Ok(PyGeneTree { rec_tree })
+    Ok(PyGeneTree {
+        rec_tree: rec_tree.into(),
+    })
 }
 
 /// Build a PyGeneTree from an ALREADY-PARSED species tree, a gene tree, and
@@ -225,5 +227,7 @@ pub fn from_reconciliation_with_tree(
     }
 
     let rec_tree = RecTree::new(sp_tree_arc, g_tree, node_mapping, event_mapping);
-    Ok(PyGeneTree { rec_tree })
+    Ok(PyGeneTree {
+        rec_tree: rec_tree.into(),
+    })
 }
