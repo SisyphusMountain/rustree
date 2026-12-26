@@ -139,15 +139,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                             sp_event.node_id
                         ))
                     })?;
-                    for gene_idx in state.copies.take(sp_event.node_id) {
-                        state.handle_speciation(
-                            gene_idx,
-                            sp_event.node_id,
-                            child1,
-                            child2,
-                            current_time,
-                        );
-                    }
+                    state.handle_speciation(sp_event.node_id, child1, child2, current_time);
                 }
                 BDEvent::Extinction => {
                     for gene_idx in state.copies.take(sp_event.node_id) {
@@ -199,8 +191,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
             let event_draw = rng.gen::<f64>() * branch_total_rate;
             if event_draw < lambda_d {
                 // Duplication
-                let affected_gene = state.copies.remove(affected_species, slot);
-                state.handle_duplication(affected_gene, affected_species, current_time);
+                state.handle_duplication(slot, affected_species, current_time);
             } else if event_draw < lambda_d + lambda_t + near_rate {
                 // Transfer: of the second kind from lambda_d + lambda_t on
                 let (transfer_alpha, replacement_transfer) = match config.near_transfers {
@@ -238,9 +229,8 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                     } else {
                         None
                     };
-                    let affected_gene = state.copies.remove(affected_species, slot);
                     state.handle_transfer(
-                        affected_gene,
+                        slot,
                         affected_species,
                         recipient_species,
                         current_time,

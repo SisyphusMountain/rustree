@@ -39,8 +39,10 @@ impl<'a> Copies<'a> {
                 total_rate: 0.0,
             },
         };
+        let mut genes = Vec::with_capacity(species);
+        genes.resize_with(species, Genes::new);
         Self {
-            genes: vec![Genes::new(); species],
+            genes,
             total: 0,
             index,
         }
@@ -89,6 +91,42 @@ impl<'a> Copies<'a> {
         let gene = self.genes[species].swap_remove(slot);
         self.subtract(species, 1);
         gene
+    }
+
+    /// A duplication or successful transfer leaves a new copy in the
+    /// donor species. Preserve swap-remove order without changing its rank
+    /// totals twice. Branch rates retain the original arithmetic order.
+    pub fn replace(&mut self, species: usize, slot: usize, new_gene: usize) -> usize {
+        if matches!(self.index, Index::Weighted { .. }) {
+            let old = self.remove(species, slot);
+            self.push(species, new_gene);
+            return old;
+        }
+        let genes = &mut self.genes[species];
+        let last = genes.len() - 1;
+        let old = genes[slot];
+        genes[slot] = genes[last];
+        genes[last] = new_gene;
+        old
+    }
+
+    /// A speciation creates two consecutive child IDs for each parent.
+    /// Update integer ranks once per species, even with many parents.
+    pub fn inherit(&mut self, left: usize, right: usize, first: usize, count: usize) {
+        if count == 1 || matches!(self.index, Index::Weighted { .. }) {
+            for i in 0..count {
+                self.push(left, first + 2 * i);
+                self.push(right, first + 2 * i + 1);
+            }
+            return;
+        }
+        self.total += 2 * count;
+        for (species, start) in [(left, first), (right, first + 1)] {
+            self.genes[species].extend((0..count).map(|i| start + 2 * i));
+            if let Index::Uniform(ranks) = &mut self.index {
+                ranks.add(species, count);
+            }
+        }
     }
 
     pub fn take(&mut self, species: usize) -> Genes {
@@ -212,6 +250,33 @@ impl Ranks {
 mod tests {
     use super::*;
     use rand::{rngs::StdRng, SeedableRng};
+
+    #[test]
+    fn bulk_inheritance_and_replacement_match_individual_updates() {
+        let rates = [0.1, 0.3, 0.7, 0.11];
+        for branch_rates in [None, Some(rates.as_slice())] {
+            let mut actual = Copies::new(DTLMode::PerGene, rates.len(), branch_rates);
+            let mut reference = Copies::new(DTLMode::PerGene, rates.len(), branch_rates);
+            let mut rng = StdRng::seed_from_u64(17);
+            let mut reference_rng = rng.clone();
+            for count in [1, 2, 4, 17] {
+                let first = actual.total;
+                actual.inherit(1, 3, first, count);
+                for i in 0..count {
+                    reference.push(1, first + i * 2);
+                    reference.push(3, first + i * 2 + 1);
+                }
+                for i in 0..count {
+                    assert_eq!(actual.replace(3, i, 999), reference.remove(3, i));
+                    reference.push(3, 999);
+                    assert_eq!(actual.total, reference.total);
+                    assert_eq!(actual.total_rate(0.1), reference.total_rate(0.1));
+                    assert_eq!(actual.genes, reference.genes);
+                    assert_eq!(actual.draw(&mut rng), reference.draw(&mut reference_rng));
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_rank_matches_species_order_after_insertions_and_removals() {

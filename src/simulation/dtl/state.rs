@@ -54,16 +54,16 @@ impl<'a> SimulationState<'a> {
         }
     }
 
-    fn children(&mut self, left: usize, right: usize) -> (usize, usize) {
+    fn split_copy(&mut self, species: usize, slot: usize, target: usize) -> (usize, usize, usize) {
         let first = self.history.nodes;
         self.history.nodes += 2;
-        self.copies.push(left, first);
-        self.copies.push(right, first + 1);
-        (first, first + 1)
+        let parent = self.copies.replace(species, slot, first);
+        self.copies.push(target, first + 1);
+        (parent, first, first + 1)
     }
 
-    pub fn handle_duplication(&mut self, gene_id: usize, species_id: usize, time: f64) {
-        let (child1, child2) = self.children(species_id, species_id);
+    pub fn handle_duplication(&mut self, slot: usize, species_id: usize, time: f64) {
+        let (gene_id, child1, child2) = self.split_copy(species_id, slot, species_id);
         self.history.duplications += 1;
         self.history.events.push(DTLEvent::Duplication {
             time,
@@ -76,13 +76,13 @@ impl<'a> SimulationState<'a> {
 
     pub fn handle_transfer(
         &mut self,
-        gene_id: usize,
+        slot: usize,
         species_id: usize,
         to_species: usize,
         time: f64,
         vertical_recipient_parent: Option<usize>,
     ) {
-        let (donor_child, recipient_child) = self.children(species_id, to_species);
+        let (gene_id, donor_child, recipient_child) = self.split_copy(species_id, slot, to_species);
         self.history.transfers += 1;
         self.history.events.push(DTLEvent::Transfer {
             time,
@@ -113,22 +113,25 @@ impl<'a> SimulationState<'a> {
         });
     }
 
-    pub fn handle_speciation(
-        &mut self,
-        gene_id: usize,
-        species_id: usize,
-        left: usize,
-        right: usize,
-        time: f64,
-    ) {
-        let (left_child, right_child) = self.children(left, right);
-        self.history.events.push(DTLEvent::Speciation {
-            time,
-            gene_id,
-            species_id,
-            left_child,
-            right_child,
-        });
+    pub fn handle_speciation(&mut self, species_id: usize, left: usize, right: usize, time: f64) {
+        let parents = self.copies.take(species_id);
+        if parents.is_empty() {
+            return;
+        }
+        self.copies
+            .inherit(left, right, self.history.nodes, parents.len());
+        self.history.events.reserve(parents.len());
+        for &gene_id in &parents {
+            let left_child = self.history.nodes;
+            self.history.nodes += 2;
+            self.history.events.push(DTLEvent::Speciation {
+                time,
+                gene_id,
+                species_id,
+                left_child,
+                right_child: left_child + 1,
+            });
+        }
     }
 }
 
