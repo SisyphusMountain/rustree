@@ -34,6 +34,8 @@ all = ["matplotlib", "pandas"]
 [tool.maturin]
 module-name = "rustree"
 features = ["python"]
+# Keep the type information when a wheel is built from the source archive.
+include = [{ path = "rustree.pyi", format = "sdist" }]
 # release builds keep debug symbols for profiling; published wheels do not need them
 strip = true
 
