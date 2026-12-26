@@ -10,13 +10,13 @@ use super::types::{BDEvent, TreeEvent};
 /// forward in time).
 fn handle_d_bwd<const RECORD: bool>(
     nodes: &mut Vec<FlatNode>,
-    active_lineages: &mut Vec<(usize, f64)>,
+    active_lineages: &mut Vec<usize>,
     events: &mut Vec<TreeEvent>,
     time: f64,
 ) {
     let extinct_idx = nodes.len();
     nodes.push(FlatNode {
-        name: extinct_idx.to_string(),
+        name: itoa::Buffer::new().format(extinct_idx).to_owned(),
         left_child: None,
         right_child: None,
         parent: None,
@@ -24,7 +24,7 @@ fn handle_d_bwd<const RECORD: bool>(
         length: 0.0,
         bd_event: Some(BDEvent::Extinction),
     });
-    active_lineages.push((extinct_idx, time));
+    active_lineages.push(extinct_idx);
 
     if RECORD {
         events.push(TreeEvent {
@@ -41,7 +41,7 @@ fn handle_d_bwd<const RECORD: bool>(
 /// Returns the parent node index.
 fn handle_b_bwd<const RECORD: bool, R: Rng>(
     nodes: &mut Vec<FlatNode>,
-    active_lineages: &mut Vec<(usize, f64)>,
+    active_lineages: &mut Vec<usize>,
     events: &mut Vec<TreeEvent>,
     time: f64,
     rng: &mut R,
@@ -49,15 +49,15 @@ fn handle_b_bwd<const RECORD: bool, R: Rng>(
     // Pick two random lineages uniformly and coalesce them
     // Use swap_remove instead of remove for O(1) performance
     let idx1 = rng.gen_range(0..active_lineages.len());
-    let (child1_idx, child1_start) = active_lineages.swap_remove(idx1);
+    let child1_idx = active_lineages.swap_remove(idx1);
 
     let idx2 = rng.gen_range(0..active_lineages.len());
-    let (child2_idx, child2_start) = active_lineages.swap_remove(idx2);
+    let child2_idx = active_lineages.swap_remove(idx2);
 
     // Create parent node (the speciation event)
     let parent_idx = nodes.len();
     nodes.push(FlatNode {
-        name: parent_idx.to_string(),
+        name: itoa::Buffer::new().format(parent_idx).to_owned(),
         left_child: Some(child1_idx),
         right_child: Some(child2_idx),
         parent: None,
@@ -68,13 +68,13 @@ fn handle_b_bwd<const RECORD: bool, R: Rng>(
 
     // Update children to point to parent and set branch lengths
     nodes[child1_idx].parent = Some(parent_idx);
-    nodes[child1_idx].length = time - child1_start;
+    nodes[child1_idx].length = time - nodes[child1_idx].depth.expect("active lineage has an age");
 
     nodes[child2_idx].parent = Some(parent_idx);
-    nodes[child2_idx].length = time - child2_start;
+    nodes[child2_idx].length = time - nodes[child2_idx].depth.expect("active lineage has an age");
 
     // Parent becomes an active lineage
-    active_lineages.push((parent_idx, time));
+    active_lineages.push(parent_idx);
 
     // Record speciation event
     if RECORD {
@@ -91,16 +91,15 @@ fn handle_b_bwd<const RECORD: bool, R: Rng>(
 }
 
 /// Create `n` extant species as leaf nodes at present time (depth = 0).
-/// Populates `nodes`, `active_lineages`, and `events`.
+/// Populates `nodes` and `events`.
 fn handle_initial_nodes<const RECORD: bool>(
     n: usize,
     nodes: &mut Vec<FlatNode>,
-    active_lineages: &mut Vec<(usize, f64)>,
     events: &mut Vec<TreeEvent>,
 ) {
     for i in 0..n {
         nodes.push(FlatNode {
-            name: i.to_string(),
+            name: itoa::Buffer::new().format(i).to_owned(),
             left_child: None,
             right_child: None,
             parent: None,
@@ -108,7 +107,6 @@ fn handle_initial_nodes<const RECORD: bool>(
             length: 0.0, // Will be set when we add the parent
             bd_event: Some(BDEvent::Leaf),
         });
-        active_lineages.push((i, 0.0));
 
         if RECORD {
             events.push(TreeEvent {
@@ -227,16 +225,24 @@ fn simulate<const RECORD: bool, R: Rng>(
     // Start at present (time = 0) with n isolated vertices
     let mut time = 0.0;
 
-    // Each extinction adds a leaf and an internal node to the 2n-1
-    // nodes of a pure-birth tree. Bound the estimate near criticality.
+    // Each extinction adds two nodes. The backward lineage count is a
+    // biased random walk from n to zero. Reserve its mean hitting time
+    // plus two standard deviations, capped near criticality. The final
+    // step creates the stem, so the node count is one less.
     let expected_nodes = if mu == 0.0 {
         2 * n - 1
     } else {
-        (n as f64 * (2.1 / (1.0 - mu / lambda)).min(20.0)) as usize
+        let r = mu / lambda;
+        let drift = 1.0 - r;
+        let mean_nodes = 2.0 * n as f64 / drift - 1.0;
+        let std_dev = 2.0 * (n as f64 * r * (1.0 + r) / drift.powi(3)).sqrt();
+        (mean_nodes + 2.0 * std_dev).min(20.0 * n as f64) as usize
     };
 
-    // Track active lineages: (node_index, time_when_lineage_started)
-    let mut active_lineages: Vec<(usize, f64)> = Vec::with_capacity(n);
+    // The start time is already stored as the backward depth of each node.
+    // Allow a few extinctions before the first coalescence.
+    let mut active_lineages = Vec::with_capacity(n + if mu > 0.0 { 4 } else { 0 });
+    active_lineages.extend(0..n);
 
     // Build the tree nodes
     let mut nodes: Vec<FlatNode> = Vec::with_capacity(expected_nodes);
@@ -245,7 +251,7 @@ fn simulate<const RECORD: bool, R: Rng>(
     let mut events: Vec<TreeEvent> = Vec::with_capacity(if RECORD { expected_nodes } else { 0 });
 
     // Create n extant species (leaf nodes) at present
-    handle_initial_nodes::<RECORD>(n, &mut nodes, &mut active_lineages, &mut events);
+    handle_initial_nodes::<RECORD>(n, &mut nodes, &mut events);
 
     // Pre-compute constant ratios
     let total_rate = lambda + mu;
@@ -261,8 +267,9 @@ fn simulate<const RECORD: bool, R: Rng>(
             handle_d_bwd::<RECORD>(&mut nodes, &mut active_lineages, &mut events, time);
         } else if active_lineages.len() == 1 {
             // Reached the origin (root of the tree)
-            let (final_root, root_start) = active_lineages[0];
-            nodes[final_root].length = time - root_start;
+            let final_root = active_lineages[0];
+            nodes[final_root].length =
+                time - nodes[final_root].depth.expect("active lineage has an age");
             break final_root;
         } else {
             handle_b_bwd::<RECORD, _>(&mut nodes, &mut active_lineages, &mut events, time, rng);
