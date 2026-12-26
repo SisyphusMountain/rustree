@@ -2,6 +2,7 @@
 //! once. Store these changes rather than an entire list for every interval.
 
 use super::copies::Ranks;
+use super::weights::WeightTree;
 use crate::metric_functions::LcaTable;
 use crate::node::FlatTree;
 use rand::Rng;
@@ -60,6 +61,7 @@ impl Timeline {
             count: 0,
             // On small trees a short scan beats maintaining a second index.
             ranks: (self.words > 64).then(|| Ranks::new(self.words)),
+            branch_index: None,
         }
     }
 
@@ -100,6 +102,7 @@ pub(super) struct Cursor<'a> {
     bits: Vec<u64>,
     pub count: usize,
     ranks: Option<Ranks>,
+    branch_index: Option<(usize, WeightTree)>,
 }
 
 impl Cursor<'_> {
@@ -141,6 +144,38 @@ impl Cursor<'_> {
                 Some(sp)
             })
         })
+    }
+
+    /// Catch up with changes since the last per-species branch draw. The
+    /// per-gene model and scalar rates never maintain this extra index.
+    pub fn weighted_species(&mut self, rates: &[f64], mut threshold: f64) -> Option<usize> {
+        if self.branch_index.is_none() {
+            self.branch_index = WeightTree::for_size(rates.len()).map(|tree| (0, tree));
+        }
+        if let Some((previous, tree)) = &mut self.branch_index {
+            let t = self.timeline;
+            for &sp in &t.changes[t.offsets[*previous]..t.offsets[self.interval]] {
+                let active = self.bits[sp / 64] & (1 << (sp % 64)) != 0;
+                tree.set(sp, if active { rates[sp] } else { 0.0 });
+            }
+            *previous = self.interval;
+            if let Some((species, _, _)) = tree.locate(threshold) {
+                return Some(species);
+            }
+        }
+        let mut last = None;
+        for species in self.species() {
+            last = Some(species);
+            let rate = rates[species];
+            if rate <= 0.0 {
+                continue;
+            }
+            if threshold < rate {
+                break;
+            }
+            threshold -= rate;
+        }
+        last
     }
 
     /// Draw the same rank as filtering a list sorted by species index. The
@@ -465,6 +500,42 @@ mod tests {
             }
             assert_eq!(rng.next_u64(), reference.next_u64());
         }
+    }
+
+    #[test]
+    fn indexed_species_selection_matches_ordered_scan_after_skipping_intervals() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let tree = simulate_bd_tree(333, 1., 0.3, &mut rng).unwrap();
+        let depths = tree.make_subdivision();
+        let rates: Vec<_> = (0..tree.nodes.len())
+            .map(|i| (i % 7) as f64 / 10.)
+            .collect();
+        let timeline = Timeline::new(&tree, depths.clone());
+        let mut cursor = timeline.cursor();
+        for &time in depths.iter().step_by(7) {
+            cursor.advance(time);
+            let active: Vec<_> = cursor.species().collect();
+            let total: f64 = active.iter().map(|&sp| rates[sp]).sum();
+            if total == 0.0 {
+                continue;
+            }
+            for u in [0., rng.gen::<f64>(), 0.5, 1.0f64.next_down()] {
+                let mut threshold = u * total;
+                let expected = active
+                    .iter()
+                    .copied()
+                    .find(|&sp| {
+                        if threshold < rates[sp] {
+                            return true;
+                        }
+                        threshold -= rates[sp];
+                        false
+                    })
+                    .or_else(|| active.last().copied());
+                assert_eq!(cursor.weighted_species(&rates, u * total), expected);
+            }
+        }
+        assert!(cursor.branch_index.is_some());
     }
 
     #[test]

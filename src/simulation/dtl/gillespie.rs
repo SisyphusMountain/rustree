@@ -24,7 +24,7 @@ pub(crate) enum DTLMode {
 }
 
 fn select_species(
-    alive: &Cursor<'_>,
+    alive: &mut Cursor<'_>,
     branch_rates: Option<&[f64]>,
     runtime: &PreparedDtlRuntime,
     rng: &mut impl Rng,
@@ -37,20 +37,7 @@ fn select_species(
     if total <= 0.0 {
         return None;
     }
-    let mut threshold = rng.gen::<f64>() * total;
-    let mut last = None;
-    for species in alive.species() {
-        last = Some(species);
-        let rate = rates[species];
-        if rate <= 0.0 {
-            continue;
-        }
-        if threshold < rate {
-            break;
-        }
-        threshold -= rate;
-    }
-    last
+    alive.weighted_species(rates, rng.gen::<f64>() * total)
 }
 
 /// Run one history, abandoning it as soon as more than
@@ -170,7 +157,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                 DTLMode::PerGene => state.copies.draw(rng),
                 DTLMode::PerSpecies => {
                     alive.advance(current_time);
-                    select_species(&alive, branch_rates, runtime, rng).and_then(|species| {
+                    select_species(&mut alive, branch_rates, runtime, rng).and_then(|species| {
                         state
                             .copies
                             .random_slot(species, rng)

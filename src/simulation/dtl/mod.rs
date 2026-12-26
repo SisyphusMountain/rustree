@@ -13,6 +13,7 @@ mod state;
 pub(crate) mod stream;
 mod timeline;
 mod utils;
+mod weights;
 
 // Re-export main types and functions
 use crate::error::RustreeError;

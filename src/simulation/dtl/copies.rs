@@ -2,6 +2,7 @@
 //! within a species, is part of how a seed maps to a simulated history.
 
 use super::gillespie::DTLMode;
+use super::weights::BranchIndex;
 use rand::Rng;
 use smallvec::SmallVec;
 
@@ -19,13 +20,9 @@ enum Index<'a> {
     Species,
     /// Uniform per-copy draws select by rank among all living copies.
     Uniform(Ranks),
-    /// Preserve the order of floating-point operations for branch rates.
-    /// Only visit occupied species when walking the weights.
-    Weighted {
-        occupied: Vec<u64>,
-        rates: &'a [f64],
-        total_rate: f64,
-    },
+    /// Keep the original accumulation order for the Gillespie rate.
+    /// A separate sum tree accelerates selection on large species trees.
+    Weighted(BranchIndex<'a>),
 }
 
 impl<'a> Copies<'a> {
@@ -33,11 +30,7 @@ impl<'a> Copies<'a> {
         let index = match (mode, rates) {
             (DTLMode::PerSpecies, _) => Index::Species,
             (DTLMode::PerGene, None) => Index::Uniform(Ranks::new(species)),
-            (DTLMode::PerGene, Some(rates)) => Index::Weighted {
-                occupied: vec![0; species.div_ceil(64)],
-                rates,
-                total_rate: 0.0,
-            },
+            (DTLMode::PerGene, Some(rates)) => Index::Weighted(BranchIndex::new(rates)),
         };
         let mut genes = Vec::with_capacity(species);
         genes.resize_with(species, Genes::new);
@@ -54,13 +47,9 @@ impl<'a> Copies<'a> {
         match &mut self.index {
             Index::Species => {}
             Index::Uniform(ranks) => ranks.add(species, 1),
-            Index::Weighted {
-                occupied,
-                rates,
-                total_rate,
-            } => {
-                occupied[species / 64] |= 1 << (species % 64);
-                *total_rate += rates[species];
+            Index::Weighted(index) => {
+                index.set(species, self.genes[species].len());
+                index.total_rate += index.rates[species];
             }
         }
     }
@@ -70,18 +59,12 @@ impl<'a> Copies<'a> {
         match &mut self.index {
             Index::Species => {}
             Index::Uniform(ranks) => ranks.subtract(species, count),
-            Index::Weighted {
-                occupied,
-                rates,
-                total_rate,
-            } => {
-                if self.genes[species].is_empty() {
-                    occupied[species / 64] &= !(1 << (species % 64));
-                }
+            Index::Weighted(index) => {
+                index.set(species, self.genes[species].len());
                 if self.total == 0 {
-                    *total_rate = 0.0;
+                    index.total_rate = 0.0;
                 } else {
-                    *total_rate -= rates[species] * count as f64;
+                    index.total_rate -= index.rates[species] * count as f64;
                 }
             }
         }
@@ -97,10 +80,13 @@ impl<'a> Copies<'a> {
     /// donor species. Preserve swap-remove order without changing its rank
     /// totals twice. Branch rates retain the original arithmetic order.
     pub fn replace(&mut self, species: usize, slot: usize, new_gene: usize) -> usize {
-        if matches!(self.index, Index::Weighted { .. }) {
-            let old = self.remove(species, slot);
-            self.push(species, new_gene);
-            return old;
+        if let Index::Weighted(index) = &mut self.index {
+            if self.total == 1 {
+                index.total_rate = 0.0;
+            } else {
+                index.total_rate -= index.rates[species];
+            }
+            index.total_rate += index.rates[species];
         }
         let genes = &mut self.genes[species];
         let last = genes.len() - 1;
@@ -113,18 +99,25 @@ impl<'a> Copies<'a> {
     /// A speciation creates two consecutive child IDs for each parent.
     /// Update integer ranks once per species, even with many parents.
     pub fn inherit(&mut self, left: usize, right: usize, first: usize, count: usize) {
-        if count == 1 || matches!(self.index, Index::Weighted { .. }) {
-            for i in 0..count {
-                self.push(left, first + 2 * i);
-                self.push(right, first + 2 * i + 1);
-            }
+        if count == 1 {
+            self.push(left, first);
+            self.push(right, first + 1);
             return;
         }
         self.total += 2 * count;
+        if let Index::Weighted(index) = &mut self.index {
+            // Alternating additions are significant for seeded reproducibility.
+            for _ in 0..count {
+                index.total_rate += index.rates[left];
+                index.total_rate += index.rates[right];
+            }
+        }
         for (species, start) in [(left, first), (right, first + 1)] {
             self.genes[species].extend((0..count).map(|i| start + 2 * i));
-            if let Index::Uniform(ranks) = &mut self.index {
-                ranks.add(species, count);
+            match &mut self.index {
+                Index::Species => {}
+                Index::Uniform(ranks) => ranks.add(species, count),
+                Index::Weighted(index) => index.set(species, self.genes[species].len()),
             }
         }
     }
@@ -144,7 +137,7 @@ impl<'a> Copies<'a> {
 
     pub fn total_rate(&self, default_rate: f64) -> f64 {
         match self.index {
-            Index::Weighted { total_rate, .. } => total_rate,
+            Index::Weighted(ref index) => index.total_rate,
             _ => self.total as f64 * default_rate,
         }
     }
@@ -154,36 +147,7 @@ impl<'a> Copies<'a> {
         match &self.index {
             Index::Species => unreachable!("per-species draws use random_slot"),
             Index::Uniform(ranks) => Some(ranks.select(rng.gen_range(0..self.total))),
-            Index::Weighted {
-                occupied,
-                rates,
-                total_rate,
-            } => {
-                if *total_rate <= 0.0 {
-                    return None;
-                }
-                let mut threshold = rng.gen::<f64>() * *total_rate;
-                let mut last = None;
-                for (i, &word) in occupied.iter().enumerate() {
-                    let mut bits = word;
-                    while bits != 0 {
-                        let species = i * 64 + bits.trailing_zeros() as usize;
-                        bits &= bits - 1;
-                        let rate = rates[species];
-                        if rate <= 0.0 {
-                            continue;
-                        }
-                        let n = self.genes[species].len();
-                        let weight = rate * n as f64;
-                        if threshold < weight {
-                            return Some((species, ((threshold / rate) as usize).min(n - 1)));
-                        }
-                        threshold -= weight;
-                        last = Some((species, n - 1));
-                    }
-                }
-                last
-            }
+            Index::Weighted(index) => index.draw(&self.genes, rng),
         }
     }
 }
