@@ -312,92 +312,81 @@ fn derive_missing_depth(idx: usize, nodes: &mut [FlatNode], visiting: &mut [bool
 }
 
 pub(crate) fn rlist_to_flattree(list: &List) -> Result<FlatTree> {
-    let mut names: Vec<String> = list
-        .dollar("name")?
-        .as_str_vector()
-        .ok_or("Failed to get name column")?
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let parents: Vec<i32> = list
-        .dollar("parent")?
-        .as_integer_vector()
-        .ok_or("Failed to get parent column")?;
-    let left_children: Vec<i32> = list
-        .dollar("left_child")?
-        .as_integer_vector()
-        .ok_or("Failed to get left_child column")?;
-    let right_children: Vec<i32> = list
-        .dollar("right_child")?
-        .as_integer_vector()
-        .ok_or("Failed to get right_child column")?;
-    let lengths: Vec<f64> = list
-        .dollar("length")?
-        .as_real_vector()
-        .ok_or("Failed to get length column")?;
-    let depths: Option<Vec<f64>> = match list.dollar("depth") {
-        Ok(depths) if depths.is_null() => None,
-        Ok(depths) => Some(
-            depths
-                .as_real_vector()
-                .ok_or("Failed to get depth column")?,
-        ),
-        Err(_) => None,
-    };
-    let root: i32 = list
+    tree_from_columns(list, false)
+}
+
+// Species trees may omit depths and carry birth-death annotations.
+// Gene trees require a depth column and retain any missing depths.
+fn tree_from_columns(list: &List, gene: bool) -> Result<FlatTree> {
+    let names = list.dollar("name")?;
+    let parents = list.dollar("parent")?;
+    let left = list.dollar("left_child")?;
+    let right = list.dollar("right_child")?;
+    let lengths = list.dollar("length")?;
+    let depth = list.dollar("depth").ok().filter(|x| !x.is_null());
+    let root = list
         .dollar("root")?
         .as_integer()
         .ok_or("Failed to get root")?;
 
-    // Try to get bd_event (optional, for backward compatibility)
-    // Use Rstr to properly handle NA values
-    let bd_events_robj = list.dollar("bd_event").ok();
-
-    let mut nodes: Vec<FlatNode> = (0..names.len())
-        .map(|i| {
-            let bd_event = bd_events_robj.as_ref().and_then(|robj| {
-                // Get the i-th element as Rstr to check for NA
-                if let Some(str_iter) = robj.as_str_iter() {
-                    let strs: Vec<&str> = str_iter.collect();
-                    if i < strs.len() {
-                        let s = strs[i];
-                        // Check if it's NA (empty or "NA" string indicates NA from R)
-                        if s.is_empty() || s == "NA" {
-                            return None;
-                        }
-                        return BDEvent::from_str(s).ok();
-                    }
-                }
-                None
-            });
+    let names = names.as_str_iter().ok_or("Failed to get name column")?;
+    let parents = parents
+        .as_integer_slice()
+        .ok_or("Failed to get parent column")?;
+    let left = left
+        .as_integer_slice()
+        .ok_or("Failed to get left_child column")?;
+    let right = right
+        .as_integer_slice()
+        .ok_or("Failed to get right_child column")?;
+    let lengths = lengths
+        .as_real_slice()
+        .ok_or("Failed to get length column")?;
+    let depths = match depth.as_ref() {
+        Some(column) => Some(column.as_real_slice().ok_or("Failed to get depth column")?),
+        None if gene => return Err("Failed to get depth column".into()),
+        None => None,
+    };
+    let n = names.len();
+    if [parents.len(), left.len(), right.len(), lengths.len()]
+        .iter()
+        .any(|&size| size < n)
+        || (gene && depths.is_some_and(|d| d.len() < n))
+    {
+        return Err("Tree columns are shorter than the name column".into());
+    }
+    // Read annotations once. Recollecting this vector for every node
+    // would make loading a species tree quadratic in its node count.
+    let bd = if gene {
+        None
+    } else {
+        list.dollar("bd_event").ok()
+    };
+    let mut annotations = bd.as_ref().and_then(|column| column.as_str_iter());
+    let index = |id: i32| (!id.is_na()).then_some(id as usize);
+    let mut nodes: Vec<FlatNode> = names
+        .enumerate()
+        .map(|(i, name)| {
+            let bd_event = annotations
+                .as_mut()
+                .and_then(Iterator::next)
+                .filter(|s| !s.is_empty() && *s != "NA")
+                .and_then(|s| BDEvent::from_str(s).ok());
             FlatNode {
-                name: std::mem::take(&mut names[i]),
-                parent: if parents[i].is_na() {
-                    None
-                } else {
-                    Some(parents[i] as usize)
-                },
-                left_child: if left_children[i].is_na() {
-                    None
-                } else {
-                    Some(left_children[i] as usize)
-                },
-                right_child: if right_children[i].is_na() {
-                    None
-                } else {
-                    Some(right_children[i] as usize)
-                },
+                name: name.to_owned(),
+                parent: index(parents[i]),
+                left_child: index(left[i]),
+                right_child: index(right[i]),
                 length: lengths[i],
                 depth: depths
-                    .as_ref()
                     .and_then(|values| values.get(i))
-                    .and_then(|depth| if depth.is_na() { None } else { Some(*depth) }),
+                    .copied()
+                    .filter(|d| !d.is_na()),
                 bd_event,
             }
         })
         .collect();
-
-    if nodes.iter().any(|node| node.depth.is_none()) {
+    if !gene && nodes.iter().any(|node| node.depth.is_none()) {
         let mut visiting = vec![false; nodes.len()];
         for idx in 0..nodes.len() {
             derive_missing_depth(idx, &mut nodes, &mut visiting)?;
@@ -543,122 +532,44 @@ pub(crate) fn rectree_to_rlist_with_species(
 pub(crate) fn rlist_to_genetree(
     list: &List,
 ) -> Result<(FlatTree, FlatTree, Vec<Option<usize>>, Vec<Event>)> {
-    // Get gene tree data
-    let mut names: Vec<String> = list
-        .dollar("name")?
-        .as_str_vector()
-        .ok_or("Failed to get name column")?
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let parents: Vec<i32> = list
-        .dollar("parent")?
-        .as_integer_vector()
-        .ok_or("Failed to get parent column")?;
-    let left_children: Vec<i32> = list
-        .dollar("left_child")?
-        .as_integer_vector()
-        .ok_or("Failed to get left_child column")?;
-    let right_children: Vec<i32> = list
-        .dollar("right_child")?
-        .as_integer_vector()
-        .ok_or("Failed to get right_child column")?;
-    let lengths: Vec<f64> = list
-        .dollar("length")?
-        .as_real_vector()
-        .ok_or("Failed to get length column")?;
-    let depths: Vec<f64> = list
-        .dollar("depth")?
-        .as_real_vector()
-        .ok_or("Failed to get depth column")?;
-    let species_node_names: Vec<String> = list
-        .dollar("species_node")?
-        .as_str_vector()
-        .ok_or("Failed to get species_node column")?
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let event_strs: Vec<String> = list
-        .dollar("event")?
-        .as_str_vector()
-        .ok_or("Failed to get event column")?
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let root: i32 = list
-        .dollar("root")?
-        .as_integer()
-        .ok_or("Failed to get root")?;
-
-    // Get species tree
-    let species_tree_list: List = list
+    let gene_tree = tree_from_columns(list, true)?;
+    let locations = list.dollar("species_node")?;
+    let species_names = locations
+        .as_str_iter()
+        .ok_or("Failed to get species_node column")?;
+    let kinds = list.dollar("event")?;
+    let event_strs = kinds.as_str_iter().ok_or("Failed to get event column")?;
+    let species_list: List = list
         .dollar("species_tree")?
         .try_into()
         .map_err(|_| "Failed to get species_tree")?;
-    let species_tree = rlist_to_flattree(&species_tree_list)?;
+    let species_tree = rlist_to_flattree(&species_list)?;
 
-    // Build gene tree
-    let gene_nodes: Vec<FlatNode> = (0..names.len())
-        .map(|i| FlatNode {
-            name: std::mem::take(&mut names[i]),
-            parent: if parents[i].is_na() {
-                None
-            } else {
-                Some(parents[i] as usize)
-            },
-            left_child: if left_children[i].is_na() {
-                None
-            } else {
-                Some(left_children[i] as usize)
-            },
-            right_child: if right_children[i].is_na() {
-                None
-            } else {
-                Some(right_children[i] as usize)
-            },
-            length: lengths[i],
-            depth: if depths[i].is_na() {
-                None
-            } else {
-                Some(depths[i])
-            },
-            bd_event: None,
-        })
-        .collect();
-
-    let gene_tree = FlatTree {
-        nodes: gene_nodes,
-        root: root as usize,
-    };
-
-    // Build node mapping (find species node index by name)
-    let node_mapping: Vec<Option<usize>> = species_node_names
-        .iter()
+    // Preserve the first match when more than one node has the same name.
+    let mut index = std::collections::HashMap::with_capacity(species_tree.nodes.len());
+    for (i, node) in species_tree.nodes.iter().enumerate() {
+        index.entry(node.name.as_str()).or_insert(i);
+    }
+    let node_mapping = species_names
         .enumerate()
         .map(|(i, name)| {
             if name == "NA" || name.is_empty() {
                 Ok(None)
             } else {
-                species_tree
-                    .nodes
-                    .iter()
-                    .position(|n| &n.name == name)
-                    .map(Some)
-                    .ok_or_else(|| {
-                        format!(
+                index.get(name).copied().map(Some).ok_or_else(|| {
+                    Error::Other(format!(
                         "Species node name '{}' (at gene node index {}) not found in species tree",
                         name, i
-                    )
-                    })
+                    ))
+                })
             }
         })
-        .collect::<std::result::Result<Vec<Option<usize>>, String>>()
-        .map_err(extendr_api::Error::Other)?;
+        .collect::<Result<Vec<_>>>()?;
 
     // Build event mapping
-    let event_mapping: Vec<Event> = event_strs.iter()
+    let event_mapping: Vec<Event> = event_strs
         .enumerate()
-        .map(|(i, s)| match s.as_str() {
+        .map(|(i, s)| match s {
             "Speciation" => Ok(Event::Speciation),
             "Duplication" => Ok(Event::Duplication),
             "Transfer" => Ok(Event::Transfer),
@@ -755,44 +666,40 @@ pub(crate) fn rlist_to_dtl_events(
     events_list: &List,
     species_tree: &FlatTree,
 ) -> Result<Vec<DTLEvent>> {
-    let event_types: Vec<String> = events_list
-        .dollar("event_type")?
-        .as_str_vector()
-        .ok_or("Failed to get event_type column")?
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let times: Vec<f64> = events_list
-        .dollar("time")?
-        .as_real_vector()
-        .ok_or("Failed to get time column")?;
-    let gene_ids: Vec<i32> = events_list
-        .dollar("gene_id")?
-        .as_integer_vector()
+    let types = events_list.dollar("event_type")?;
+    let times = events_list.dollar("time")?;
+    let ids = events_list.dollar("gene_id")?;
+    let species = events_list.dollar("species")?;
+    let from = events_list.dollar("from_species")?;
+    let to = events_list.dollar("to_species")?;
+    let event_types = types
+        .as_str_iter()
+        .ok_or("Failed to get event_type column")?;
+    let times = times.as_real_slice().ok_or("Failed to get time column")?;
+    let gene_ids = ids
+        .as_integer_slice()
         .ok_or("Failed to get gene_id column")?;
-    let species_names: Vec<String> = events_list
-        .dollar("species")?
+    let species_names = species
         .as_str_vector()
-        .ok_or("Failed to get species column")?
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-
-    // from_species and to_species may contain NAs
-    let from_species_robj = events_list.dollar("from_species")?;
-    let to_species_robj = events_list.dollar("to_species")?;
-    let from_species_strs: Vec<String> = from_species_robj
+        .ok_or("Failed to get species column")?;
+    let from_species_strs = from
         .as_str_vector()
-        .ok_or("Failed to get from_species column")?
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let to_species_strs: Vec<String> = to_species_robj
+        .ok_or("Failed to get from_species column")?;
+    let to_species_strs = to
         .as_str_vector()
-        .ok_or("Failed to get to_species column")?
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        .ok_or("Failed to get to_species column")?;
+    if [
+        times.len(),
+        gene_ids.len(),
+        species_names.len(),
+        from_species_strs.len(),
+        to_species_strs.len(),
+    ]
+    .iter()
+    .any(|&n| n < event_types.len())
+    {
+        return Err("DTL event columns are shorter than the event_type column".into());
+    }
 
     // Build name→index map
     let name_to_idx: std::collections::HashMap<&str, usize> = species_tree
@@ -812,9 +719,9 @@ pub(crate) fn rlist_to_dtl_events(
     let n = event_types.len();
     let mut dtl_events = Vec::with_capacity(n);
 
-    for i in 0..n {
-        let sp_idx = resolve(&species_names[i])?;
-        let event = match event_types[i].as_str() {
+    for (i, kind) in event_types.enumerate() {
+        let sp_idx = resolve(species_names[i])?;
+        let event = match kind {
             "Speciation" => DTLEvent::Speciation {
                 time: times[i],
                 gene_id: gene_ids[i] as usize,
@@ -830,8 +737,8 @@ pub(crate) fn rlist_to_dtl_events(
                 child2: 0,
             },
             "Transfer" => {
-                let from_idx = resolve(&from_species_strs[i])?;
-                let to_idx = resolve(&to_species_strs[i])?;
+                let from_idx = resolve(from_species_strs[i])?;
+                let to_idx = resolve(to_species_strs[i])?;
                 DTLEvent::Transfer {
                     time: times[i],
                     gene_id: gene_ids[i] as usize,

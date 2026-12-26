@@ -132,9 +132,9 @@ fn tree_leaf_names_r(tree_list: List) -> Result<Vec<String>> {
     let tree = rlist_to_flattree(&tree_list)?;
     let names: Vec<String> = tree
         .nodes
-        .iter()
+        .into_iter()
         .filter(|n| n.left_child.is_none() && n.right_child.is_none())
-        .map(|n| n.name.clone())
+        .map(|n| n.name)
         .collect();
     Ok(names)
 }
@@ -251,21 +251,16 @@ fn name_internal_nodes_r(tree_list: List) -> Result<List> {
 /// @export
 #[extendr]
 fn gene_tree_num_extant_r(gene_tree_list: List) -> Result<i32> {
-    let events: Vec<String> = gene_tree_list
-        .dollar("event")?
-        .as_str_vector()
-        .ok_or("Failed to get event column")?
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let left_children: Vec<i32> = gene_tree_list
-        .dollar("left_child")?
-        .as_integer_vector()
+    let events = gene_tree_list.dollar("event")?;
+    let children = gene_tree_list.dollar("left_child")?;
+    let left_children = children
+        .as_integer_slice()
         .ok_or("Failed to get left_child column")?;
 
     let count = events
-        .iter()
-        .zip(left_children.iter())
+        .as_str_iter()
+        .ok_or("Failed to get event column")?
+        .zip(left_children)
         .filter(|(e, lc)| *e == "Leaf" && lc.is_na())
         .count();
 
