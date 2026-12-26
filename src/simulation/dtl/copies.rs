@@ -152,20 +152,20 @@ impl<'a> Copies<'a> {
 
 /// A Fenwick tree over the copy counts. Updates and rank lookup take
 /// O(log species) time, without changing the order of a linear scan.
-struct Ranks {
+pub(super) struct Ranks {
     sums: Vec<usize>,
     top: usize,
 }
 
 impl Ranks {
-    fn new(n: usize) -> Self {
+    pub fn new(n: usize) -> Self {
         Self {
             sums: vec![0; n + 1],
             top: 1 << n.ilog2(),
         }
     }
 
-    fn add(&mut self, species: usize, count: usize) {
+    pub fn add(&mut self, species: usize, count: usize) {
         let mut i = species + 1;
         while i < self.sums.len() {
             self.sums[i] += count;
@@ -173,7 +173,7 @@ impl Ranks {
         }
     }
 
-    fn subtract(&mut self, species: usize, count: usize) {
+    pub fn subtract(&mut self, species: usize, count: usize) {
         let mut i = species + 1;
         while i < self.sums.len() {
             self.sums[i] -= count;
@@ -181,7 +181,17 @@ impl Ranks {
         }
     }
 
-    fn select(&self, mut rank: usize) -> (usize, usize) {
+    /// Number of items strictly before a block.
+    pub fn prefix(&self, mut i: usize) -> usize {
+        let mut count = 0;
+        while i != 0 {
+            count += self.sums[i];
+            i &= i - 1;
+        }
+        count
+    }
+
+    pub fn select(&self, mut rank: usize) -> (usize, usize) {
         // Skip the longest prefix with at most 'rank' copies. The remainder
         // is the slot within the first species outside that prefix.
         let mut i = 0;

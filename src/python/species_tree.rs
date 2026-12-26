@@ -1124,7 +1124,7 @@ impl PySpeciesTree {
             replacement_transfer,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(&self.tree, origin_species, &config)
+        let prepared = prepare_simulation(DTLMode::PerGene, &self.tree, origin_species, &config)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         Ok(self.wrap_sim_iter(prepared, config, n, require_extant, DTLMode::PerGene, seed))
@@ -1151,7 +1151,7 @@ impl PySpeciesTree {
         let config =
             DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(&self.tree, origin_species, &config)
+        let prepared = prepare_simulation(DTLMode::PerGene, &self.tree, origin_species, &config)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         Ok(self.wrap_sim_iter(prepared, config, n, require_extant, DTLMode::PerGene, seed))
@@ -1182,7 +1182,7 @@ impl PySpeciesTree {
             replacement_transfer,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(&self.tree, origin_species, &config)
+        let prepared = prepare_simulation(DTLMode::PerSpecies, &self.tree, origin_species, &config)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         Ok(self.wrap_sim_iter(
@@ -1216,7 +1216,7 @@ impl PySpeciesTree {
         let config =
             DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(&self.tree, origin_species, &config)
+        let prepared = prepare_simulation(DTLMode::PerSpecies, &self.tree, origin_species, &config)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         Ok(self.wrap_sim_iter(

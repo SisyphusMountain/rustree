@@ -410,7 +410,7 @@ impl FlatTree {
     /// # Returns
     ///
     /// The index `i` in `depths` such that `depths[i]` is closest to `value`.
-    fn find_closest_index(&self, depths: &[f64], value: f64) -> usize {
+    pub(crate) fn find_closest_index(&self, depths: &[f64], value: f64) -> usize {
         match depths.binary_search_by(|probe| probe.total_cmp(&value)) {
             Ok(idx) => idx,
             Err(idx) => {

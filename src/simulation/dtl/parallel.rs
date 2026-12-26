@@ -81,7 +81,7 @@ fn run(
             "parallel batches are not implemented with per-branch rates".to_string(),
         ));
     }
-    let prepared = prepare_simulation(species_tree, origin_species, &config)?;
+    let prepared = prepare_simulation(mode, species_tree, origin_species, &config)?;
     let draw = |&seed: &u64| {
         let mut rng = StdRng::seed_from_u64(seed);
         simulate_dtl_gillespie_until(mode, &prepared, &config, max_alive_copies, &mut rng)

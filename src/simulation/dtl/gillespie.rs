@@ -11,10 +11,8 @@ use rand::Rng;
 
 use super::event::DTLEvent;
 use super::state::SimulationState;
-use super::utils::{
-    finalize_simulation, find_time_index, select_transfer_recipient,
-    select_transfer_recipient_assortative, PreparedDtlRuntime, PreparedDtlSimulation,
-};
+use super::timeline::{Cursor, TransferWeights};
+use super::utils::{finalize_simulation, PreparedDtlRuntime, PreparedDtlSimulation};
 use super::DTLConfig;
 use crate::simulation::utils::draw_waiting_time;
 
@@ -27,87 +25,35 @@ pub(crate) enum DTLMode {
     PerSpecies,
 }
 
-fn total_event_rate(
-    mode: DTLMode,
-    state: &SimulationState<'_>,
-    depths: &[f64],
-    contemporaneity: &[Vec<usize>],
-    current_time: f64,
-    config: &DTLConfig,
+fn select_species(
+    alive: &Cursor<'_>,
     runtime: &PreparedDtlRuntime,
-) -> f64 {
-    match mode {
-        DTLMode::PerGene => state.copies.total_rate(config.branch_total_rate(0)),
-        DTLMode::PerSpecies => {
-            let time_idx = find_time_index(depths, current_time);
-            if let Some(interval_rates) = runtime.per_species_interval_total_rates.as_ref() {
-                interval_rates[time_idx]
-            } else {
-                contemporaneity[time_idx].len() as f64 * config.branch_total_rate(0)
-            }
-        }
+    rng: &mut impl Rng,
+) -> Option<usize> {
+    let (Some(rates), Some(totals)) = (
+        &runtime.branch_total_rates,
+        &runtime.per_species_interval_total_rates,
+    ) else {
+        return alive.uniform(None, rng);
+    };
+    let total = totals[alive.interval];
+    if total <= 0.0 {
+        return None;
     }
-}
-
-fn select_affected_gene<R: Rng>(
-    mode: DTLMode,
-    state: &SimulationState<'_>,
-    depths: &[f64],
-    contemporaneity: &[Vec<usize>],
-    current_time: f64,
-    runtime: &PreparedDtlRuntime,
-    rng: &mut R,
-) -> Option<(usize, usize)> {
-    match mode {
-        DTLMode::PerGene => state.copies.draw(rng),
-        DTLMode::PerSpecies => {
-            let time_idx = find_time_index(depths, current_time);
-            let alive_species = &contemporaneity[time_idx];
-            if alive_species.is_empty() {
-                return None;
-            }
-
-            let species = if let Some(branch_total_rates) = runtime.branch_total_rates.as_ref() {
-                let total_rate = runtime
-                    .per_species_interval_total_rates
-                    .as_ref()
-                    .map_or_else(
-                        || {
-                            alive_species
-                                .iter()
-                                .map(|&sp| branch_total_rates[sp])
-                                .sum::<f64>()
-                        },
-                        |rates| rates[time_idx],
-                    );
-                if total_rate <= 0.0 {
-                    return None;
-                }
-
-                let mut threshold = rng.gen::<f64>() * total_rate;
-                let mut species = *alive_species.last()?;
-                for &candidate in alive_species {
-                    let rate = branch_total_rates[candidate];
-                    if rate <= 0.0 {
-                        continue;
-                    }
-                    if threshold < rate {
-                        species = candidate;
-                        break;
-                    }
-                    threshold -= rate;
-                }
-                species
-            } else {
-                alive_species[rng.gen_range(0..alive_species.len())]
-            };
-
-            state
-                .copies
-                .random_slot(species, rng)
-                .map(|slot| (species, slot))
+    let mut threshold = rng.gen::<f64>() * total;
+    let mut last = None;
+    for species in alive.species() {
+        last = Some(species);
+        let rate = rates[species];
+        if rate <= 0.0 {
+            continue;
         }
+        if threshold < rate {
+            break;
+        }
+        threshold -= rate;
     }
+    last
 }
 
 /// Run one history, abandoning it as soon as more than
@@ -123,9 +69,9 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
 ) -> Result<Option<(RecTree, Vec<DTLEvent>)>, RustreeError> {
     let species_tree = &prepared.species_tree;
     let species_events = &prepared.species_events;
-    let depths = &prepared.depths;
-    let contemporaneity = &prepared.contemporaneity;
-    let lca_depths = prepared.lca_depths.as_deref();
+    let mut alive = prepared.timeline.cursor();
+    let mut weights = TransferWeights::default();
+    let uniform_rate = config.branch_total_rate(0);
     let runtime = &prepared.runtime;
     let origin_species = config.sample_origin(prepared.origin_species, rng);
     let origin_start_time = runtime.origin_start_time(origin_species);
@@ -162,15 +108,16 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
             return Ok(None);
         }
 
-        let dtl_total_rate = total_event_rate(
-            mode,
-            &state,
-            depths,
-            contemporaneity,
-            current_time,
-            config,
-            runtime,
-        );
+        let dtl_total_rate = match mode {
+            DTLMode::PerGene => state.copies.total_rate(uniform_rate),
+            DTLMode::PerSpecies => {
+                alive.advance(current_time);
+                match &runtime.per_species_interval_total_rates {
+                    Some(rates) => rates[alive.interval],
+                    None => alive.count as f64 * uniform_rate,
+                }
+            }
+        };
 
         let next_dtl_time = current_time + draw_waiting_time(dtl_total_rate, rng);
 
@@ -231,19 +178,21 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
             // === Process DTL event ===
             current_time = next_dtl_time;
 
-            let selection = select_affected_gene(
-                mode,
-                &state,
-                depths,
-                contemporaneity,
-                current_time,
-                runtime,
-                rng,
-            );
-
-            let (affected_species, slot) = match selection {
-                Some(s) => s,
-                None => continue, // Event failed, time still advances. This can happen in PerSpecies mode if we select a species with no genes, or if there are no alive species at this time.
+            let selection = match mode {
+                DTLMode::PerGene => state.copies.draw(rng),
+                DTLMode::PerSpecies => {
+                    alive.advance(current_time);
+                    select_species(&alive, runtime, rng).and_then(|species| {
+                        state
+                            .copies
+                            .random_slot(species, rng)
+                            .map(|slot| (species, slot))
+                    })
+                }
+            };
+            // A proposed per-species event may hit a species without genes.
+            let Some((affected_species, slot)) = selection else {
+                continue;
             };
 
             // Determine event type
@@ -267,23 +216,17 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                     }
                     _ => (config.transfer_alpha, config.replacement_transfer),
                 };
-                let recipient = match (transfer_alpha, lca_depths) {
-                    (Some(alpha), Some(lca)) => select_transfer_recipient_assortative(
-                        depths,
-                        contemporaneity,
-                        lca,
+                alive.advance(current_time);
+                let recipient = match transfer_alpha {
+                    Some(alpha) => weights.recipient(
+                        &alive,
+                        species_tree,
                         current_time,
                         affected_species,
                         alpha,
                         rng,
                     ),
-                    _ => select_transfer_recipient(
-                        depths,
-                        contemporaneity,
-                        current_time,
-                        affected_species,
-                        rng,
-                    ),
+                    None => alive.uniform(Some(affected_species), rng),
                 };
 
                 if let Some(recipient_species) = recipient {

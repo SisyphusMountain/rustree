@@ -11,6 +11,7 @@ mod per_gene;
 mod per_species;
 mod state;
 pub(crate) mod stream;
+mod timeline;
 mod utils;
 
 // Re-export main types and functions

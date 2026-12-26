@@ -1,0 +1,469 @@
+//! Species alive during each time interval. Each branch enters and leaves
+//! once. Store these changes rather than an entire list for every interval.
+
+use super::copies::Ranks;
+use crate::metric_functions::LcaTable;
+use crate::node::FlatTree;
+use rand::Rng;
+use std::sync::OnceLock;
+
+pub(super) struct Timeline {
+    depths: Vec<f64>,
+    // Crossing depths[i] toggles changes[offsets[i]..offsets[i+1]].
+    offsets: Vec<usize>,
+    changes: Vec<usize>,
+    words: usize,
+    lca: OnceLock<LcaTable>,
+}
+
+impl Timeline {
+    pub fn new(tree: &FlatTree, depths: Vec<f64>) -> Self {
+        let mut offsets = vec![0; depths.len() + 1];
+        let mut spans = Vec::with_capacity(tree.nodes.len());
+        for (species, node) in tree.nodes.iter().enumerate() {
+            let end = node.depth.expect("validated by generate_events_from_tree");
+            // Match find_contemporaneity even when subtracting the branch
+            // length differs from the parent's depth by a rounding error.
+            let i = tree.find_closest_index(&depths, end - node.length);
+            let j = tree.find_closest_index(&depths, end);
+            if i < j {
+                spans.push((species, i, j));
+                offsets[i + 1] += 1;
+                offsets[j + 1] += 1;
+            }
+        }
+        for i in 1..offsets.len() {
+            offsets[i] += offsets[i - 1];
+        }
+        let mut changes = vec![0; 2 * spans.len()];
+        let mut next = offsets.clone();
+        for (species, i, j) in spans {
+            for at in [i, j] {
+                changes[next[at]] = species;
+                next[at] += 1;
+            }
+        }
+        Self {
+            depths,
+            offsets,
+            changes,
+            words: tree.nodes.len().div_ceil(64),
+            lca: OnceLock::new(),
+        }
+    }
+
+    pub fn cursor(&self) -> Cursor<'_> {
+        Cursor {
+            timeline: self,
+            interval: 0,
+            bits: vec![0; self.words],
+            count: 0,
+            // On small trees a short scan beats maintaining a second index.
+            ranks: (self.words > 64).then(|| Ranks::new(self.words)),
+        }
+    }
+
+    /// Per-species branch rates are added in species order to preserve exact
+    /// floating-point sums. Uniform rates and the per-gene model skip this.
+    pub fn interval_rates(&self, rates: &[f64]) -> Vec<f64> {
+        let mut cursor = self.cursor();
+        self.depths
+            .iter()
+            .map(|&time| {
+                cursor.advance(time);
+                cursor.species().map(|sp| rates[sp]).sum()
+            })
+            .collect()
+    }
+}
+
+pub(super) struct Cursor<'a> {
+    timeline: &'a Timeline,
+    pub interval: usize,
+    bits: Vec<u64>,
+    pub count: usize,
+    ranks: Option<Ranks>,
+}
+
+impl Cursor<'_> {
+    /// Time increases monotonically. An event exactly on a boundary still
+    /// belongs to the preceding interval, including at the final depth.
+    pub fn advance(&mut self, time: f64) {
+        let t = self.timeline;
+        while self.interval + 1 < t.depths.len() && t.depths[self.interval].total_cmp(&time).is_lt()
+        {
+            for &sp in &t.changes[t.offsets[self.interval]..t.offsets[self.interval + 1]] {
+                let i = sp / 64;
+                let bit = 1 << (sp % 64);
+                self.bits[i] ^= bit;
+                if self.bits[i] & bit != 0 {
+                    self.count += 1;
+                    if let Some(ranks) = &mut self.ranks {
+                        ranks.add(i, 1);
+                    }
+                } else {
+                    self.count -= 1;
+                    if let Some(ranks) = &mut self.ranks {
+                        ranks.subtract(i, 1);
+                    }
+                }
+            }
+            self.interval += 1;
+        }
+    }
+
+    pub fn species(&self) -> impl Iterator<Item = usize> + '_ {
+        self.bits.iter().enumerate().flat_map(|(i, &word)| {
+            let mut bits = word;
+            std::iter::from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let sp = i * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                Some(sp)
+            })
+        })
+    }
+
+    /// Draw the same rank as filtering a list sorted by species index. The
+    /// donor can be absent, for example on a zero-length boundary.
+    pub fn uniform(&self, donor: Option<usize>, rng: &mut impl Rng) -> Option<usize> {
+        let skip = donor.filter(|&sp| self.bits[sp / 64] & (1 << (sp % 64)) != 0);
+        let count = self.count - usize::from(skip.is_some());
+        if count == 0 {
+            return None;
+        }
+        let mut rank = rng.gen_range(0..count);
+        if let Some(ranks) = &self.ranks {
+            if let Some(sp) = skip {
+                let before = self.bits[sp / 64] & ((1 << (sp % 64)) - 1);
+                let donor_rank = ranks.prefix(sp / 64) + before.count_ones() as usize;
+                rank += usize::from(rank >= donor_rank);
+            }
+            let (block, slot) = ranks.select(rank);
+            return Some(block * 64 + select_bit(self.bits[block], slot));
+        }
+        for (i, &word) in self.bits.iter().enumerate() {
+            let mut bits = word;
+            if let Some(sp) = skip {
+                if sp / 64 == i {
+                    bits &= !(1 << (sp % 64));
+                }
+            }
+            let n = bits.count_ones() as usize;
+            if rank < n {
+                return Some(i * 64 + select_bit(bits, rank));
+            }
+            rank -= n;
+        }
+        unreachable!("rank is smaller than the number of eligible species")
+    }
+}
+
+fn select_bit(mut bits: u64, rank: usize) -> usize {
+    for _ in 0..rank {
+        bits &= bits - 1;
+    }
+    bits.trailing_zeros() as usize
+}
+
+/// Scratch space for distance-weighted transfers. Many recipients have the
+/// same LCA with the donor. Evaluate the exponential once per distinct LCA
+/// in this draw, keeping the original species order in the cumulative sum.
+#[derive(Default)]
+pub(super) struct TransferWeights {
+    draw: usize,
+    by_lca: Vec<(usize, f64)>,
+    cumulative: Vec<(f64, usize)>,
+}
+
+impl TransferWeights {
+    pub fn recipient(
+        &mut self,
+        alive: &Cursor<'_>,
+        tree: &FlatTree,
+        time: f64,
+        donor: usize,
+        alpha: f64,
+        rng: &mut impl Rng,
+    ) -> Option<usize> {
+        let lca = alive.timeline.lca.get_or_init(|| LcaTable::new(tree));
+        self.by_lca.resize(tree.nodes.len(), (0, 0.0));
+        self.draw += 1;
+        self.cumulative.clear();
+        let mut total = 0.0;
+        for sp in alive.species() {
+            if sp == donor {
+                continue;
+            }
+            let ancestor = lca.lca(donor, sp);
+            let (stamp, weight) = &mut self.by_lca[ancestor];
+            if *stamp != self.draw {
+                let depth = tree.nodes[ancestor]
+                    .depth
+                    .expect("validated by generate_events_from_tree");
+                *weight = (-alpha * (2.0 * (time - depth))).exp();
+                *stamp = self.draw;
+            }
+            total += *weight;
+            self.cumulative.push((total, sp));
+        }
+        if total <= 0.0 {
+            return None;
+        }
+        let threshold = rng.gen::<f64>() * total;
+        // If a negative alpha overflows a weight and the draw was zero,
+        // the original linear scan falls back to the last candidate.
+        if threshold.is_nan() {
+            return self.cumulative.last().map(|&(_, sp)| sp);
+        }
+        let i = self
+            .cumulative
+            .partition_point(|&(weight, _)| weight < threshold);
+        self.cumulative
+            .get(i)
+            .or_else(|| self.cumulative.last())
+            .map(|&(_, sp)| sp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bd::simulate_bd_tree;
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+
+    fn find_time_index(depths: &[f64], time: f64) -> usize {
+        let timeline = Timeline {
+            depths: depths.to_vec(),
+            offsets: vec![0; depths.len() + 1],
+            changes: Vec::new(),
+            words: 0,
+            lca: OnceLock::new(),
+        };
+        let mut cursor = timeline.cursor();
+        cursor.advance(time);
+        cursor.interval
+    }
+
+    /// Helper: standard subdivision used across all find_time_index tests.
+    fn test_depths() -> Vec<f64> {
+        vec![0.0, 1.0, 2.0, 3.0, 5.0]
+    }
+
+    // ---------------------------------------------------------------
+    // find_time_index: exact matches
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn find_time_index_exact_match_at_interior_point() {
+        let depths = test_depths();
+        // time == depths[2] => should return 2
+        assert_eq!(find_time_index(&depths, 2.0), 2);
+    }
+
+    #[test]
+    fn find_time_index_exact_match_at_each_depth() {
+        let depths = test_depths();
+        assert_eq!(find_time_index(&depths, 0.0), 0);
+        assert_eq!(find_time_index(&depths, 1.0), 1);
+        assert_eq!(find_time_index(&depths, 2.0), 2);
+        assert_eq!(find_time_index(&depths, 3.0), 3);
+        assert_eq!(find_time_index(&depths, 5.0), 4);
+    }
+
+    // ---------------------------------------------------------------
+    // find_time_index: between points (higher-index / ceiling behavior)
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn find_time_index_between_points_returns_higher_index() {
+        let depths = test_depths();
+        // 1.5 is between depths[1]=1.0 and depths[2]=2.0 => should return 2
+        assert_eq!(find_time_index(&depths, 1.5), 2);
+    }
+
+    #[test]
+    fn find_time_index_between_various_points() {
+        let depths = test_depths();
+        // Between depths[0]=0.0 and depths[1]=1.0
+        assert_eq!(find_time_index(&depths, 0.5), 1);
+        // Between depths[2]=2.0 and depths[3]=3.0
+        assert_eq!(find_time_index(&depths, 2.5), 3);
+        // Between depths[3]=3.0 and depths[4]=5.0
+        assert_eq!(find_time_index(&depths, 4.0), 4);
+    }
+
+    // ---------------------------------------------------------------
+    // find_time_index: boundary clamping
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn find_time_index_before_first_depth_returns_zero() {
+        let depths = test_depths();
+        assert_eq!(find_time_index(&depths, -0.5), 0);
+    }
+
+    #[test]
+    fn find_time_index_well_before_first_depth() {
+        let depths = test_depths();
+        assert_eq!(find_time_index(&depths, -100.0), 0);
+    }
+
+    #[test]
+    fn find_time_index_after_last_depth_returns_last_index() {
+        let depths = test_depths();
+        assert_eq!(find_time_index(&depths, 10.0), 4);
+    }
+
+    #[test]
+    fn find_time_index_well_after_last_depth() {
+        let depths = test_depths();
+        assert_eq!(find_time_index(&depths, 1_000.0), 4);
+    }
+
+    // ---------------------------------------------------------------
+    // find_time_index: first and last boundary exact matches
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn find_time_index_at_first_boundary() {
+        let depths = test_depths();
+        assert_eq!(find_time_index(&depths, 0.0), 0);
+    }
+
+    #[test]
+    fn find_time_index_at_last_boundary() {
+        let depths = test_depths();
+        assert_eq!(find_time_index(&depths, 5.0), 4);
+    }
+
+    // ---------------------------------------------------------------
+    // find_time_index: edge cases with small arrays
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn find_time_index_single_element() {
+        let depths = vec![3.0];
+        assert_eq!(find_time_index(&depths, 3.0), 0);
+        assert_eq!(find_time_index(&depths, 1.0), 0);
+        assert_eq!(find_time_index(&depths, 5.0), 0);
+    }
+
+    #[test]
+    fn find_time_index_two_elements() {
+        let depths = vec![1.0, 4.0];
+        assert_eq!(find_time_index(&depths, 1.0), 0);
+        assert_eq!(find_time_index(&depths, 4.0), 1);
+        assert_eq!(find_time_index(&depths, 2.5), 1);
+        assert_eq!(find_time_index(&depths, 0.0), 0);
+        assert_eq!(find_time_index(&depths, 5.0), 1);
+    }
+
+    // ---------------------------------------------------------------
+    // find_time_index: values very close to boundaries
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn find_time_index_just_above_depth() {
+        let depths = test_depths();
+        // Just above depths[1]=1.0 should return index 2
+        assert_eq!(find_time_index(&depths, 1.0 + 1e-15), 2);
+    }
+
+    #[test]
+    fn find_time_index_just_below_depth() {
+        let depths = test_depths();
+        // Just below depths[2]=2.0 should return index 2 (ceiling behavior)
+        assert_eq!(find_time_index(&depths, 2.0 - 1e-15), 2);
+    }
+
+    #[test]
+    fn cursor_matches_explicit_lists_and_uniform_draws() {
+        let mut rng = StdRng::seed_from_u64(7);
+        for n in [1, 21, 100, 2100] {
+            let mut tree = simulate_bd_tree(n, 1.0, 0.3, &mut rng).unwrap();
+            if n == 2100 {
+                // Exercise the block index without making a quadratic test fixture.
+                for (i, node) in tree.nodes.iter_mut().enumerate() {
+                    node.depth = Some((i % 8 + 1) as f64);
+                    node.length = (i % 3) as f64;
+                }
+            }
+            let mut depths = tree.make_subdivision();
+            depths.push(0.);
+            depths.sort_by(f64::total_cmp);
+            depths.dedup();
+            let lists = tree.find_contemporaneity(&depths);
+            let timeline = Timeline::new(&tree, depths.clone());
+            let mut cursor = timeline.cursor();
+            let mut reference = rng.clone();
+            for (j, &time) in depths.iter().enumerate() {
+                for (t, index) in [(time, j), (time.next_up(), (j + 1).min(depths.len() - 1))] {
+                    cursor.advance(t);
+                    let live = &lists[index];
+                    assert_eq!(cursor.interval, index);
+                    assert_eq!(cursor.count, live.len());
+                    assert!(cursor.species().eq(live.iter().copied()));
+                    for donor in [
+                        None,
+                        Some(0),
+                        live.first().copied(),
+                        live.last().copied(),
+                        live.get(live.len() / 2).copied(),
+                    ] {
+                        let eligible: Vec<_> = live
+                            .iter()
+                            .copied()
+                            .filter(|&sp| Some(sp) != donor)
+                            .collect();
+                        let expected = (!eligible.is_empty())
+                            .then(|| eligible[reference.gen_range(0..eligible.len())]);
+                        assert_eq!(cursor.uniform(donor, &mut rng), expected);
+                    }
+                }
+            }
+            assert_eq!(rng.next_u64(), reference.next_u64());
+        }
+    }
+
+    #[test]
+    fn weighted_draws_match_pairwise_matrix_with_the_same_random_stream() {
+        let mut rng = StdRng::seed_from_u64(17);
+        let tree = simulate_bd_tree(55, 1., 0.3, &mut rng).unwrap();
+        let depths = tree.make_subdivision();
+        let matrix = tree.precompute_lca_depths().unwrap();
+        let timeline = Timeline::new(&tree, depths.clone());
+        let mut cursor = timeline.cursor();
+        let mut sampler = TransferWeights::default();
+        let mut reference = rng.clone();
+        for time in depths {
+            cursor.advance(time);
+            for donor in cursor.species().take(3) {
+                for alpha in [-1., 0., 0.5, 10., 5000.] {
+                    let mut sum = 0.;
+                    let mut weights = Vec::new();
+                    for sp in cursor.species().filter(|&sp| sp != donor) {
+                        sum += (-alpha * (2. * (time - matrix[donor][sp]))).exp();
+                        weights.push((sp, sum));
+                    }
+                    let expected = if sum > 0. {
+                        let threshold = reference.gen::<f64>() * sum;
+                        weights
+                            .iter()
+                            .find(|(_, w)| *w >= threshold)
+                            .map(|&(sp, _)| sp)
+                    } else {
+                        None
+                    };
+                    assert_eq!(
+                        sampler.recipient(&cursor, &tree, time, donor, alpha, &mut rng),
+                        expected
+                    );
+                }
+            }
+        }
+        assert_eq!(rng.next_u64(), reference.next_u64());
+    }
+}

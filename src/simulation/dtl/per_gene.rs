@@ -78,7 +78,7 @@ pub fn simulate_dtl_iter_with_config<'a, R: Rng>(
     require_extant: bool,
     rng: &'a mut R,
 ) -> Result<DtlSimIter<'a, R>, RustreeError> {
-    let prepared = prepare_simulation(species_tree, origin_species, &config)?;
+    let prepared = prepare_simulation(DTLMode::PerGene, species_tree, origin_species, &config)?;
 
     Ok(DtlSimIter::new(
         DTLMode::PerGene,
