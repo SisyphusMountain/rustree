@@ -36,32 +36,14 @@ fn tree_sample_extant_r(tree_list: List) -> Result<List> {
 fn sample_extant_r(gene_tree_list: List) -> Result<List> {
     let (gene_tree, species_tree, node_mapping, event_mapping) = rlist_to_genetree(&gene_tree_list)?;
 
-    let extant_indices: std::collections::HashSet<usize> = gene_tree.nodes.iter()
-        .enumerate()
-        .filter(|(i, n)| {
-            n.left_child.is_none()
-            && n.right_child.is_none()
-            && event_mapping[*i] == Event::Leaf
-        })
-        .map(|(i, _)| i)
-        .collect();
-
-    if extant_indices.is_empty() {
-        return Err("No extant genes to sample".into());
-    }
-
-    let (sampled_tree, gene_old_to_new) = extract_induced_subtree(&gene_tree, &extant_indices)
-        .ok_or("Failed to extract induced subtree")?;
-
-    let species_identity: Vec<Option<usize>> = (0..species_tree.nodes.len())
-        .map(Some)
-        .collect();
-
-    let (new_node_mapping, new_event_mapping) = remap_gene_tree_indices(
-        &sampled_tree, &gene_old_to_new,
-        &node_mapping, &event_mapping,
-        &species_identity,
-    ).map_err(|e| format!("Remap failed: {}", e))?;
+    let selected = MarkedTree::extant_genes(&gene_tree, &event_mapping)
+        .ok_or("No extant genes to sample")?;
+    let mut new_node_mapping = Vec::new();
+    let mut new_event_mapping = Vec::new();
+    let sampled_tree = selected.build(|old, _| {
+        new_node_mapping.push(node_mapping[old]);
+        new_event_mapping.push(event_mapping[old].clone());
+    });
 
     rectree_to_rlist(&species_tree, &sampled_tree, &new_node_mapping, &new_event_mapping)
 }

@@ -8,7 +8,7 @@
 
 use crate::node::rectree::Event;
 use crate::node::{FlatTree, RecTree};
-use crate::sampling::{extract_induced_subtree, extract_induced_subtree_by_names};
+use crate::sampling::{extract_induced_subtree_by_names, MarkedTree};
 use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -197,14 +197,18 @@ impl<T: Borrow<RecTree>> GeneForest<T> {
         let mut sampled_trees = Vec::with_capacity(self.gene_trees.len());
         let mut survivors = Vec::with_capacity(self.gene_trees.len());
         for (idx, rt) in self.iter().enumerate() {
-            match sample_single_gene_tree(
-                rt,
-                &species_leaf_name_set,
-                &species_old_to_new,
-                &shared_species,
-            )? {
-                Some(sampled) => {
-                    sampled_trees.push(sampled);
+            let selected = MarkedTree::new(&rt.gene_tree, |i| {
+                rt.node_mapping[i].is_some_and(|sp| {
+                    species_leaf_name_set.contains(rt.species_tree.nodes[sp].name.as_str())
+                })
+            });
+            match selected {
+                Some(selected) => {
+                    sampled_trees.push(selected.reconcile(
+                        rt,
+                        Arc::clone(&shared_species),
+                        Some(&species_old_to_new),
+                    ));
                     survivors.push(idx);
                 }
                 None => log::warn!(
@@ -261,141 +265,21 @@ impl<T: Borrow<RecTree>> GeneForest<T> {
     pub fn sample_extant(&self) -> Result<GeneForest, String> {
         let shared_species = Arc::clone(&self.species_tree);
         let mut sampled_trees = Vec::with_capacity(self.gene_trees.len());
-        let mut survivors = Vec::with_capacity(self.gene_trees.len());
+        let mut family_names = Vec::with_capacity(self.gene_trees.len());
 
         for (idx, rt) in self.iter().enumerate() {
-            // Find extant leaf indices
-            let extant_indices: HashSet<usize> = rt
-                .gene_tree
-                .nodes
-                .iter()
-                .enumerate()
-                .filter(|(i, n)| {
-                    n.left_child.is_none()
-                        && n.right_child.is_none()
-                        && rt.event_mapping[*i] == Event::Leaf
-                })
-                .map(|(i, _)| i)
-                .collect();
-
-            if extant_indices.is_empty() {
-                continue; // skip gene trees with no extant genes
+            if let Some(selected) = MarkedTree::extant_genes(&rt.gene_tree, &rt.event_mapping) {
+                sampled_trees.push(selected.reconcile(rt, Arc::clone(&shared_species), None));
+                family_names.push(self.family_name(idx));
             }
-
-            let (sampled_gene_tree, gene_old_to_new) =
-                extract_induced_subtree(&rt.gene_tree, &extant_indices)
-                    .ok_or_else(|| "Failed to extract extant gene subtree".to_string())?;
-
-            // Identity species mapping (species tree is unchanged)
-            let identity: Vec<Option<usize>> =
-                (0..self.species_tree.nodes.len()).map(Some).collect();
-
-            let (new_node_mapping, new_event_mapping) = remap_gene_tree_indices(
-                &sampled_gene_tree,
-                &gene_old_to_new,
-                &rt.node_mapping,
-                &rt.event_mapping,
-                &identity,
-            )?;
-
-            let recipients = remap_transfer_recipients(
-                &gene_old_to_new,
-                &rt.transfer_recipient,
-                &identity,
-                sampled_gene_tree.nodes.len(),
-            );
-            sampled_trees.push(
-                RecTree::new(
-                    Arc::clone(&shared_species),
-                    sampled_gene_tree,
-                    new_node_mapping,
-                    new_event_mapping,
-                )
-                .with_transfer_recipient(recipients),
-            );
-            survivors.push(idx);
         }
 
-        let family_names = survivors.iter().map(|&i| self.family_name(i)).collect();
         Ok(GeneForest {
             species_tree: shared_species,
             gene_trees: sampled_trees,
             family_names,
         })
     }
-}
-
-/// Sample a single gene tree to match a pruned species tree.
-///
-/// Given a `RecTree` and the set of species leaf names being kept,
-/// this function:
-/// 1. Identifies which gene leaves map to the kept species
-/// 2. Extracts the induced gene subtree for those leaves
-/// 3. Remaps node_mapping and event_mapping to the new indices
-///
-/// Returns `Ok(None)` when no gene leaf maps to the sampled species (the family
-/// is then dropped by the caller); `Err` is reserved for genuine failures.
-fn sample_single_gene_tree(
-    rt: &RecTree,
-    species_leaf_names: &HashSet<&str>,
-    species_old_to_new: &[Option<usize>],
-    shared_species: &Arc<FlatTree>,
-) -> Result<Option<RecTree>, String> {
-    let gene_leaves_to_keep = find_gene_leaves_for_species(rt, species_leaf_names);
-
-    if gene_leaves_to_keep.is_empty() {
-        return Ok(None);
-    }
-
-    let (sampled_gene_tree, gene_old_to_new) =
-        extract_induced_subtree(&rt.gene_tree, &gene_leaves_to_keep)
-            .ok_or_else(|| "Failed to extract gene subtree".to_string())?;
-
-    let (new_node_mapping, new_event_mapping) = remap_gene_tree_indices(
-        &sampled_gene_tree,
-        &gene_old_to_new,
-        &rt.node_mapping,
-        &rt.event_mapping,
-        species_old_to_new,
-    )?;
-
-    let recipients = remap_transfer_recipients(
-        &gene_old_to_new,
-        &rt.transfer_recipient,
-        species_old_to_new,
-        sampled_gene_tree.nodes.len(),
-    );
-    Ok(Some(
-        RecTree::new(
-            Arc::clone(shared_species),
-            sampled_gene_tree,
-            new_node_mapping,
-            new_event_mapping,
-        )
-        .with_transfer_recipient(recipients),
-    ))
-}
-
-/// Find gene tree leaf indices whose species mapping is in the kept set.
-fn find_gene_leaves_for_species(
-    rt: &RecTree,
-    species_leaf_names: &HashSet<&str>,
-) -> HashSet<usize> {
-    rt.gene_tree
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(idx, node)| {
-            node.left_child.is_none()
-                && node.right_child.is_none()
-                && rt.node_mapping[*idx]
-                    .map(|sp_idx| {
-                        species_leaf_names.contains(rt.species_tree.nodes[sp_idx].name.as_str())
-                    })
-                    .unwrap_or(false)
-        })
-        .map(|(idx, _)| idx)
-        .collect()
 }
 
 /// Rebuild node_mapping and event_mapping for a sampled gene tree.

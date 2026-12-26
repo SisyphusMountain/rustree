@@ -9,10 +9,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use crate::io::rectree_csv::RecTreeColumns;
-use crate::node::{remap_gene_tree_indices, remap_transfer_recipients, Event, RecTree};
+use crate::node::Event;
 use crate::sampling::{
-    extract_extant_subtree, extract_induced_subtree, find_leaf_indices_by_names,
-    mark_nodes_postorder, NodeMark,
+    extract_extant_subtree, find_leaf_indices_by_names, mark_nodes_postorder, MarkedTree, NodeMark,
 };
 
 use super::reconciliation::{PyMultiSampleComparison, PyReconciliationComparison};
@@ -131,31 +130,11 @@ impl PyGeneTree {
     /// Sample the gene tree by keeping only genes from extant species.
     ///
     /// Returns a new gene tree containing only the induced subtree of extant genes.
-    /// If all genes are lost, returns None (represented as an error in Python).
+    /// Raises ValueError if all genes are lost.
     fn sample_extant(&self) -> PyResult<PyGeneTree> {
-        // Find indices of extant genes (leaves with Event::Leaf)
-        let extant_indices: std::collections::HashSet<usize> = self
-            .rec_tree
-            .gene_tree
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(i, n)| {
-                n.left_child.is_none()
-                    && n.right_child.is_none()
-                    && self.rec_tree.event_mapping[*i] == Event::Leaf
-            })
-            .map(|(i, _)| i)
-            .collect();
-
-        if extant_indices.is_empty() {
-            return Err(PyValueError::new_err("No extant genes to sample"));
-        }
-
-        // Extract induced gene subtree
-        let (sampled_gene_tree, gene_old_to_new) =
-            extract_induced_subtree(&self.rec_tree.gene_tree, &extant_indices)
-                .ok_or_else(|| PyValueError::new_err("Failed to extract induced subtree"))?;
+        let source = &*self.rec_tree;
+        let selected = MarkedTree::extant_genes(&source.gene_tree, &source.event_mapping)
+            .ok_or_else(|| PyValueError::new_err("No extant genes to sample"))?;
 
         // Also prune the species tree to extant-only and get species_old_to_new mapping.
         // This ensures the returned gene tree's node_mapping references the pruned species tree,
@@ -185,31 +164,14 @@ impl PyGeneTree {
                 )
             })?;
 
-        // Use the existing remap function to correctly translate both gene and species indices
-        let (new_node_mapping, new_event_mapping) = remap_gene_tree_indices(
-            &sampled_gene_tree,
-            &gene_old_to_new,
-            &self.rec_tree.node_mapping,
-            &self.rec_tree.event_mapping,
-            &species_old_to_new,
-        )
-        .map_err(PyValueError::new_err)?;
-
-        let recipients = remap_transfer_recipients(
-            &gene_old_to_new,
-            &self.rec_tree.transfer_recipient,
-            &species_old_to_new,
-            sampled_gene_tree.nodes.len(),
-        );
         Ok(PyGeneTree {
-            rec_tree: RecTree::new(
-                Arc::new(sampled_species_tree),
-                sampled_gene_tree,
-                new_node_mapping,
-                new_event_mapping,
-            )
-            .with_transfer_recipient(recipients)
-            .into(),
+            rec_tree: selected
+                .reconcile(
+                    source,
+                    Arc::new(sampled_species_tree),
+                    Some(&species_old_to_new),
+                )
+                .into(),
         })
     }
 
@@ -221,45 +183,16 @@ impl PyGeneTree {
     /// # Returns
     /// A new gene tree containing only the induced subtree of the specified genes.
     fn sample_by_names(&self, names: Vec<String>) -> PyResult<PyGeneTree> {
-        let keep_indices = find_leaf_indices_by_names(&self.rec_tree.gene_tree, &names);
-
-        if keep_indices.is_empty() {
-            return Err(PyValueError::new_err("No matching genes found"));
-        }
-
-        let (sampled_tree, gene_old_to_new) =
-            extract_induced_subtree(&self.rec_tree.gene_tree, &keep_indices)
-                .ok_or_else(|| PyValueError::new_err("Failed to extract induced subtree"))?;
-
-        // Species tree is unchanged, so build an identity species mapping
-        let species_identity: Vec<Option<usize>> = (0..self.rec_tree.species_tree.nodes.len())
-            .map(Some)
-            .collect();
-
-        let (new_node_mapping, new_event_mapping) = remap_gene_tree_indices(
-            &sampled_tree,
-            &gene_old_to_new,
-            &self.rec_tree.node_mapping,
-            &self.rec_tree.event_mapping,
-            &species_identity,
-        )
-        .map_err(PyValueError::new_err)?;
-
-        let recipients = remap_transfer_recipients(
-            &gene_old_to_new,
-            &self.rec_tree.transfer_recipient,
-            &species_identity,
-            sampled_tree.nodes.len(),
-        );
+        let names: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+        let source = &*self.rec_tree;
+        let selected = MarkedTree::new(&source.gene_tree, |i| {
+            names.contains(source.gene_tree.nodes[i].name.as_str())
+        })
+        .ok_or_else(|| PyValueError::new_err("No matching genes found"))?;
         Ok(PyGeneTree {
-            rec_tree: RecTree::new(
-                Arc::clone(&self.rec_tree.species_tree),
-                sampled_tree,
-                new_node_mapping,
-                new_event_mapping,
-            )
-            .with_transfer_recipient(recipients)
-            .into(),
+            rec_tree: selected
+                .reconcile(source, Arc::clone(&source.species_tree), None)
+                .into(),
         })
     }
 
@@ -285,66 +218,18 @@ impl PyGeneTree {
         let species_set: std::collections::HashSet<&str> =
             species_names.iter().map(|s| s.as_str()).collect();
 
-        // Find gene leaves whose species is in the set
-        let keep_indices: std::collections::HashSet<usize> = self
-            .rec_tree
-            .gene_tree
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| {
-                if n.left_child.is_some() || n.right_child.is_some() {
-                    return false;
-                }
-                if let Some(pos) = n.name.rfind('_') {
-                    let species_name = &n.name[..pos];
-                    species_set.contains(species_name)
-                } else {
-                    false
-                }
-            })
-            .map(|(i, _)| i)
-            .collect();
-
-        if keep_indices.is_empty() {
-            return Err(PyValueError::new_err(
-                "No genes found for the specified species",
-            ));
-        }
-
-        let (sampled_tree, gene_old_to_new) =
-            extract_induced_subtree(&self.rec_tree.gene_tree, &keep_indices)
-                .ok_or_else(|| PyValueError::new_err("Failed to extract induced subtree"))?;
-
-        // Species tree is unchanged, so build an identity species mapping
-        let species_identity: Vec<Option<usize>> = (0..self.rec_tree.species_tree.nodes.len())
-            .map(Some)
-            .collect();
-
-        let (new_node_mapping, new_event_mapping) = remap_gene_tree_indices(
-            &sampled_tree,
-            &gene_old_to_new,
-            &self.rec_tree.node_mapping,
-            &self.rec_tree.event_mapping,
-            &species_identity,
-        )
-        .map_err(PyValueError::new_err)?;
-
-        let recipients = remap_transfer_recipients(
-            &gene_old_to_new,
-            &self.rec_tree.transfer_recipient,
-            &species_identity,
-            sampled_tree.nodes.len(),
-        );
+        let source = &*self.rec_tree;
+        let selected = MarkedTree::new(&source.gene_tree, |i| {
+            source.gene_tree.nodes[i]
+                .name
+                .rsplit_once('_')
+                .is_some_and(|(species, _)| species_set.contains(species))
+        })
+        .ok_or_else(|| PyValueError::new_err("No genes found for the specified species"))?;
         Ok(PyGeneTree {
-            rec_tree: RecTree::new(
-                Arc::clone(&self.rec_tree.species_tree),
-                sampled_tree,
-                new_node_mapping,
-                new_event_mapping,
-            )
-            .with_transfer_recipient(recipients)
-            .into(),
+            rec_tree: selected
+                .reconcile(source, Arc::clone(&source.species_tree), None)
+                .into(),
         })
     }
 

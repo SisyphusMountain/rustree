@@ -5,6 +5,78 @@ use std::fs;
 use std::path::PathBuf;
 
 #[test]
+fn pruned_forest_preserves_depths_events_and_transfer_targets() {
+    use rand::{rngs::StdRng, SeedableRng};
+    use rustree::bd::simulate_bd_tree;
+    use rustree::dtl::simulate_dtl_iter;
+    use rustree::node::{remap_gene_tree_indices, remap_transfer_recipients};
+    use rustree::{Event, GeneForest};
+    use std::sync::Arc;
+
+    let mut rng = StdRng::seed_from_u64(517);
+    let species = Arc::new(simulate_bd_tree(25, 1., 0.4, &mut rng).unwrap());
+    let identity: Vec<_> = (0..species.nodes.len()).map(Some).collect();
+    let mut iter = simulate_dtl_iter(
+        &species,
+        species.root,
+        0.15,
+        0.5,
+        0.25,
+        None,
+        Some(0.7),
+        12,
+        true,
+        &mut rng,
+    )
+    .unwrap();
+    let mut trees = Vec::new();
+    while let Some(history) = iter.next_history() {
+        trees.push(history.unwrap().into_tree());
+    }
+    let forest = GeneForest::from_rec_trees(species, trees);
+    let sampled = forest.sample_extant().unwrap();
+    assert_eq!(sampled.family_names, forest.family_names);
+    let mut transfers = 0;
+    for (original, actual) in forest.iter().zip(sampled.iter()) {
+        let keep = original
+            .event_mapping
+            .iter()
+            .enumerate()
+            .filter_map(|(i, event)| (*event == Event::Leaf).then_some(i))
+            .collect();
+        let (mut expected, mapping) = extract_induced_subtree(&original.gene_tree, &keep).unwrap();
+        expected.assign_depths();
+        let (species, events) = remap_gene_tree_indices(
+            &expected,
+            &mapping,
+            &original.node_mapping,
+            &original.event_mapping,
+            &identity,
+        )
+        .unwrap();
+        let recipients = remap_transfer_recipients(
+            &mapping,
+            &original.transfer_recipient,
+            &identity,
+            expected.nodes.len(),
+        );
+        transfers += recipients.iter().flatten().count();
+        assert_eq!(
+            expected.to_newick().unwrap(),
+            actual.gene_tree.to_newick().unwrap()
+        );
+        for (a, b) in expected.nodes.iter().zip(&actual.gene_tree.nodes) {
+            assert_eq!(a.depth, b.depth);
+        }
+        assert_eq!(species, actual.node_mapping);
+        assert_eq!(events, actual.event_mapping);
+        assert_eq!(recipients, actual.transfer_recipient);
+        assert!(actual.dtl_events.is_none());
+    }
+    assert!(transfers > 0);
+}
+
+#[test]
 fn test_extract_induced_subtree_keep_cd() {
     // Original tree: ((A:0.1,B:0.2)F:1.0,(C:0.3,D:0.4)E:0.5)G:0.0;
     // Keep only C and D -> should get (C:0.3,D:0.4)E:0.5; (same as test_tree_F.nwk)

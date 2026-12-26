@@ -1,8 +1,9 @@
 //! Tree sampling utilities - extract induced subtrees from a subset of leaves.
 
 use crate::error::RustreeError;
-use crate::node::{FlatNode, FlatTree};
+use crate::node::{Event, FlatNode, FlatTree, RecTree};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Status of a node during induced subtree extraction.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,42 +42,82 @@ pub fn extract_induced_subtree(
         return None;
     }
 
-    // Step 1: Mark all nodes (postorder traversal)
-    let mut marks = vec![NodeMark::Discard; tree.nodes.len()];
-    mark_nodes_postorder(tree, tree.root, keep_leaf_indices, &mut marks);
+    MarkedTree::new(tree, |i| keep_leaf_indices.contains(&i)).map(MarkedTree::with_mapping)
+}
 
-    // If root is discarded, no valid subtree
-    if marks[tree.root] == NodeMark::Discard {
-        return None;
+/// Keep the selection separate from construction. A caller that needs a
+/// mapping can fill it in preorder. Reconciliations can instead append the
+/// annotations directly, without first building and then inverting a map.
+pub(crate) struct MarkedTree<'a> {
+    tree: &'a FlatTree,
+    marks: Vec<NodeMark>,
+    kept: usize,
+}
+
+impl<'a> MarkedTree<'a> {
+    pub fn new(tree: &'a FlatTree, keep_leaf: impl Fn(usize) -> bool) -> Option<Self> {
+        if tree.nodes.is_empty() {
+            return None;
+        }
+        let mut marks = vec![NodeMark::Discard; tree.nodes.len()];
+        let kept = mark_where(tree, tree.root, &keep_leaf, &mut marks);
+        (kept != 0).then_some(Self { tree, marks, kept })
     }
 
-    // Step 2: Build the induced tree (preorder traversal)
-    let mut new_nodes: Vec<FlatNode> = Vec::new();
-    let mut old_to_new: Vec<Option<usize>> = vec![None; tree.nodes.len()];
-
-    build_induced_tree(
-        tree,
-        tree.root,
-        None,
-        0.0,
-        &marks,
-        &mut new_nodes,
-        &mut old_to_new,
-    );
-
-    if new_nodes.is_empty() {
-        return None;
+    pub fn extant_genes(tree: &'a FlatTree, events: &[Event]) -> Option<Self> {
+        Self::new(tree, |i| events[i] == Event::Leaf)
     }
 
-    let mut induced_tree = FlatTree {
-        nodes: new_nodes,
-        root: 0, // Root is always first node added
-    };
+    pub fn build(self, mut record: impl FnMut(usize, usize)) -> FlatTree {
+        let mut nodes = Vec::with_capacity(self.kept);
+        build_induced_tree(
+            self.tree,
+            self.tree.root,
+            None,
+            0.0,
+            &self.marks,
+            &mut nodes,
+            &mut record,
+        );
+        debug_assert_eq!(nodes.len(), self.kept);
+        FlatTree { nodes, root: 0 }
+    }
 
-    // Recalculate depths from branch lengths (original depths are invalid after collapsing)
-    induced_tree.assign_depths();
+    fn with_mapping(self) -> (FlatTree, Vec<Option<usize>>) {
+        let mut mapping = vec![None; self.tree.nodes.len()];
+        let tree = self.build(|old, new| mapping[old] = Some(new));
+        (tree, mapping)
+    }
 
-    Some((induced_tree, old_to_new))
+    /// The original event log no longer describes the pruned tree. Keep
+    /// transfer destinations even when a recipient child was collapsed.
+    pub fn reconcile(
+        self,
+        original: &RecTree,
+        species_tree: Arc<FlatTree>,
+        species_map: Option<&[Option<usize>]>,
+    ) -> RecTree {
+        let mut node_mapping = Vec::with_capacity(self.kept);
+        let mut event_mapping = Vec::with_capacity(self.kept);
+        let mut transfer_recipient = Vec::with_capacity(self.kept);
+        let remap = |index: Option<usize>| match species_map {
+            Some(mapping) => index.and_then(|i| mapping[i]),
+            None => index,
+        };
+        let gene_tree = self.build(|old, _| {
+            node_mapping.push(remap(original.node_mapping[old]));
+            event_mapping.push(original.event_mapping[old].clone());
+            transfer_recipient.push(remap(original.transfer_recipient[old]));
+        });
+        RecTree {
+            species_tree,
+            gene_tree,
+            node_mapping,
+            event_mapping,
+            dtl_events: None,
+            transfer_recipient,
+        }
+    }
 }
 
 /// Marks nodes using postorder traversal (children before parents).
@@ -86,39 +127,38 @@ pub(crate) fn mark_nodes_postorder(
     keep_leaves: &HashSet<usize>,
     marks: &mut [NodeMark],
 ) {
-    let node = &tree.nodes[node_idx];
+    mark_where(tree, node_idx, &|i| keep_leaves.contains(&i), marks);
+}
 
-    // Process children first (postorder)
-    let left_mark = node.left_child.map(|c| {
-        mark_nodes_postorder(tree, c, keep_leaves, marks);
-        marks[c]
-    });
-    let right_mark = node.right_child.map(|c| {
-        mark_nodes_postorder(tree, c, keep_leaves, marks);
-        marks[c]
-    });
-
-    // Determine this node's mark
-    let is_leaf = node.left_child.is_none() && node.right_child.is_none();
-
-    if is_leaf {
-        // Leaf: keep if in the set
-        marks[node_idx] = if keep_leaves.contains(&node_idx) {
-            NodeMark::Keep
+/// Return the exact number of nodes in the induced subtree at this node.
+fn mark_where(
+    tree: &FlatTree,
+    idx: usize,
+    keep_leaf: &impl Fn(usize) -> bool,
+    marks: &mut [NodeMark],
+) -> usize {
+    let node = &tree.nodes[idx];
+    let (mark, kept) = if node.left_child.is_none() && node.right_child.is_none() {
+        if keep_leaf(idx) {
+            (NodeMark::Keep, 1)
         } else {
-            NodeMark::Discard
-        };
+            (NodeMark::Discard, 0)
+        }
     } else {
-        // Internal node: check children
-        let left_has_kept = matches!(left_mark, Some(NodeMark::Keep | NodeMark::HasDescendant));
-        let right_has_kept = matches!(right_mark, Some(NodeMark::Keep | NodeMark::HasDescendant));
-
-        marks[node_idx] = match (left_has_kept, right_has_kept) {
-            (true, true) => NodeMark::Keep, // MRCA of kept leaves
-            (true, false) | (false, true) => NodeMark::HasDescendant, // Will be collapsed
-            (false, false) => NodeMark::Discard, // Nothing to keep
-        };
-    }
+        let left = node
+            .left_child
+            .map_or(0, |i| mark_where(tree, i, keep_leaf, marks));
+        let right = node
+            .right_child
+            .map_or(0, |i| mark_where(tree, i, keep_leaf, marks));
+        match (left, right) {
+            (0, 0) => (NodeMark::Discard, 0),
+            (n, 0) | (0, n) => (NodeMark::HasDescendant, n),
+            (l, r) => (NodeMark::Keep, 1 + l + r),
+        }
+    };
+    marks[idx] = mark;
+    kept
 }
 
 /// Builds the induced tree using preorder traversal.
@@ -130,7 +170,7 @@ fn build_induced_tree(
     accumulated_length: f64,
     marks: &[NodeMark],
     new_nodes: &mut Vec<FlatNode>,
-    old_to_new: &mut [Option<usize>],
+    record: &mut impl FnMut(usize, usize),
 ) {
     let node = &tree.nodes[node_idx];
     let mark = marks[node_idx];
@@ -143,28 +183,30 @@ fn build_induced_tree(
             // Skip this node, but continue to children with accumulated length
             let new_length = accumulated_length + node.length;
             if let Some(left) = node.left_child {
-                build_induced_tree(
-                    tree, left, new_parent, new_length, marks, new_nodes, old_to_new,
-                );
+                build_induced_tree(tree, left, new_parent, new_length, marks, new_nodes, record);
             }
             if let Some(right) = node.right_child {
                 build_induced_tree(
-                    tree, right, new_parent, new_length, marks, new_nodes, old_to_new,
+                    tree, right, new_parent, new_length, marks, new_nodes, record,
                 );
             }
         }
         NodeMark::Keep => {
             // Create new node
             let new_idx = new_nodes.len();
-            old_to_new[node_idx] = Some(new_idx);
+            record(node_idx, new_idx);
+            let length = accumulated_length + node.length;
+            let depth = new_parent.map_or(length, |p| {
+                new_nodes[p].depth.expect("parent inserted before child") + length
+            });
 
             new_nodes.push(FlatNode {
                 name: node.name.clone(),
                 left_child: None, // Will be set when processing children
                 right_child: None,
                 parent: new_parent,
-                depth: None,
-                length: accumulated_length + node.length,
+                depth: Some(depth),
+                length,
                 bd_event: node.bd_event, // Preserve event type from original node
             });
 
@@ -179,18 +221,10 @@ fn build_induced_tree(
 
             // Process children
             if let Some(left) = node.left_child {
-                build_induced_tree(tree, left, Some(new_idx), 0.0, marks, new_nodes, old_to_new);
+                build_induced_tree(tree, left, Some(new_idx), 0.0, marks, new_nodes, record);
             }
             if let Some(right) = node.right_child {
-                build_induced_tree(
-                    tree,
-                    right,
-                    Some(new_idx),
-                    0.0,
-                    marks,
-                    new_nodes,
-                    old_to_new,
-                );
+                build_induced_tree(tree, right, Some(new_idx), 0.0, marks, new_nodes, record);
             }
         }
     }
@@ -246,8 +280,9 @@ pub fn extract_induced_subtree_by_names(
     tree: &FlatTree,
     leaf_names: &[String],
 ) -> Option<(FlatTree, Vec<Option<usize>>)> {
-    let keep_indices = find_leaf_indices_by_names(tree, leaf_names);
-    extract_induced_subtree(tree, &keep_indices)
+    let names: HashSet<&str> = leaf_names.iter().map(String::as_str).collect();
+    MarkedTree::new(tree, |i| names.contains(tree.nodes[i].name.as_str()))
+        .map(MarkedTree::with_mapping)
 }
 
 /// Finds indices of extant leaves in a tree from birth-death simulation.
@@ -321,10 +356,10 @@ pub fn find_extant_leaf_indices(tree: &FlatTree) -> HashSet<usize> {
 /// ```
 #[must_use]
 pub fn extract_extant_subtree(tree: &FlatTree) -> Option<(FlatTree, Vec<Option<usize>>)> {
-    let extant_indices = find_extant_leaf_indices(tree);
-    let (extant_tree, mapping) = extract_induced_subtree(tree, &extant_indices)?;
-
-    Some((extant_tree, mapping))
+    MarkedTree::new(tree, |i| {
+        tree.nodes[i].bd_event == Some(crate::bd::BDEvent::Leaf)
+    })
+    .map(MarkedTree::with_mapping)
 }
 
 /// Computes the Lowest Common Ancestor (LCA) of two nodes in a tree.

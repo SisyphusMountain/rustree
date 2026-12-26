@@ -5,8 +5,8 @@ use rand::SeedableRng;
 
 use crate::error::RustreeError;
 use crate::metric_functions::DistanceType;
-use crate::node::{Event, FlatNode, FlatTree, RecTree};
-use crate::sampling::extract_induced_subtree;
+use crate::node::{FlatNode, FlatTree, RecTree};
+use crate::sampling::MarkedTree;
 
 /// Validate the arguments of a birth-death species tree simulation.
 ///
@@ -67,26 +67,9 @@ pub fn parse_distance_type(distance_type: &str) -> Result<DistanceType, RustreeE
 
 /// Extract the gene tree with only extant (Event::Leaf) leaves, stripping loss nodes.
 pub fn extract_extant_gene_tree(rec_tree: &RecTree) -> Result<FlatTree, RustreeError> {
-    let extant_indices: std::collections::HashSet<usize> = rec_tree
-        .gene_tree
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(i, n)| {
-            n.left_child.is_none()
-                && n.right_child.is_none()
-                && rec_tree.event_mapping[*i] == Event::Leaf
-        })
-        .map(|(i, _)| i)
-        .collect();
-
-    if extant_indices.is_empty() {
-        return Err(RustreeError::Tree("No extant leaves".to_string()));
-    }
-
-    let (tree, _) = extract_induced_subtree(&rec_tree.gene_tree, &extant_indices)
-        .ok_or_else(|| RustreeError::Tree("Failed to extract extant subtree".to_string()))?;
-    Ok(tree)
+    MarkedTree::extant_genes(&rec_tree.gene_tree, &rec_tree.event_mapping)
+        .map(|selected| selected.build(|_, _| {}))
+        .ok_or_else(|| RustreeError::Tree("No extant leaves".to_string()))
 }
 
 /// Check if a node is a leaf (no children).
