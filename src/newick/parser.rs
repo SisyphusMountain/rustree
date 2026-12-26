@@ -71,55 +71,33 @@ pub fn handle_pair(pair: pest::iterators::Pair<Rule>) -> Result<Option<Node>, Ru
             })?;
             handle_pair(inner)
         }
-        Rule::leaf => {
+        Rule::leaf | Rule::internal => {
             let mut name = String::new();
             let mut length = 0.0;
+            let mut left_child = None;
+            let mut right_child = None;
+            let mut count = 0;
 
-            for inner_pair in pair.into_inner() {
-                match inner_pair.as_rule() {
-                    Rule::LABEL | Rule::NAME => {
-                        name = extract_label(inner_pair);
-                    }
-                    Rule::LENGTH => {
-                        let val = inner_pair.as_str();
-                        length = val.parse::<f64>().map_err(|e| {
-                            RustreeError::Parse(format!(
-                                "Failed to parse branch length '{}': {}",
-                                val, e
-                            ))
-                        })?;
-                    }
-                    _ => {} // Ignore other rules
-                }
-            }
-            Ok(Some(Node {
-                name,
-                left_child: None,
-                right_child: None,
-                depth: None,
-                length,
-            }))
-        }
-        Rule::internal => {
-            let mut name = String::new();
-            let mut length = 0.0;
-            let mut subtrees: Vec<Node> = Vec::new();
-
-            for inner_pair in pair.into_inner() {
-                match inner_pair.as_rule() {
+            for inner in pair.into_inner() {
+                match inner.as_rule() {
                     Rule::subtree => {
-                        let subtree = handle_pair(inner_pair)?.ok_or_else(|| {
+                        let subtree = handle_pair(inner)?.ok_or_else(|| {
                             RustreeError::Parse(
                                 "Malformed Newick: subtree produced no node".to_string(),
                             )
                         })?;
-                        subtrees.push(subtree);
+                        // Move each subtree directly into its parent. Cloning
+                        // here copies every descendant once per ancestor.
+                        count += 1;
+                        match count {
+                            1 => left_child = Some(Box::new(subtree)),
+                            2 => right_child = Some(Box::new(subtree)),
+                            _ => {} // Count all children for the error below.
+                        }
                     }
-                    Rule::LABEL | Rule::NAME => {
-                        name = extract_label(inner_pair);
-                    }
+                    Rule::LABEL | Rule::NAME => name = extract_label(inner),
                     Rule::LENGTH => {
-                        let val = inner_pair.as_str();
+                        let val = inner.as_str();
                         length = val.parse::<f64>().map_err(|e| {
                             RustreeError::Parse(format!(
                                 "Failed to parse branch length '{}': {}",
@@ -131,22 +109,18 @@ pub fn handle_pair(pair: pest::iterators::Pair<Rule>) -> Result<Option<Node>, Ru
                 }
             }
 
-            if subtrees.len() > 2 {
+            if count > 2 {
                 let node_label = if name.is_empty() { "<unnamed>" } else { &name };
                 return Err(RustreeError::Parse(format!(
                     "Non-binary node detected: node '{}' has {} children. Only binary trees are supported.",
-                    node_label,
-                    subtrees.len()
+                    node_label, count
                 )));
             }
 
-            let first_subtree = subtrees.first().cloned();
-            let second_subtree = subtrees.get(1).cloned();
-
             Ok(Some(Node {
                 name,
-                left_child: first_subtree.map(Box::new),
-                right_child: second_subtree.map(Box::new),
+                left_child,
+                right_child,
                 depth: None,
                 length,
             }))
@@ -178,7 +152,9 @@ fn extract_label(pair: pest::iterators::Pair<Rule>) -> String {
 }
 impl Node {
     pub fn to_newick(&self) -> Result<String, RustreeError> {
-        node_to_newick_recursive(self, 0)
+        let mut out = String::new();
+        node_to_newick_recursive(self, 0, &mut out)?;
+        Ok(out)
     }
 }
 
@@ -217,40 +193,31 @@ impl FlatTree {
     }
 }
 
-fn node_to_newick_recursive(node: &Node, index: usize) -> Result<String, RustreeError> {
-    /* Takes a node and returns the corresponding subtree in Newick format.
-        --------------------------------
-        INPUT:
-            - node: the node to convert to Newick format.
-            - index: a running counter used to identify nodes in error messages.
-        OUTPUT:
-            - Ok(newick) with the Newick representation of the subtree rooted at node.
-            - Err(msg) if a single-child (unary) node is encountered.
-        Warning: rounds the lengths to 6 decimal places.
-    */
+fn node_to_newick_recursive(
+    node: &Node,
+    index: usize,
+    out: &mut String,
+) -> Result<(), RustreeError> {
+    use std::fmt::Write;
     match (&node.left_child, &node.right_child) {
-        (Some(left_child), Some(right_child)) => {
-            // Internal node with both children (binary).
-            let left_str = node_to_newick_recursive(left_child, index + 1)?;
-            let right_str = node_to_newick_recursive(right_child, index + 2)?;
-            Ok(format!(
-                "({},{}){}:{:.6}",
-                left_str, right_str, node.name, node.length
-            ))
+        (Some(left), Some(right)) => {
+            out.push('(');
+            node_to_newick_recursive(left, index + 1, out)?;
+            out.push(',');
+            node_to_newick_recursive(right, index + 2, out)?;
+            out.push(')');
         }
-        (None, None) => {
-            // Leaf node.
-            Ok(format!("{}:{:.6}", node.name, node.length))
-        }
+        (None, None) => {}
         _ => {
-            // Single-child (unary) node: exactly one of left/right is Some.
-            Err(RustreeError::Tree(format!(
+            return Err(RustreeError::Tree(format!(
                 "Single-child node detected: node '{}' (index {}) has only one child. \
-                 Only binary trees (with 0 or 2 children per node) are supported.",
+             Only binary trees (with 0 or 2 children per node) are supported.",
                 node.name, index
             )))
         }
     }
+    write!(out, "{}:{:.6}", node.name, node.length).expect("writing to a String cannot fail");
+    Ok(())
 }
 
 fn write_flat_newick_vec_recursive(
@@ -273,23 +240,19 @@ fn write_flat_newick_vec_recursive(
             out.push(b',');
             write_flat_newick_vec_recursive(tree, right_child, display_index + 2, out)?;
             out.push(b')');
-            out.extend_from_slice(node.name.as_bytes());
-            out.push(b':');
-            push_length_fixed6(out, node.length)?;
-            Ok(())
         }
-        (None, None) => {
-            out.extend_from_slice(node.name.as_bytes());
-            out.push(b':');
-            push_length_fixed6(out, node.length)?;
-            Ok(())
-        }
-        _ => Err(RustreeError::Tree(format!(
-            "Single-child node detected: node '{}' (index {}) has only one child. \
+        (None, None) => {}
+        _ => {
+            return Err(RustreeError::Tree(format!(
+                "Single-child node detected: node '{}' (index {}) has only one child. \
              Only binary trees (with 0 or 2 children per node) are supported.",
-            node.name, display_index
-        ))),
+                node.name, display_index
+            )))
+        }
     }
+    out.extend_from_slice(node.name.as_bytes());
+    out.push(b':');
+    push_length_fixed6(out, node.length)
 }
 
 fn push_length_fixed6(out: &mut Vec<u8>, length: f64) -> Result<(), RustreeError> {
@@ -332,27 +295,10 @@ fn push_length_fixed6_fast(out: &mut Vec<u8>, length: f64) -> bool {
         return true;
     }
 
-    push_u64(out, rounded / 1_000_000);
+    out.extend_from_slice(itoa::Buffer::new().format(rounded / 1_000_000).as_bytes());
     out.push(b'.');
     push_u64_padded6(out, rounded % 1_000_000);
     true
-}
-
-fn push_u64(out: &mut Vec<u8>, mut value: u64) {
-    if value == 0 {
-        out.push(b'0');
-        return;
-    }
-
-    let mut digits = [0u8; 20];
-    let mut start = digits.len();
-    while value > 0 {
-        start -= 1;
-        digits[start] = b'0' + (value % 10) as u8;
-        value /= 10;
-    }
-
-    out.extend_from_slice(&digits[start..]);
 }
 
 fn push_u64_padded6(out: &mut Vec<u8>, mut value: u64) {

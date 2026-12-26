@@ -117,15 +117,17 @@ pub(crate) fn parse_species_tree(newick_str: &str) -> PyResult<PySpeciesTree> {
     use std::path::Path;
 
     // Check if input is a file path
+    let file;
     let newick_content = if Path::new(newick_str).exists() {
-        fs::read_to_string(newick_str).map_err(|e| {
+        file = fs::read_to_string(newick_str).map_err(|e| {
             PyValueError::new_err(format!("Failed to read file '{}': {}", newick_str, e))
-        })?
+        })?;
+        &file
     } else {
-        newick_str.to_string()
+        newick_str
     };
 
-    let mut nodes = parse_newick(&newick_content)
+    let mut nodes = parse_newick(newick_content)
         .map_err(|e| PyValueError::new_err(format!("Failed to parse Newick: {}", e)))?;
 
     let mut root = nodes
