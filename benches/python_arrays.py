@@ -28,9 +28,10 @@ def tree_cases(tips):
     def draw():
         return sp.simulate_dtl_batch(1, 0.2, 0.2, 0.1, None, require_extant=True, seed=42)[0]
 
-    # Keep one simulation as a history. Warm the old pandas API on an
-    # independent copy so that it only pays for node construction once.
+    # Keep one simulation as a history. Use a pre-materialized tree for
+    # the pandas comparison, as in the original benchmark.
     gene, named = draw(), draw()
+    named.find_node_index(named.extant_gene_names()[0])
     n = gene.num_nodes()
     ids = pd.Index([str(i) for i in range(n)])
     names = pd.Index(sp.to_numpy(["name"])["name"])

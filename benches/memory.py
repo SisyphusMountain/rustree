@@ -5,8 +5,10 @@ tree and all the live families. Compare node counts as well as memory.
 """
 
 import argparse
+from pathlib import Path
 import resource
 import sys
+import tempfile
 
 import rustree
 
@@ -15,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=[
         "weighted", "counts", "full", "loss", "retry", "zero", "batch_summary", "stream_summary",
+        "csv_file", "csv_python", "csv_pyarrow",
     ])
     case = parser.parse_args().case
     if not sys.platform.startswith("linux"):
@@ -22,6 +25,22 @@ def main():
 
     n = 2000 if case == "weighted" else 1000
     sp = rustree.simulate_species_tree(n, 1.0, 0.3, seed=123)
+    if case.startswith("csv_"):
+        gene = sp.simulate_dtl_batch(1, 0.2, 0.2, 0.1, None, require_extant=True, seed=42)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tree.csv"
+            if case == "csv_file":
+                gene.save_csv(str(path))
+            else:
+                import pandas as pd
+
+                with pd.option_context("mode.string_storage", case.removeprefix("csv_")):
+                    frame = gene.to_csv(str(path))
+                    assert len(frame) == gene.num_nodes()
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            print("case,species,nodes,file_bytes,peak_kib")
+            print(case, n, gene.num_nodes(), path.stat().st_size, peak, sep=",")
+        return
     if case in ("batch_summary", "stream_summary"):
         if case == "batch_summary":
             source = sp.simulate_dtl_batch(50, 0.2, 0.2, 0.1, None, seed=0)

@@ -14,7 +14,7 @@
   draws.
 * **Bounded memory.** Consume `simulate_dtl_iter` or
   `simulate_dtl_per_species_iter` one family at a time. In Rust, use
-  `next_history()` for counts, sampling, Newick or XML. The ordinary
+  `next_history()` for counts, sampling, Newick, CSV or XML. The ordinary
   iterator yields a named `RecTree` and the separate event log. Python can
   calculate counts and export histories before constructing named nodes.
   Node lookup constructs the full tree once. R batches convert one family
@@ -27,11 +27,75 @@
   read only the fields you need. For counts, `level="family"` skips the
   node table. On an iterator, `limit` controls the number of families
   consumed by one call.
+* **Labeled output.** `gene.to_csv()` returns all 14 columns as a pandas
+  DataFrame. `gene.to_csv(path)` also writes a file. If you only need the
+  file, `gene.save_csv(path)` skips pandas and writes in 64 KiB chunks.
 * **Large populations.** `max_alive_copies` abandons a draw once its live
   copy count exceeds the limit. Inspect `abandoned_draws` when using it.
   A ceiling changes the sample and can change later serial draws. Leave it
   at `None` for an unrestricted run. `require_extant=True` retries until
   success or the attempt limit and can be costly at high loss rates.
+
+## Labeled gene tables and CSV files
+
+The [timing results](benchmarks/python_csv.csv) compare release wheels from
+`d343680` and `3f3527e`. Each row gives the median elapsed time per call.
+The [file-only method](PYTHON_API.md#save_csvfilepath-str---none) took
+**0.090 ms** for 791 nodes and **9.86 ms** for 77,719 nodes. The earlier
+wheel always built a DataFrame when writing a file.
+
+| Output | Nodes | pandas string storage | Before | After | Speedup |
+|---|---:|---|---:|---:|---:|
+| `to_csv()` | 791 | Python | 0.670 ms | 0.260 ms | 2.58× |
+| `to_csv()` | 791 | PyArrow | 1.060 ms | 0.303 ms | 3.49× |
+| `to_csv()` | 77,719 | Python | 64.73 ms | 22.02 ms | 2.94× |
+| `to_csv()` | 77,719 | PyArrow | 86.83 ms | 11.35 ms | 7.65× |
+| `to_csv(path)` | 77,719 | Python | 88.68 ms | 29.43 ms | 3.01× |
+| `to_csv(path)` | 77,719 | PyArrow | 109.36 ms | 20.38 ms | 5.36× |
+| `transfers()` | 77,719 | PyArrow | 7.24 ms | 1.68 ms | 4.30× |
+| `transfers_by_clade()` | 77,719 | PyArrow | 8.45 ms | 3.70 ms | 2.28× |
+
+Rustree builds packed UTF-8 columns for pandas with PyArrow strings.
+With Python strings it can reuse an immutable label across columns.
+The benchmark sets each storage mode explicitly. Normal calls follow
+pandas' defaults and the caller's settings. Both file writers produce the
+same 6,745,332-byte file for the larger tree. Names containing commas,
+double quotes or line breaks now have proper CSV quoting.
+
+After a node lookup, both builds use named nodes. In a separate
+[nine-repeat run](benchmarks/python_csv_named.csv) with 60 ms minimum per
+case, `to_csv()` on 77,719 nodes went from 86.10 to 9.48 ms with PyArrow
+strings and from 68.19 to 20.17 ms with Python strings.
+
+The [memory measurements](benchmarks/python_csv_memory.csv) cover five
+fresh processes per case for the larger tree. Median peak memory when
+writing the file and returning the DataFrame fell from 195.2 MiB to
+127.1 MiB with Python strings, or from 200.8 to 124.7 MiB with PyArrow
+strings. Writing the file alone used **25.9 MiB**. These figures include
+the interpreter, imported packages and tree.
+
+The timing run used one logical CPU on a shared Linux x86-64 Intel Core
+i9-13900K, Rust 1.94.1, CPython 3.12.12, pandas 3.1.2, NumPy 2.5.5 and
+PyArrow 26.0.0. The order of the wheels alternated over 11 repeats. Each
+case ran for at least 80 ms after warm-up. Timings include result
+destruction and exclude imports and simulation. The earlier wheel
+constructs named nodes at warm-up. The new one can use the history on
+every call. Files were on a temporary filesystem in memory, without
+`fsync`. Storage speed and machine load affect elapsed time.
+
+To reproduce, use a Python environment with pandas 3, PyArrow and NumPy.
+Point `BEFORE` and `AFTER` at local wheel files. Add `--materialized` to
+look up a node in both builds before the warm-up.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+taskset -c 6 python benches/csv_export.py "$BEFORE" "$AFTER" --repeats 11 --seconds .08
+python benches/compare_wheels.py "$BEFORE" "$AFTER" --verify-only
+# With each wheel installed in turn, use a fresh process for every measurement.
+python benches/memory.py csv_python
+python benches/memory.py csv_pyarrow
+python benches/memory.py csv_file  # requires save_csv
+```
 
 ## Python bulk exports
 
@@ -51,8 +115,9 @@ time. Local timings depend on CPU load, cache state and the allocator.
 | One summary per family | 10,000 | 0.173 ms | 0.192 ms |
 
 For the larger gene tree, selecting only `event` took 0.123 ms in NumPy.
-The existing `to_csv()` took 105.8 ms to build a pandas DataFrame with
-14 columns including text labels. For an equivalent numeric output the
+At `5aac660`, `to_csv()` took 105.8 ms to build a pandas DataFrame with
+14 columns including text labels. See the [subsequent CSV measurements](#labeled-gene-tables-and-csv-files)
+for the optimized pandas path. For an equivalent numeric output the
 benchmark converted that DataFrame using precomputed label lookups and
 checked every column against the direct export before timing. The pandas
 route took 141.7 ms for the nine NumPy arrays and 117.9 ms for the Arrow

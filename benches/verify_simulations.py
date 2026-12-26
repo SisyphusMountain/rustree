@@ -5,6 +5,8 @@ floating-point math may differ across platforms or dependency versions.
 """
 
 import hashlib
+from pathlib import Path
+import tempfile
 
 import rustree
 
@@ -24,9 +26,20 @@ def check_tree(label, tree, tables=False):
     record(label, tree.num_nodes(), tree.num_extant(), sorted(tree.count_events().items()),
            repr(tree), tree.to_newick(), tree.to_xml(), tree.extant_gene_names())
     if tables:
-        exports = (tree.to_csv, tree.transfers, tree.losses, tree.duplications,
-                   tree.leaves, tree.speciations)
-        record(f"{label}/tables", *(export().to_csv(index=False) for export in exports))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tree.csv"
+            frame = tree.to_csv(str(path))
+            csv_bytes = path.read_bytes()
+            if hasattr(tree, "save_csv"):
+                direct = Path(directory) / "direct.csv"
+                tree.save_csv(str(direct))
+                if direct.read_bytes() != csv_bytes:
+                    raise ValueError(f"{label}: save_csv and to_csv disagree")
+        frames = [frame, tree.transfers(), tree.losses(), tree.duplications(),
+                  tree.leaves(), tree.speciations()]
+        record(f"{label}/tables", csv_bytes,
+               *(repr(table.dtypes.tolist()) for table in frames),
+               *(table.to_csv(index=False) for table in frames))
 
 
 def check_forest(label, forest):
