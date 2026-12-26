@@ -22,7 +22,12 @@ pub(crate) fn write_trees(rec_trees: &[&impl GeneView]) -> String {
     let first = rec_trees[0];
     let estimated_size = rec_trees
         .iter()
-        .map(|rt| rt.genes().len() * 256)
+        // Seven indented lines per gene. Allow another two levels per
+        // doubling of the tree to avoid copying large serialized clades.
+        .map(|rt| {
+            let n = rt.genes().len();
+            n * (176 + 14 * n.max(1).ilog2() as usize)
+        })
         .sum::<usize>()
         + first.species().nodes.len() * 128
         + 512;
@@ -64,6 +69,24 @@ impl RecTree {
     }
 }
 
+/// Preserve the exact decimal spelling of Rust's Display, including its
+/// rounding of halfway cases. On [1e-4, 2^16), a shortest decimal has at
+/// most 20 fractional digits. If any low 12 bits are set, the reduced
+/// binary denominator is at least 2^26, so the value cannot be an integer
+/// or halfway between two such decimals (denominator at most 2^21).
+#[inline]
+fn append_length(xml: &mut String, length: f64) {
+    if (1e-4..65536.0).contains(&length) && length.to_bits() & 0xfff != 0 {
+        let mut buffer = zmij::Buffer::new();
+        let printed = buffer.format_finite(length);
+        if !printed.contains('e') {
+            xml.push_str(printed);
+            return;
+        }
+    }
+    write!(xml, "{length}").expect("writing to a String cannot fail");
+}
+
 /// Helper function to write a species tree clade to XML.
 fn write_species_clade(species: &FlatTree, xml: &mut String, node_idx: usize, indent: &mut String) {
     let node = &species.nodes[node_idx];
@@ -80,7 +103,8 @@ fn write_species_clade(species: &FlatTree, xml: &mut String, node_idx: usize, in
     xml.push_str("</name>\n");
     xml.push_str(indent);
     xml.push_str("\t<branchLength>");
-    writeln!(xml, "{}</branchLength>", node.length).expect("writing to a String cannot fail");
+    append_length(xml, node.length);
+    xml.push_str("</branchLength>\n");
 
     if node.left_child.is_some() || node.right_child.is_some() {
         indent.push('\t');
@@ -136,8 +160,8 @@ fn write_gene_clade(
 
     xml.push_str(indent);
     xml.push_str("\t<branchLength>");
-    writeln!(xml, "{}</branchLength>", genes.length(node_idx))
-        .expect("writing to a String cannot fail");
+    append_length(xml, genes.length(node_idx));
+    xml.push_str("</branchLength>\n");
 
     // Events section
     xml.push_str(indent);
@@ -286,5 +310,50 @@ impl RecTree {
         species_tree.assign_depths();
 
         Self::from_gene_tree_xml_file(gene_xml_path, species_tree)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_length;
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+
+    #[test]
+    fn xml_lengths_match_display_including_rounding_boundaries() {
+        let mut xml = String::new();
+        let mut check = |x: f64| {
+            xml.clear();
+            append_length(&mut xml, x);
+            assert_eq!(xml, x.to_string(), "length {x:?}");
+        };
+        for x in [
+            -0.0,
+            0.0,
+            1e-4,
+            0.1,
+            0.5,
+            1.,
+            65536.,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
+            check(x);
+            check(x.next_down());
+            check(x.next_up());
+        }
+        let mut rng = StdRng::seed_from_u64(498);
+        for exponent in -14..16 {
+            let base = ((1023 + exponent) as u64) << 52;
+            for _ in 0..500 {
+                let x = base | (rng.gen::<u64>() >> 12);
+                check(f64::from_bits(x));
+                check(f64::from_bits(x & !0xfff));
+            }
+        }
+        for _ in 0..2000 {
+            check(f64::from_bits(rng.gen()));
+        }
     }
 }

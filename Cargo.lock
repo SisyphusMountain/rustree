@@ -717,6 +717,7 @@ dependencies = [
  "rayon",
  "smallvec",
  "tempfile",
+ "zmij",
 ]
 
 [[package]]
