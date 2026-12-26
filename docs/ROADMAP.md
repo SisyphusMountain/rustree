@@ -58,9 +58,11 @@ lineage-through-time plots, and similar.
 
 ## DTL simulation (`src/simulation/dtl/`)
 
-Improve the clarity of the Gillespie loop. Make sure the shared helpers are used
-everywhere, rather than being defined once and then re-implemented ad hoc
-elsewhere.
+Both rate models use one Gillespie loop. The [simulation benchmarks](PERFORMANCE.md)
+cover the common rate and output combinations. Remaining costs include
+scanning distance-weighted recipients and summing heterogeneous per-species
+rates in species order. Future changes can use the seeded checks and the
+wheel comparison to measure these cases.
 
 ## R bindings
 

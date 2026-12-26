@@ -1,0 +1,174 @@
+# Simulation performance
+
+## Choosing a simulation API
+
+* **Species trees.** Rust's `simulate_bd_tree` returns root-relative depths
+  and skips the event log. Use `simulate_bd_tree_bwd` when you need the
+  backward event record. Python's `simulate_species_tree` uses the tree-only
+  path and retains the annotations needed by `sample_extant()`.
+* **Many families on one species tree.** Keep the same Python `SpeciesTree`.
+  Scalar-rate calls reuse its species calendar. A serial batch returns a
+  `GeneForest` in draw order and releases the GIL during simulation. A batch
+  with fixed origin and all rates zero shares one immutable result across
+  families. Branch-specific rates and family-specific rates keep their own
+  draws.
+* **Bounded memory.** Consume `simulate_dtl_iter` or
+  `simulate_dtl_per_species_iter` one family at a time. In Rust, use
+  `next_history()` for counts, sampling, Newick or XML. The ordinary
+  iterator yields a named `RecTree` and the separate event log. Python can
+  calculate counts and export histories before constructing named nodes.
+  Node lookup constructs the full tree once. R batches convert one family
+  at a time into their final representation, including direct `ape` output.
+* **Independent seeds.** Parallel batches take one seed per family and
+  preserve seed order across thread counts. A serial batch and an iterator
+  with identical settings share the same single-stream semantics. A list of
+  consecutive seeds gives a different stream.
+* **Large populations.** `max_alive_copies` abandons a draw once its live
+  copy count exceeds the limit. Inspect `abandoned_draws` when using it.
+  A ceiling changes the sample and can change later serial draws. Leave it
+  at `None` for an unrestricted run. `require_extant=True` retries until
+  success or the attempt limit and can be costly at high loss rates.
+
+## Release comparison
+
+The reference is `1383b71`, immediately after the training code was split
+off. The optimized simulation and export code is `1d36a13`. Both were built
+in release mode with their locked dependencies. These are local comparisons
+on a shared Intel Core i9-13900K running Linux x86-64, Rust 1.94.1, CPython
+3.12.12, maturin 1.16.0 and R 4.6.1. Timings depend on tree shape, rates,
+the number of surviving copies, allocator and machine load.
+
+### Python elapsed time
+
+Each cell shows median trees per wall second before and after the change,
+then the ratio of those medians. A DTL tree here is one simulated family.
+The first five rows use one CPU. The last row uses four CPUs and different
+random streams, so read each row across versions.
+
+| Workload | 100 extant species | 1,000 extant species |
+|---|---:|---:|
+| Birth–death tree | 36,706 → 45,481 (1.24×) | 2,988 → 4,776 (1.60×) |
+| Per-gene batch | 3,234 → 15,549 (4.81×) | 43.8 → 306.3 (7.00×) |
+| Per-species batch | 6,253 → 35,443 (5.67×) | 214.8 → 1,713.3 (7.98×) |
+| Per-gene batch with all named nodes | 1,758 → 4,760 (2.71×) | 28.3 → 120.1 (4.24×) |
+| Per-gene batch with every Newick string | 1,511 → 6,124 (4.05×) | 28.0 → 171.3 (6.11×) |
+| Four-thread per-gene batch | 3,203 → 15,109 (4.72×) | 57.3 → 298.2 (5.20×) |
+
+Simulation completes the entire stochastic history before returning.
+The reference built named nodes eagerly. The named-node and Newick rows
+include consuming every returned tree. The named-node workload looks up
+the initial gene copy in each tree, forcing all names and annotations
+into memory. Timings include Python calls and destruction of the results.
+
+The [complete Python results](benchmarks/python.csv) include single draws
+on new and reused species trees, counts, streaming, sampling, early loss,
+retries, near and distance-weighted transfers, branch rates, parsing,
+event tables and XML. The `clock` column distinguishes wall time from
+process CPU time, which reduces scheduling noise for single-threaded runs.
+`before` and `after` are median trees per second, `speedup` is their ratio,
+and `median_paired_speedup` is the median of individual repeat ratios.
+The minimum and maximum show the range across five runs. The ceiling case
+counts attempted draws, including any abandoned histories.
+
+At 1,000 species the distance-weighted batch was 6.31× faster per CPU
+second, the batch with varying branch rates 8.27× faster and the streaming
+iterator 11.08× faster. Exporting an existing tree to XML improved by
+2.44×. The unusually large `early_loss` ratio belongs to a stress test
+where only ten families share the setup and most die at the origin.
+Reusing the species calendar dominates that result. Compare ordinary
+workloads with the rates and outputs closest to your own use case.
+
+### Native Rust and R
+
+The one-thread Rust example produced 500 fully constructed families with
+554,700 gene nodes, including separate event logs. Median process CPU time
+fell from 231 to 147 ms (1.58×). Median elapsed time fell from 235 to
+150 ms (1.57×). These measurements include startup and teardown, with one
+warm-up and eleven alternating runs per build. A separate Callgrind run
+over 300 families (327,050 nodes) went from 678.5 million to 309.9 million
+instructions, a 54% reduction.
+
+For 1,000 species the R per-gene batch went from 11.35 to 21.28 families
+per CPU second (1.87×). The per-species batch went from 42.64 to 163.93
+(3.84×). Direct `ape` output improved by 2.50× and 6.08× respectively.
+The [R measurements](benchmarks/r.csv) include both tree sizes, output
+formats and ranges. R used five repeats of four calls per case in each
+build, with garbage collection before each repeat.
+
+### Peak memory
+
+Median peak resident memory in MiB from three fresh Python processes per
+case and version, including the interpreter. Each version returned the
+same number of families, gene nodes and extant copies. See the
+[individual measurements](benchmarks/memory.csv).
+
+| Workload | Species | Families | Gene nodes | Before | After |
+|---|---:|---:|---:|---:|---:|
+| Distance-weighted, full tree and Newick | 2,000 | 1 | 23,887 | 310.4 | 24.4 |
+| All named nodes retained | 1,000 | 10 | 396,262 | 231.4 | 107.0 |
+| Only counts read | 1,000 | 10 | 396,262 | 231.3 | 43.8 |
+| Early loss | 1,000 | 5,000 | 5,000 | 100.5 | 23.2 |
+| Extant-only retries | 1,000 | 200 | 26,038 | 35.5 | 18.5 |
+| Deterministic zero-rate control | 1,000 | 500 | 1,447,500 | 689.4 | 16.3 |
+
+The calendar stores two changes per nonempty species branch. Long runs
+can still be dominated by the histories being retained. Weighted transfers
+can scan all eligible species per event. Trees with heterogeneous
+per-species rate totals can require quadratic preparation time to preserve
+the original floating-point summation order. See [architecture](ARCHITECTURE.md).
+
+## Reproducing the comparison
+
+From a checkout with Python, maturin and the Rust toolchain, build two
+wheels. For a future comparison substitute the desired reference in the
+`git archive` command and use the same benchmark script for both versions.
+
+```bash
+run=$(mktemp -d)
+mkdir "$run/reference"
+git archive 1383b71 | tar -x -C "$run/reference"
+(cd "$run/reference" && maturin build --release --locked --out "$run/before")
+maturin build --release --locked --out "$run/after"
+before=$(echo "$run"/before/*.whl)
+after=$(echo "$run"/after/*.whl)
+python benches/compare_wheels.py "$before" "$after" --clock cpu --threads 0
+python benches/compare_wheels.py "$before" "$after" --threads 0 --seconds .23 \
+  --cases birth_death per_gene_batch per_species_batch batch_nodes batch_newick
+python benches/compare_wheels.py "$before" "$after" --threads 4 --seconds .24 --cases parallel_4
+# Optional, with pandas installed
+python benches/compare_wheels.py "$before" "$after" --clock cpu --threads 0 --seconds .16 \
+  --cases dataframe transfers
+```
+
+The driver extracts each wheel into its own temporary directory. It
+alternates build order, launches fresh Python processes, warms each case
+and replays the same seed sequence. Default sizes are 100 and 1,000,
+with 100 and 10 families per serial batch respectively. Parallel batches
+use four times as many families. Species trees use seed 123, speciation
+rate 1 and extinction rate 0.3. The common DTL rates are 0.2, 0.2 and 0.1.
+See [simulation.py](../benches/simulation.py) for the other rate settings.
+On Linux, prefix the commands with `taskset -c` and a CPU list. These runs
+used CPUs 26 for serial CPU, 18 for serial wall, 22 for tables and
+22,24,28,30 for four threads.
+
+For memory on Linux, run each case in a fresh process for each wheel.
+
+```bash
+python -m zipfile -e "$after" "$run/unpacked"
+for case in weighted full counts loss retry zero
+do
+  PYTHONPATH="$run/unpacked" python benches/memory.py "$case"
+done
+```
+
+For Rust and R, build each revision separately, then run the same example
+and the current R benchmark script. Run from the repository root with R
+and its development libraries installed for the last two commands.
+
+```bash
+cargo build --locked --release --example profile_dtl_100
+target/release/examples/profile_dtl_100 500
+valgrind --tool=callgrind target/release/examples/profile_dtl_100 300
+cargo build --locked --release --features r
+Rscript benches/simulation.R target/release/librustree.so 5
+```

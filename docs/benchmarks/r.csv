@@ -1,0 +1,9 @@
+clock,species,case,trees_per_call,before,after,speedup,before_min,before_max,after_min,after_max
+cpu,100,simulate_dtl_batch,100,671.14,1709.4,2.55,470.04,763.36,1333.33,1777.78
+cpu,100,simulate_dtl_per_species_batch,100,1492.54,4040.4,2.71,1449.28,1526.72,3960.4,4347.83
+cpu,100,simulate_dtl_batch_ape,100,1120.45,2631.58,2.35,1084.01,1183.43,2500,2777.78
+cpu,100,simulate_dtl_per_species_batch_ape,100,1739.13,7017.54,4.04,1311.48,2597.4,5333.33,7843.14
+cpu,1000,simulate_dtl_batch,10,11.35,21.28,1.87,11.14,11.55,16.4,27.87
+cpu,1000,simulate_dtl_per_species_batch,10,42.64,163.93,3.84,36.63,42.87,99.5,194.17
+cpu,1000,simulate_dtl_batch_ape,10,13.38,33.39,2.5,12.59,14.74,27.47,36.73
+cpu,1000,simulate_dtl_per_species_batch_ape,10,57.22,347.83,6.08,33.73,58.82,320,370.37
