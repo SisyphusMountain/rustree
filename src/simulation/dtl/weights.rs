@@ -106,6 +106,10 @@ impl WeightTree {
 
     pub fn set(&mut self, species: usize, weight: f64) {
         let mut i = self.leaves + species;
+        // A branch can both enter and leave before the next draw.
+        if self.sums[i] == weight {
+            return;
+        }
         self.sums[i] = weight;
         while i > 1 {
             i /= 2;

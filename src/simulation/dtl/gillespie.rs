@@ -102,7 +102,17 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
             }
         };
 
-        let next_dtl_time = current_time + draw_waiting_time(dtl_total_rate, rng);
+        // At tied species events (in particular the present-day tips),
+        // a positive waiting time cannot win. Consume the same variate
+        // without computing its logarithm.
+        let next_dtl_time = if next_species_event_time <= current_time {
+            if dtl_total_rate > 0.0 {
+                let _ = rng.gen::<f64>();
+            }
+            f64::INFINITY
+        } else {
+            current_time + draw_waiting_time(dtl_total_rate, rng)
+        };
 
         if next_species_event_time == f64::INFINITY && next_dtl_time == f64::INFINITY {
             break;

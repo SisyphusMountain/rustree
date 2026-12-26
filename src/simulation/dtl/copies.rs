@@ -98,11 +98,18 @@ impl<'a> Copies<'a> {
 
     /// A speciation creates two consecutive child IDs for each parent.
     /// Update integer ranks once per species, even with many parents.
-    pub fn inherit(&mut self, left: usize, right: usize, first: usize, count: usize) {
+    pub fn inherit(&mut self, left: usize, right: usize, first: usize, mut parents: Genes) {
+        let count = parents.len();
         if count == 1 {
             self.push(left, first);
             self.push(right, first + 1);
             return;
+        }
+        // A child needs room for as many copies as the parent just held.
+        // Reuse that allocation once the parent's events have been logged.
+        if parents.spilled() && self.genes[left].is_empty() {
+            parents.clear();
+            self.genes[left] = parents;
         }
         self.total += 2 * count;
         if let Index::Weighted(index) = &mut self.index {
@@ -225,7 +232,7 @@ mod tests {
             let mut reference_rng = rng.clone();
             for count in [1, 2, 4, 17] {
                 let first = actual.total;
-                actual.inherit(1, 3, first, count);
+                actual.inherit(1, 3, first, (0..count).collect());
                 for i in 0..count {
                     reference.push(1, first + i * 2);
                     reference.push(3, first + i * 2 + 1);

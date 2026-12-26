@@ -118,8 +118,7 @@ impl<'a> SimulationState<'a> {
         if parents.is_empty() {
             return;
         }
-        self.copies
-            .inherit(left, right, self.history.nodes, parents.len());
+        let first = self.history.nodes;
         self.history.events.reserve(parents.len());
         for &gene_id in &parents {
             let left_child = self.history.nodes;
@@ -132,6 +131,7 @@ impl<'a> SimulationState<'a> {
                 right_child: left_child + 1,
             });
         }
+        self.copies.inherit(left, right, first, parents);
     }
 }
 
