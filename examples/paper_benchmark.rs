@@ -188,7 +188,7 @@ fn push_dtl_rows(rows: &mut Vec<Row>) {
             mean_seconds: mean,
             sd_seconds: sd,
             items_per_second: throughput,
-            notes: "Zombi-style rate scaling by occupied species; D=0.2,T=0.2,L=0.1",
+            notes: "Zombi-style proposals per living species, D=0.2,T=0.2,L=0.1",
         });
     }
 

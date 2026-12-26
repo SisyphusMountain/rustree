@@ -226,7 +226,12 @@ rooted binary species tree.  Simulated nodes receive birth-death annotations:
 later extant-only sampling, event CSV export, lineages-through-time extraction,
 and plotting.
 
-Important outputs:
+The Rust function \code{simulate_bd_tree} returns root-relative depths
+without building the event log.  Use \code{simulate_bd_tree_bwd} when
+the event log is needed, then call \code{assign_depths()} to convert
+ages to depths.  Both paths consume the same random draws.
+
+The simulation and export APIs provide the following outputs.
 \begin{itemize}[leftmargin=*]
   \item a species tree with branch lengths and depths;
   \item a chronological event list;
@@ -256,28 +261,40 @@ The simulator supports two event-intensity interpretations:
 \begin{itemize}[leftmargin=*]
   \item per-gene-copy simulation, where rates scale with the number of active
   gene copies;
-  \item per-species simulation, where rates scale with occupied species
-  branches.
+  \item per-species simulation, where each living species contributes to
+  the proposal rate.  A proposal in a species with no copies leaves the
+  population unchanged.
 \end{itemize}
 
-Common options include duplication rate, transfer rate, loss rate, origination
-rate, uniform or assortative transfer selection, optional replacement transfers,
-and \code{require_extant}, which retries until at least one extant gene copy is
-produced.
+Options include duplication, transfer and loss rates, an origin distribution
+in the branch-rate model, uniform or assortative transfer selection and
+replacement transfers.  The \code{require_extant} option retries draws
+with no surviving copy up to the attempt limit.
 
 \subsection{Transfer Recipient Selection}
 
-Transfer events are constrained by species-tree time.  The simulator computes
-species branches alive in each time interval, then chooses compatible recipient
-branches.  With uniform transfer, compatible recipients are sampled without a
-distance preference.  With assortative transfer, an optional
-\code{transfer_alpha} parameter biases choices by evolutionary distance.
+The species calendar records the times when each branch enters and leaves
+the living population.  Each simulation updates a bit set as it advances
+through this calendar.  A transfer can select another living species.
+For distance-weighted transfers, \code{transfer_alpha} controls the decay
+of the weight with evolutionary distance.  Recipients sharing the same
+common ancestor with the donor can share a distance calculation.
 
 \subsection{Batch Simulation}
 
 Batch simulation reuses species-tree preprocessing across many gene-tree
 replicates.  Python and R expose batch functions.  Rust provides
-\code{simulate_dtl_batch} and per-species variants.
+\code{simulate_dtl_batch} and per-species variants.  A serial batch
+uses one random stream.  A parallel batch uses a separate seed for each
+draw, preserving input order regardless of thread count.
+
+Python returns a \code{GeneForest} with the complete histories of the
+successful draws.  Set \code{max_alive_copies=None} for unrestricted
+per-copy batches.  A numeric ceiling stops a history once it exceeds
+the limit and records its position in \code{abandoned_draws}.  This
+changes the sample and cannot be combined with \code{require_extant}.
+R converts the completed families one at a time into the requested
+representation.
 
 \subsection{Streaming Simulation}
 
@@ -285,7 +302,11 @@ Streaming simulation avoids materializing every replicate at once.  The lazy
 iterator can yield one reconciled tree at a time, collect remaining trees, or
 save remaining simulations directly as RecPhyloXML or Newick using stable
 zero-padded filenames.  This is useful for large simulation sweeps and for R
-or Python workflows that write datasets to disk.
+or Python workflows that write datasets to disk.  In Rust,
+\code{DtlSimIter::next_history()} returns a \code{DtlHistory}.  Its
+chronological log determines every gene ID and split.  Counting,
+sampling and serialization can operate directly on this history,
+and \code{into_tree()} constructs a fully annotated \code{RecTree}.
 
 \section{Branch-Specific DTL Rate Models}
 

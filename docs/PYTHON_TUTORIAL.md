@@ -109,6 +109,7 @@ gene_trees = sp_tree.simulate_dtl_batch(
     lambda_d=0.5,  # Duplication rate
     lambda_t=0.2,  # Transfer rate
     lambda_l=0.3,  # Loss rate
+    max_alive_copies=None,
     seed=123
 )
 
@@ -222,7 +223,7 @@ print(f"Events: S={counts['speciations']}, D={counts['duplications']}, "
 
 #### Batch Simulation (Recommended)
 
-For multiple gene families, use `simulate_dtl_batch()` which is much more efficient:
+Use `simulate_dtl_batch()` for an indexable `GeneForest` of families.
 
 ```python
 # Simulate 100 gene families
@@ -231,6 +232,7 @@ gene_trees = sp_tree.simulate_dtl_batch(
     lambda_d=0.5,
     lambda_t=0.2,
     lambda_l=0.3,
+    max_alive_copies=None,
     seed=123
 )
 
@@ -240,7 +242,9 @@ print(f"Mean extant genes: {sum(extant_counts)/len(extant_counts):.1f}")
 print(f"Range: {min(extant_counts)} - {max(extant_counts)}")
 ```
 
-**Performance note:** Batch simulation pre-computes shared data structures, providing significant speedup (~2-3x) compared to looping `simulate_dtl()`.
+Serial batches share the species calendar and random stream. The batch
+releases the Python GIL during simulation. Use `simulate_dtl_iter` to keep
+only the family being processed. See the [benchmark results](PERFORMANCE.md).
 
 ### Per-Gene-Copy vs Per-Species Models
 
@@ -334,6 +338,7 @@ gene_trees = sp_tree.simulate_dtl_batch(
     lambda_d=0.5,
     lambda_t=0.5,
     lambda_l=0.3,
+    max_alive_copies=None,
     transfer_alpha=2.0,  # Stronger local preference
     seed=123
 )
@@ -565,7 +570,8 @@ print(f"Extant: {n_extant}, Extinct: {n_extinct}")
 # Use extant-only tree for downstream analysis
 extant_only.save_newick("extant_species.nwk")
 gene_trees = extant_only.simulate_dtl_batch(
-    n=100, lambda_d=0.5, lambda_t=0.2, lambda_l=0.3
+    n=100, lambda_d=0.5, lambda_t=0.2, lambda_l=0.3,
+    max_alive_copies=None,
 )
 ```
 
@@ -753,6 +759,7 @@ gene_trees = sp_tree.simulate_dtl_batch(
     lambda_d=0.5,
     lambda_t=0.2,
     lambda_l=0.3,
+    max_alive_copies=None,
     seed=123
 )
 
@@ -804,6 +811,7 @@ gene_trees = sp_tree.simulate_dtl_batch(
     lambda_d=0.3,
     lambda_t=0.1,
     lambda_l=0.8,
+    max_alive_copies=None,
     require_extant=True,  # All trees have >= 1 extant gene
     seed=123
 )
@@ -858,6 +866,7 @@ print(f"Species tree: {sp_tree.num_leaves()} leaves, height={sp_tree.tree_height
 print("Simulating 100 gene families...")
 gene_trees = sp_tree.simulate_dtl_batch(
     100, 0.5, 0.2, 0.3,
+    max_alive_copies=None,
     transfer_alpha=1.0,  # Distance-dependent transfers
     seed=123
 )
@@ -970,6 +979,7 @@ for scenario in scenarios:
         lambda_d=0.5,
         lambda_t=0.3,
         lambda_l=0.3,
+        max_alive_copies=None,
         transfer_alpha=scenario['transfer_alpha'],
         seed=123
     )
@@ -1010,9 +1020,9 @@ plt.savefig('/tmp/model_comparison.png')
 | `root_index()` | Get root node index | `int` |
 | `extract_induced_subtree_by_names(names)` | Extract subtree | `SpeciesTree` |
 | `simulate_dtl(lambda_d, lambda_t, lambda_l, transfer_alpha=None, require_extant=False, seed=None)` | Simulate gene tree (per-copy) | `GeneTree` |
-| `simulate_dtl_batch(n, lambda_d, lambda_t, lambda_l, transfer_alpha=None, require_extant=False, seed=None)` | Simulate batch (per-copy) | `list[GeneTree]` |
+| `simulate_dtl_batch(n, lambda_d, lambda_t, lambda_l, max_alive_copies, ...)` | Simulate batch (per-copy) | `GeneForest` |
 | `simulate_dtl_per_species(...)` | Simulate gene tree (per-species) | `GeneTree` |
-| `simulate_dtl_per_species_batch(...)` | Simulate batch (per-species) | `list[GeneTree]` |
+| `simulate_dtl_per_species_batch(...)` | Simulate batch (per-species) | `GeneForest` |
 | `get_bd_events()` | Get birth-death events | `dict` |
 | `save_bd_events_csv(filepath)` | Save BD events to CSV | `None` |
 | `get_ltt_data()` | Get LTT data | `dict` |

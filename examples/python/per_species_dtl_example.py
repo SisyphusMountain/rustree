@@ -12,8 +12,8 @@ Key concept:
   the number of gene copies: more duplications lead to more copies, which in
   turn produce even more events (a positive feedback loop).
 
-  In the per-species DTL model (Zombi-style), the event rate scales with the
-  number of SPECIES that carry at least one gene copy. Duplications within a
+  In the per-species DTL model (Zombi-style), the proposal rate scales with
+  the number of living species. A proposal skips an empty species. Duplications within a
   species do not increase the overall event rate. This tends to produce gene
   trees with fewer total events and less runaway growth.
 """
@@ -134,7 +134,7 @@ def example_compare_models(species_tree):
     print("Interpretation:")
     print("  The per-gene-copy model rate scales with the number of gene copies,")
     print("  so duplications feed back into higher event rates. The per-species")
-    print("  model rate depends only on how many species carry genes, so")
+    print("  proposal rate depends only on how many species are alive, so")
     print("  duplications within a single species do not increase the rate.")
     if ps_nodes < pg_nodes:
         print("  As expected, the per-species model produced smaller gene trees")

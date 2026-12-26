@@ -562,7 +562,7 @@ class SpeciesTree:
                 this many gene copies are alive at once; the positions of abandoned seeds are in
                 the forest's ``abandoned_draws``.
             per_species: False: rates per gene copy (as ``simulate_dtl``). True: rates per
-                occupied species (as ``simulate_dtl_per_species``).
+                living species (as ``simulate_dtl_per_species``).
             n_threads: Number of threads (at least 1).
 
         Raises:

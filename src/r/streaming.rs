@@ -122,8 +122,8 @@ fn simulate_dtl_stream_newick_r(
 /// DTL model and writes each tree as a RecPhyloXML file in `output_dir`.
 /// Files are named `gene_0000.xml`, `gene_0001.xml`, etc.
 ///
-/// In the per-species model, the event rate is proportional to the number of
-/// SPECIES with gene copies, NOT the number of gene copies themselves.
+/// Each living species contributes to the per-species proposal rate.
+/// Proposals in empty species leave the population unchanged.
 ///
 /// @param newick Species tree in Newick format
 /// @param n Number of gene trees to simulate

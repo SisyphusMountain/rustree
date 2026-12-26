@@ -247,7 +247,9 @@ cat("Mean extant genes:", mean(extant_counts), "\n")
 cat("Range:", min(extant_counts), "-", max(extant_counts), "\n")
 ```
 
-**Performance note:** Batch simulation pre-computes shared data structures, providing significant speedup (~2-3x) compared to looping `simulate_dtl()`.
+R batches share the species-tree setup and convert one family at a time.
+Use `simulate_dtl_batch_ape` when the final output is an `ape` tree for
+each family. See the [benchmark results](PERFORMANCE.md).
 
 ### Per-Gene-Copy vs Per-Species Models
 
@@ -1071,7 +1073,7 @@ The R bindings provide similar functionality to the Python bindings but with R-s
 ```python
 import rustree
 sp_tree = rustree.simulate_species_tree(50, 1.0, 0.3, seed=42)
-gene_trees = sp_tree.simulate_dtl_batch(100, 0.5, 0.2, 0.3, seed=123)
+gene_trees = sp_tree.simulate_dtl_batch(100, 0.5, 0.2, 0.3, max_alive_copies=None, seed=123)
 gt = gene_trees[0]
 print(gt.num_extant())
 ```
