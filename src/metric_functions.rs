@@ -62,12 +62,9 @@ impl<'a> PairwiseDistance<'a> {
 pub struct LcaTable {
     /// Euler tour: sequence of node indices visited during DFS
     euler: Vec<usize>,
-    /// Tree-level depth of each position in the Euler tour (for RMQ comparison)
-    euler_depth: Vec<usize>,
-    /// First occurrence of each node index in the Euler tour
+    /// First visit of each node in the tour.
     first: Vec<usize>,
-    /// Sparse table for range minimum queries on euler_depth.
-    /// `sparse[k][i]` = index in euler with minimum depth in `[i, i + 2^k - 1]`
+    /// Minimum first visit in each block of 2^k consecutive tour positions.
     sparse: Vec<Vec<usize>>,
 }
 
@@ -83,12 +80,25 @@ impl LcaTable {
         let n = tree.nodes.len();
         assert!(n > 0, "Cannot build LCA table for empty tree");
 
-        let (euler, euler_depth, first) = Self::euler_tour(tree);
-        let sparse = Self::build_sparse_table(&euler_depth);
+        let (euler, first) = Self::euler_tour(tree);
 
-        LcaTable {
+        // Between the first visits to u and v, the tour visits their LCA
+        // and stays within its subtree. The LCA was discovered before every
+        // descendant, so a plain minimum of discovery positions suffices.
+        let mut sparse: Vec<Vec<usize>> = vec![euler.iter().map(|&v| first[v]).collect()];
+        let mut half = 1;
+        while 2 * half <= euler.len() {
+            let previous = sparse.last().unwrap();
+            let row = previous
+                .iter()
+                .zip(&previous[half..])
+                .map(|(&left, &right)| left.min(right))
+                .collect();
+            sparse.push(row);
+            half *= 2;
+        }
+        Self {
             euler,
-            euler_depth,
             first,
             sparse,
         }
@@ -99,148 +109,40 @@ impl LcaTable {
     /// # Panics
     ///
     /// Panics if `u` or `v` are not valid node indices for the tree this table was built from.
+    #[inline]
     pub fn lca(&self, u: usize, v: usize) -> usize {
-        if u == v {
-            return u;
-        }
-        let l = self.first[u].min(self.first[v]);
-        let r = self.first[u].max(self.first[v]);
-        let min_idx = self.rmq(l, r);
-        self.euler[min_idx]
+        let (a, b) = (self.first[u], self.first[v]);
+        let (start, end) = (a.min(b), a.max(b) + 1);
+        // Two possibly overlapping blocks cover [start, end).
+        let level = (end - start).ilog2() as usize;
+        let row = &self.sparse[level];
+        self.euler[row[start].min(row[end - (1 << level)])]
     }
 
-    /// Compute the Euler tour of the tree using iterative DFS.
-    ///
-    /// Returns `(euler_tour, euler_depths, first_occurrence)` where:
-    /// - `euler_tour[i]` is the node index at position i in the tour
-    /// - `euler_depths[i]` is the tree level (edges from root) at position i
-    /// - `first_occurrence[node]` is the first position of `node` in the tour
-    ///
-    /// The tour has length `2n - 1` for a tree with `n` nodes.
-    fn euler_tour(tree: &FlatTree) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    /// A valid tree visits each edge twice, once in each direction.
+    fn euler_tour(tree: &FlatTree) -> (Vec<usize>, Vec<usize>) {
         let n = tree.nodes.len();
-        let tour_len = 2 * n; // 2n-1 entries, allocate 2n for safety
-
-        let mut euler = Vec::with_capacity(tour_len);
-        let mut euler_depth = Vec::with_capacity(tour_len);
-        let mut first = vec![0usize; n];
-        let mut seen = vec![false; n];
-
-        // Stack of (node_idx, tree_level, phase)
-        // phase 0: entering node for the first time
-        // phase 1: returned from left subtree
-        // phase 2: returned from right subtree
-        let mut stack: Vec<(usize, usize, u8)> = Vec::with_capacity(tour_len);
-        stack.push((tree.root, 0, 0));
-
-        while let Some((node_idx, level, phase)) = stack.pop() {
-            let node = &tree.nodes[node_idx];
-
-            match phase {
-                0 => {
-                    // First visit: record in tour and first-occurrence
-                    if !seen[node_idx] {
-                        first[node_idx] = euler.len();
-                        seen[node_idx] = true;
-                    }
-                    euler.push(node_idx);
-                    euler_depth.push(level);
-
-                    // Schedule after-left continuation, then push left child
-                    stack.push((node_idx, level, 1));
-                    if let Some(left) = node.left_child {
-                        stack.push((left, level + 1, 0));
-                    }
+        let mut euler = Vec::with_capacity(2 * n - 1);
+        let mut first = vec![0; n];
+        let mut stack = vec![(tree.root, true)];
+        while let Some((idx, entering)) = stack.pop() {
+            if entering {
+                first[idx] = euler.len();
+                let node = &tree.nodes[idx];
+                // LIFO order visits the left child first and records the
+                // parent again on returning from each child.
+                if let Some(right) = node.right_child {
+                    stack.push((idx, false));
+                    stack.push((right, true));
                 }
-                1 => {
-                    // Returned from left child: re-add to tour if left child existed
-                    if node.left_child.is_some() {
-                        euler.push(node_idx);
-                        euler_depth.push(level);
-                    }
-
-                    // Schedule after-right continuation, then push right child
-                    stack.push((node_idx, level, 2));
-                    if let Some(right) = node.right_child {
-                        stack.push((right, level + 1, 0));
-                    }
+                if let Some(left) = node.left_child {
+                    stack.push((idx, false));
+                    stack.push((left, true));
                 }
-                2 => {
-                    // Returned from right child: re-add to tour if right child existed
-                    if node.right_child.is_some() {
-                        euler.push(node_idx);
-                        euler_depth.push(level);
-                    }
-                    // Done with this node
-                }
-                _ => unreachable!(),
             }
+            euler.push(idx);
         }
-
-        (euler, euler_depth, first)
-    }
-
-    /// Build a sparse table for range minimum queries on the depth array.
-    ///
-    /// `sparse[k][i]` = index in `depths` with minimum value in `[i, i + 2^k - 1]`.
-    fn build_sparse_table(depths: &[usize]) -> Vec<Vec<usize>> {
-        let m = depths.len();
-        if m == 0 {
-            return vec![];
-        }
-        if m == 1 {
-            return vec![vec![0]];
-        }
-
-        let max_k = Self::floor_log2(m) + 1;
-        let mut sparse = vec![vec![0usize; m]; max_k];
-
-        // Base case: each element is its own minimum
-        for (i, slot) in sparse[0].iter_mut().enumerate() {
-            *slot = i;
-        }
-
-        // Fill larger ranges by combining two halves
-        for k in 1..max_k {
-            let half = 1 << (k - 1);
-            let range_size = 1usize << k;
-            if range_size > m {
-                break;
-            }
-            for i in 0..=(m - range_size) {
-                let left = sparse[k - 1][i];
-                let right = sparse[k - 1][i + half];
-                sparse[k][i] = if depths[left] <= depths[right] {
-                    left
-                } else {
-                    right
-                };
-            }
-        }
-
-        sparse
-    }
-
-    /// Range minimum query: returns the index with minimum depth in `[l, r]`.
-    fn rmq(&self, l: usize, r: usize) -> usize {
-        if l == r {
-            return l;
-        }
-        let len = r - l + 1;
-        let k = Self::floor_log2(len);
-        let left = self.sparse[k][l];
-        let right = self.sparse[k][r + 1 - (1 << k)];
-        if self.euler_depth[left] <= self.euler_depth[right] {
-            left
-        } else {
-            right
-        }
-    }
-
-    /// Compute floor(log2(n)) using bit operations. Panics if n == 0.
-    fn floor_log2(n: usize) -> usize {
-        assert!(n > 0);
-        (usize::BITS - 1 - n.leading_zeros()) as usize
+        (euler, first)
     }
 }
 
