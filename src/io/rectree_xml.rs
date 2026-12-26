@@ -2,6 +2,7 @@
 
 use crate::error::RustreeError;
 use crate::node::rectree::Event;
+use crate::node::view::{GeneView, TreeView};
 use crate::node::{FlatTree, RecTree};
 use std::fmt::Write;
 
@@ -10,6 +11,10 @@ use std::fmt::Write;
 /// The species tree is taken from the first RecTree. All gene trees are written
 /// as separate `<recGeneTree>` sections, which thirdkind renders overlaid.
 pub fn multi_to_xml(rec_trees: &[&RecTree]) -> String {
+    write_trees(rec_trees)
+}
+
+pub(crate) fn write_trees(rec_trees: &[&impl GeneView]) -> String {
     if rec_trees.is_empty() {
         return String::new();
     }
@@ -17,9 +22,9 @@ pub fn multi_to_xml(rec_trees: &[&RecTree]) -> String {
     let first = rec_trees[0];
     let estimated_size = rec_trees
         .iter()
-        .map(|rt| rt.gene_tree.nodes.len() * 256)
+        .map(|rt| rt.genes().len() * 256)
         .sum::<usize>()
-        + first.species_tree.nodes.len() * 128
+        + first.species().nodes.len() * 128
         + 512;
     let mut xml = String::with_capacity(estimated_size);
     let mut indent = String::with_capacity(64);
@@ -33,13 +38,13 @@ pub fn multi_to_xml(rec_trees: &[&RecTree]) -> String {
 
     // Species tree (shared, from first RecTree)
     xml.push_str("<spTree>\n<phylogeny>\n");
-    first.write_species_clade(&mut xml, first.species_tree.root, &mut indent);
+    write_species_clade(first.species(), &mut xml, first.species().root, &mut indent);
     xml.push_str("</phylogeny>\n</spTree>\n");
 
     // Gene tree sections
     for rt in rec_trees {
         xml.push_str("<recGeneTree>\n<phylogeny rooted=\"true\">\n");
-        rt.write_gene_clade(&mut xml, rt.gene_tree.root, &mut indent);
+        write_gene_clade(*rt, &mut xml, rt.genes().root(), None, &mut indent);
         xml.push_str("</phylogeny>\n</recGeneTree>\n");
     }
 
@@ -57,124 +62,134 @@ impl RecTree {
     pub fn to_xml(&self) -> String {
         multi_to_xml(&[self])
     }
+}
 
-    /// Helper function to write a species tree clade to XML.
-    fn write_species_clade(&self, xml: &mut String, node_idx: usize, indent: &mut String) {
-        let node = &self.species_tree.nodes[node_idx];
+/// Helper function to write a species tree clade to XML.
+fn write_species_clade(species: &FlatTree, xml: &mut String, node_idx: usize, indent: &mut String) {
+    let node = &species.nodes[node_idx];
 
-        xml.push_str(indent);
-        xml.push_str("<clade>\n");
-        xml.push_str(indent);
-        xml.push_str("\t<name>");
-        if node.name.is_empty() {
-            xml.push_str("root");
-        } else {
-            xml.push_str(&node.name);
+    xml.push_str(indent);
+    xml.push_str("<clade>\n");
+    xml.push_str(indent);
+    xml.push_str("\t<name>");
+    if node.name.is_empty() {
+        xml.push_str("root");
+    } else {
+        xml.push_str(&node.name);
+    }
+    xml.push_str("</name>\n");
+    xml.push_str(indent);
+    xml.push_str("\t<branchLength>");
+    writeln!(xml, "{}</branchLength>", node.length).expect("writing to a String cannot fail");
+
+    if node.left_child.is_some() || node.right_child.is_some() {
+        indent.push('\t');
+        if let Some(left_idx) = node.left_child {
+            write_species_clade(species, xml, left_idx, indent);
         }
-        xml.push_str("</name>\n");
-        xml.push_str(indent);
-        xml.push_str("\t<branchLength>");
-        writeln!(xml, "{}</branchLength>", node.length).expect("writing to a String cannot fail");
-
-        if node.left_child.is_some() || node.right_child.is_some() {
-            indent.push('\t');
-            if let Some(left_idx) = node.left_child {
-                self.write_species_clade(xml, left_idx, indent);
-            }
-            if let Some(right_idx) = node.right_child {
-                self.write_species_clade(xml, right_idx, indent);
-            }
-
-            indent.pop();
+        if let Some(right_idx) = node.right_child {
+            write_species_clade(species, xml, right_idx, indent);
         }
+
+        indent.pop();
+    }
+    xml.push_str(indent);
+    xml.push_str("</clade>\n");
+}
+
+/// Helper function to write a gene tree clade to XML with reconciliation events.
+fn write_gene_clade(
+    tree: &impl GeneView,
+    xml: &mut String,
+    node_idx: usize,
+    parent: Option<usize>,
+    indent: &mut String,
+) {
+    let genes = tree.genes();
+    let (left, right) = genes.children(node_idx);
+    let species_idx_opt = tree.location(node_idx);
+    // Fallback to root species for unmapped nodes (e.g., after pruning).
+    // Thirdkind requires speciesLocation on every event.
+    let root_name = &tree.species().nodes[tree.species().root].name;
+    let fallback_name = if root_name.is_empty() {
+        "root"
+    } else {
+        root_name.as_str()
+    };
+    let species_name = species_idx_opt
+        .map(|idx| tree.species().nodes[idx].name.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(fallback_name);
+    let event = tree.event(node_idx);
+
+    xml.push_str(indent);
+    xml.push_str("<clade>\n");
+
+    // Node name
+    xml.push_str(indent);
+    xml.push_str("\t<name>");
+    match event {
+        Event::Loss => xml.push_str("loss"),
+        _ => genes.label(node_idx).append(xml),
+    }
+    xml.push_str("</name>\n");
+
+    xml.push_str(indent);
+    xml.push_str("\t<branchLength>");
+    writeln!(xml, "{}</branchLength>", genes.length(node_idx))
+        .expect("writing to a String cannot fail");
+
+    // Events section
+    xml.push_str(indent);
+    xml.push_str("\t<eventsRec>\n");
+
+    let recipient = parent.is_some_and(|parent| {
+        *tree.event(parent) == Event::Transfer
+            && matches!((species_idx_opt, tree.location(parent)), (Some(a), Some(b)) if a != b)
+    });
+    if recipient {
         xml.push_str(indent);
-        xml.push_str("</clade>\n");
+        xml.push_str("\t\t<transferBack destinationSpecies=\"");
+        xml.push_str(species_name);
+        xml.push_str("\"/>\n");
     }
 
-    /// Helper function to write a gene tree clade to XML with reconciliation events.
-    fn write_gene_clade(&self, xml: &mut String, node_idx: usize, indent: &mut String) {
-        let node = &self.gene_tree.nodes[node_idx];
-        let species_idx_opt = self.node_mapping[node_idx];
-        // Fallback to root species for unmapped nodes (e.g., after pruning).
-        // Thirdkind requires speciesLocation on every event.
-        let root_name = &self.species_tree.nodes[self.species_tree.root].name;
-        let fallback_name = if root_name.is_empty() {
-            "root"
-        } else {
-            root_name.as_str()
-        };
-        let species_name = species_idx_opt
-            .map(|idx| self.species_tree.nodes[idx].name.as_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or(fallback_name);
-        let event = &self.event_mapping[node_idx];
-
-        xml.push_str(indent);
-        xml.push_str("<clade>\n");
-
-        // Node name
-        xml.push_str(indent);
-        xml.push_str("\t<name>");
-        match event {
-            Event::Loss => xml.push_str("loss"),
-            _ => xml.push_str(&node.name),
+    let tag = match event {
+        Event::Speciation => Some("\t\t<speciation speciesLocation=\""),
+        Event::Duplication => Some("\t\t<duplication speciesLocation=\""),
+        Event::Transfer if left.is_some() && right.is_some() => {
+            Some("\t\t<branchingOut speciesLocation=\"")
         }
-        xml.push_str("</name>\n");
-
+        Event::Transfer => None,
+        Event::Loss => Some("\t\t<loss speciesLocation=\""),
+        Event::Leaf => Some("\t\t<leaf speciesLocation=\""),
+    };
+    if let Some(tag) = tag {
         xml.push_str(indent);
-        xml.push_str("\t<branchLength>");
-        writeln!(xml, "{}</branchLength>", node.length).expect("writing to a String cannot fail");
-
-        // Events section
-        xml.push_str(indent);
-        xml.push_str("\t<eventsRec>\n");
-
-        let recipient = node.parent.is_some_and(|parent| {
-            self.event_mapping[parent] == Event::Transfer
-                && matches!((species_idx_opt, self.node_mapping[parent]), (Some(a), Some(b)) if a != b)
-        });
-        if recipient {
-            xml.push_str(indent);
-            xml.push_str("\t\t<transferBack destinationSpecies=\"");
-            xml.push_str(species_name);
-            xml.push_str("\"/>\n");
-        }
-
-        let tag = match event {
-            Event::Speciation => Some("\t\t<speciation speciesLocation=\""),
-            Event::Duplication => Some("\t\t<duplication speciesLocation=\""),
-            Event::Transfer if node.left_child.is_some() && node.right_child.is_some() => {
-                Some("\t\t<branchingOut speciesLocation=\"")
-            }
-            Event::Transfer => None,
-            Event::Loss => Some("\t\t<loss speciesLocation=\""),
-            Event::Leaf => Some("\t\t<leaf speciesLocation=\""),
-        };
-        if let Some(tag) = tag {
-            xml.push_str(indent);
-            xml.push_str(tag);
-            xml.push_str(species_name);
-            xml.push_str("\"/>\n");
-        }
-
-        xml.push_str(indent);
-        xml.push_str("\t</eventsRec>\n");
-
-        if node.left_child.is_some() || node.right_child.is_some() {
-            indent.push('\t');
-            if let Some(left_idx) = node.left_child {
-                self.write_gene_clade(xml, left_idx, indent);
-            }
-            if let Some(right_idx) = node.right_child {
-                self.write_gene_clade(xml, right_idx, indent);
-            }
-
-            indent.pop();
-        }
-        xml.push_str(indent);
-        xml.push_str("</clade>\n");
+        xml.push_str(tag);
+        xml.push_str(species_name);
+        xml.push_str("\"/>\n");
     }
 
+    xml.push_str(indent);
+    xml.push_str("\t</eventsRec>\n");
+
+    if left.is_some() || right.is_some() {
+        indent.push('\t');
+        if let Some(left_idx) = left {
+            write_gene_clade(tree, xml, left_idx, Some(node_idx), indent);
+        }
+        if let Some(right_idx) = right {
+            write_gene_clade(tree, xml, right_idx, Some(node_idx), indent);
+        }
+
+        indent.pop();
+    }
+    xml.push_str(indent);
+    xml.push_str("</clade>\n");
+}
+
+impl RecTree {
     // ========================================================================
     // Parsing constructors
     // ========================================================================

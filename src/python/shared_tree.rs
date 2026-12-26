@@ -3,6 +3,7 @@
 //! tree never keeps the rest of the batch alive.
 
 use crate::dtl::DtlHistory;
+use crate::sampling::MarkedTree;
 use crate::{FlatTree, RecTree};
 use std::borrow::Borrow;
 use std::ops::Deref;
@@ -41,18 +42,57 @@ impl SharedTree {
         }))
     }
 
-    /// Serialize directly while the history is available. If another
-    /// thread has already taken it, wait for the full tree via Deref.
-    pub fn to_newick(&self) -> Result<String, crate::RustreeError> {
+    /// If another thread has already taken the history, the caller
+    /// falls back to the full tree via Deref after dropping the guard.
+    fn with_history<T>(&self, read: impl FnOnce(&DtlHistory) -> T) -> Option<T> {
         if let Storage::Simulated { history, tree, .. } = self.0.as_ref() {
             if tree.get().is_none() {
                 let guard = history.lock().expect("history lock poisoned");
-                if let Some(draw) = guard.as_ref() {
-                    return draw.to_newick();
-                }
+                return guard.as_ref().map(read);
             }
         }
-        self.gene_tree.to_newick()
+        None
+    }
+
+    pub fn to_newick(&self) -> Result<String, crate::RustreeError> {
+        self.with_history(DtlHistory::to_newick)
+            .unwrap_or_else(|| self.gene_tree.to_newick())
+    }
+
+    pub fn to_xml(&self) -> String {
+        self.with_history(DtlHistory::to_xml)
+            .unwrap_or_else(|| self.deref().to_xml())
+    }
+
+    pub fn extant_gene_names(&self) -> Vec<String> {
+        self.with_history(DtlHistory::extant_gene_names)
+            .unwrap_or_else(|| {
+                let tree = self.deref();
+                tree.gene_tree
+                    .nodes
+                    .iter()
+                    .zip(&tree.event_mapping)
+                    .filter(|(node, event)| {
+                        node.left_child.is_none()
+                            && node.right_child.is_none()
+                            && **event == crate::Event::Leaf
+                    })
+                    .map(|(node, _)| node.name.clone())
+                    .collect()
+            })
+    }
+
+    pub fn sample_extant_on(
+        &self,
+        species: &Arc<FlatTree>,
+        remap: Option<&[Option<usize>]>,
+    ) -> Option<RecTree> {
+        self.with_history(|h| h.sample_extant_on(Arc::clone(species), remap))
+            .unwrap_or_else(|| {
+                let tree = self.deref();
+                MarkedTree::extant_genes(&tree.gene_tree, &tree.event_mapping)
+                    .map(|selected| selected.reconcile(tree, Arc::clone(species), remap))
+            })
     }
 
     pub fn species(&self) -> &Arc<FlatTree> {
@@ -144,7 +184,7 @@ mod tests {
     use std::sync::Barrier;
 
     #[test]
-    fn newick_export_and_materialization_can_share_a_draw() {
+    fn exports_and_sampling_can_share_a_draw_with_materialization() {
         let mut rng = StdRng::seed_from_u64(42);
         let mut sp = simulate_bd_tree(100, 1., 0.3, &mut rng).unwrap();
         sp.nodes[0].name = "a_long_label_Δ".into();
@@ -168,6 +208,9 @@ mod tests {
             panic!()
         };
         let expected = shared.to_newick().unwrap();
+        let xml = shared.to_xml();
+        let names = shared.extant_gene_names();
+        let sampled = shared.sample_extant_on(shared.species(), None).unwrap();
         assert_eq!(shared.count_events(), counts);
         assert!(tree.get().is_none());
         let barrier = Barrier::new(4);
@@ -188,5 +231,10 @@ mod tests {
         assert!(history.lock().unwrap().is_none());
         assert!(std::ptr::eq(tree.get().unwrap(), &*shared));
         assert_eq!(shared.to_newick().unwrap(), expected);
+        assert_eq!(shared.to_xml(), xml);
+        assert_eq!(shared.extant_gene_names(), names);
+        let full = shared.sample_extant_on(shared.species(), None).unwrap();
+        assert_eq!(full.to_xml(), sampled.to_xml());
+        assert_eq!(full.transfer_recipient, sampled.transfer_recipient);
     }
 }

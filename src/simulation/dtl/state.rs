@@ -5,7 +5,9 @@
 use super::copies::Copies;
 use super::event::DTLEvent;
 use super::gillespie::DTLMode;
+use crate::node::view::Label;
 use crate::node::{Event, FlatNode, FlatTree, RecTree};
+mod view;
 use std::sync::Arc;
 
 pub(super) struct SimulationState<'a> {
@@ -172,63 +174,6 @@ impl DtlHistory {
         )
     }
 
-    /// Serialize the gene tree directly from the log. Like
-    /// [`FlatTree::to_newick`], this returns a fragment without a semicolon.
-    /// No named nodes or reconciliation vectors are allocated.
-    pub fn to_newick(&self) -> Result<String, crate::RustreeError> {
-        // A split creates consecutive children. The root (0) cannot
-        // itself be a child, so it doubles as the leaf sentinel.
-        struct Edge {
-            species: usize,
-            left: usize,
-            end: f64,
-        }
-        fn append(
-            edges: &[Edge],
-            id: usize,
-            start: f64,
-            species: &FlatTree,
-            out: &mut Vec<u8>,
-        ) -> Result<(), crate::RustreeError> {
-            let edge = &edges[id];
-            if edge.left != 0 {
-                out.push(b'(');
-                append(edges, edge.left, edge.end, species, out)?;
-                out.push(b',');
-                append(edges, edge.left + 1, edge.end, species, out)?;
-                out.push(b')');
-            }
-            out.extend_from_slice(species.nodes[edge.species].name.as_bytes());
-            out.push(b'_');
-            out.extend_from_slice(itoa::Buffer::new().format(id).as_bytes());
-            out.push(b':');
-            crate::newick::push_length_fixed6(out, edge.end - start)
-        }
-        let mut edges = Vec::with_capacity(self.nodes);
-        edges.push(Edge {
-            species: self.origin,
-            left: 0,
-            end: self.start,
-        });
-        for event in &self.events {
-            let (id, time, _, children) = Self::step(event, &self.species_tree);
-            edges[id].end = time;
-            if let Some(pair) = children {
-                edges[id].left = edges.len();
-                for species in pair {
-                    edges.push(Edge {
-                        species,
-                        left: 0,
-                        end: time,
-                    });
-                }
-            }
-        }
-        let mut out = Vec::with_capacity(self.nodes.saturating_mul(20));
-        append(&edges, 0, self.start, &self.species_tree, &mut out)?;
-        String::from_utf8(out).map_err(|e| crate::RustreeError::Tree(e.to_string()))
-    }
-
     /// The finished node, its end time and kind, and the species of
     /// the two new genes, if this event splits a lineage.
     #[inline]
@@ -339,13 +284,7 @@ impl DtlHistory {
 
 #[inline]
 fn new_node(tree: &FlatTree, sp: usize, id: usize, parent: Option<usize>, start: f64) -> FlatNode {
-    let prefix = &tree.nodes[sp].name;
-    let mut buffer = itoa::Buffer::new();
-    let suffix = buffer.format(id);
-    let mut name = String::with_capacity(prefix.len() + 1 + suffix.len());
-    name.push_str(prefix);
-    name.push('_');
-    name.push_str(suffix);
+    let name = Label::Simulated(&tree.nodes[sp].name, id).into_string();
     FlatNode {
         name,
         parent,

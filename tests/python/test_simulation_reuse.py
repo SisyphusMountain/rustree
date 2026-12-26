@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 import rustree
 
 
@@ -77,3 +78,35 @@ def test_tree_summaries_and_concurrent_exports_agree():
     assert exports == [sp.simulate_dtl(*rates, seed=13).to_xml()] * 16
     assert tree.num_extant() == len(tree.extant_gene_names())
     assert counts == tree.count_events()
+
+
+def test_pruning_and_exports_match_before_and_after_node_access():
+    sp = species()
+    for draw, extra in ((sp.simulate_dtl_batch, {"max_alive_copies": None}),
+                        (sp.simulate_dtl_per_species_batch, {})):
+        forest = draw(40, 0.1, 0.35, 0.4, transfer_alpha=2.0,
+                      replacement_transfer=0.8, seed=619, **extra)
+        # Keep the original trees lazy through every operation here.
+        sample = forest.sample_extant()
+        direct = []
+        for tree in forest:
+            names = tree.extant_gene_names()
+            pruned = tree.sample_extant().to_xml() if names else None
+            direct.append((names, tree.to_xml(), tree.to_newick(), pruned))
+
+        for tree, (names, xml, newick, pruned) in zip(forest, direct):
+            if names:
+                tree.find_node_index(names[0])
+            else:
+                # Name lookup forces construction even when the tree is lost.
+                with pytest.raises(ValueError):
+                    tree.find_node_index("absent")
+            assert tree.extant_gene_names() == names
+            assert tree.to_xml() == xml
+            assert tree.to_newick() == newick
+            if names:
+                assert tree.sample_extant().to_xml() == pruned
+
+        expected = forest.sample_extant()
+        assert sample.family_names == expected.family_names
+        assert [t.to_xml() for t in sample] == [t.to_xml() for t in expected]

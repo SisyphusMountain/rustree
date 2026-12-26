@@ -149,12 +149,11 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
     ///
     /// Files are named `gene_0000.xml`, `gene_0001.xml`, etc.
     /// Creates the directory if it doesn't exist.
-    pub fn save_xml(self, dir: &str) -> Result<(), RustreeError> {
+    pub fn save_xml(mut self, dir: &str) -> Result<(), RustreeError> {
         std::fs::create_dir_all(dir)?;
         let width = digit_width(self.n_simulations);
-        for (i, result) in self.enumerate() {
-            let (rec_tree, _events) = result?;
-            let xml = rec_tree.to_xml();
+        for (i, result) in std::iter::from_fn(|| self.next_history()).enumerate() {
+            let xml = result?.to_xml();
             let path = format!("{}/gene_{:0>width$}.xml", dir, i, width = width);
             std::fs::write(&path, &xml)?;
         }

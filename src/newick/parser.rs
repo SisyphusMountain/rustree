@@ -1,6 +1,7 @@
 //! Reading Newick-formatted strings into trees, and writing trees back out as
 //! Newick. The grammar itself lives in `newick.pest`.
 use crate::error::RustreeError;
+use crate::node::view::TreeView;
 use crate::node::{FlatTree, Node};
 use std::io::Write;
 
@@ -165,7 +166,7 @@ impl FlatTree {
     /// lengths are rendered with six digits after the decimal point, and the
     /// terminating semicolon is left to callers that need a complete Newick record.
     pub fn to_newick(&self) -> Result<String, RustreeError> {
-        let out = self.to_newick_bytes()?;
+        let out = newick_bytes(self)?;
         String::from_utf8(out).map_err(|e| {
             RustreeError::Tree(format!("Newick output contained invalid UTF-8: {}", e))
         })
@@ -177,20 +178,16 @@ impl FlatTree {
     /// trailing semicolon. Callers that save complete `.nwk` files should append
     /// `;` after this method succeeds.
     pub fn write_newick<W: Write>(&self, writer: &mut W) -> Result<(), RustreeError> {
-        let out = self.to_newick_bytes()?;
+        let out = newick_bytes(self)?;
         writer.write_all(&out)?;
         Ok(())
     }
+}
 
-    fn to_newick_bytes(&self) -> Result<Vec<u8>, RustreeError> {
-        let mut out = Vec::with_capacity(self.estimated_newick_capacity());
-        write_flat_newick_vec_recursive(self, self.root, 0, &mut out)?;
-        Ok(out)
-    }
-
-    fn estimated_newick_capacity(&self) -> usize {
-        self.nodes.len().saturating_mul(20)
-    }
+pub(crate) fn newick_bytes(tree: &impl TreeView) -> Result<Vec<u8>, RustreeError> {
+    let mut out = Vec::with_capacity(tree.len().saturating_mul(20));
+    write_flat_newick_vec_recursive(tree, tree.root(), 0, &mut out)?;
+    Ok(out)
 }
 
 fn node_to_newick_recursive(
@@ -221,19 +218,19 @@ fn node_to_newick_recursive(
 }
 
 fn write_flat_newick_vec_recursive(
-    tree: &FlatTree,
+    tree: &impl TreeView,
     index: usize,
     display_index: usize,
     out: &mut Vec<u8>,
 ) -> Result<(), RustreeError> {
-    let node = tree.nodes.get(index).ok_or_else(|| {
-        RustreeError::Index(format!(
+    if index >= tree.len() {
+        return Err(RustreeError::Index(format!(
             "Node index {} is out of bounds for Newick serialization",
             index
-        ))
-    })?;
+        )));
+    }
 
-    match (node.left_child, node.right_child) {
+    match tree.children(index) {
         (Some(left_child), Some(right_child)) => {
             out.push(b'(');
             write_flat_newick_vec_recursive(tree, left_child, display_index + 1, out)?;
@@ -246,16 +243,17 @@ fn write_flat_newick_vec_recursive(
             return Err(RustreeError::Tree(format!(
                 "Single-child node detected: node '{}' (index {}) has only one child. \
              Only binary trees (with 0 or 2 children per node) are supported.",
-                node.name, display_index
+                tree.label(index).into_string(),
+                display_index
             )))
         }
     }
-    out.extend_from_slice(node.name.as_bytes());
+    tree.label(index).append_bytes(out);
     out.push(b':');
-    push_length_fixed6(out, node.length)
+    push_length_fixed6(out, tree.length(index))
 }
 
-pub(crate) fn push_length_fixed6(out: &mut Vec<u8>, length: f64) -> Result<(), RustreeError> {
+fn push_length_fixed6(out: &mut Vec<u8>, length: f64) -> Result<(), RustreeError> {
     if !push_length_fixed6_fast(out, length) {
         write!(out, "{:.6}", length)?;
     }

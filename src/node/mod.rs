@@ -12,6 +12,7 @@ pub mod gene_forest;
 mod iter;
 pub mod rectree;
 mod traits;
+pub(crate) mod view;
 
 // Re-export iterator types
 pub use iter::{advance_flat_tree, FlatTreeIndexIter, FlatTreeIter, FlatTreeState, NodeIter};

@@ -263,22 +263,33 @@ impl<T: Borrow<RecTree>> GeneForest<T> {
     /// For each gene tree, keeps only leaf nodes whose event is `Event::Leaf`
     /// (i.e., extant genes). Gene trees with zero extant leaves are dropped.
     pub fn sample_extant(&self) -> Result<GeneForest, String> {
+        Ok(self.sample_extant_with(|source, species| {
+            let rt = source.borrow();
+            MarkedTree::extant_genes(&rt.gene_tree, &rt.event_mapping)
+                .map(|selected| selected.reconcile(rt, Arc::clone(species), None))
+        }))
+    }
+
+    pub(crate) fn sample_extant_with(
+        &self,
+        sample: impl Fn(&T, &Arc<FlatTree>) -> Option<RecTree>,
+    ) -> GeneForest {
         let shared_species = Arc::clone(&self.species_tree);
         let mut sampled_trees = Vec::with_capacity(self.gene_trees.len());
         let mut family_names = Vec::with_capacity(self.gene_trees.len());
 
-        for (idx, rt) in self.iter().enumerate() {
-            if let Some(selected) = MarkedTree::extant_genes(&rt.gene_tree, &rt.event_mapping) {
-                sampled_trees.push(selected.reconcile(rt, Arc::clone(&shared_species), None));
+        for (idx, rt) in self.gene_trees.iter().enumerate() {
+            if let Some(tree) = sample(rt, &shared_species) {
+                sampled_trees.push(tree);
                 family_names.push(self.family_name(idx));
             }
         }
 
-        Ok(GeneForest {
+        GeneForest {
             species_tree: shared_species,
             gene_trees: sampled_trees,
             family_names,
-        })
+        }
     }
 }
 

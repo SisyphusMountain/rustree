@@ -154,12 +154,12 @@ impl PyGeneForest {
     ///
     /// Keeps only gene tree leaves whose event is Leaf (i.e., extant genes).
     /// Gene trees with zero extant leaves are dropped.
-    fn sample_extant(&self) -> PyResult<PyGeneForest> {
-        let sampled = self
-            .forest
-            .sample_extant()
-            .map_err(|e| PyValueError::new_err(format!("Failed to sample extant: {}", e)))?;
-        Ok(sampled.into())
+    fn sample_extant(&self, py: Python<'_>) -> PyGeneForest {
+        py.detach(|| {
+            self.forest
+                .sample_extant_with(|tree, species| tree.sample_extant_on(species, None))
+                .into()
+        })
     }
 
     /// Prune the forest to match a target species tree.

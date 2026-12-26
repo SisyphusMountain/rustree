@@ -99,18 +99,7 @@ impl PyGeneTree {
 
     /// Get names of extant genes (genes that survived to present).
     fn extant_gene_names(&self) -> Vec<String> {
-        self.rec_tree
-            .gene_tree
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(i, n)| {
-                n.left_child.is_none()
-                    && n.right_child.is_none()
-                    && self.rec_tree.event_mapping[*i] == Event::Leaf
-            })
-            .map(|(_, n)| n.name.clone())
-            .collect()
+        self.rec_tree.extant_gene_names()
     }
 
     /// Sample the gene tree by keeping only genes from extant species.
@@ -118,9 +107,10 @@ impl PyGeneTree {
     /// Returns a new gene tree containing only the induced subtree of extant genes.
     /// Raises ValueError if all genes are lost.
     fn sample_extant(&self) -> PyResult<PyGeneTree> {
-        let source = &*self.rec_tree;
-        let selected = MarkedTree::extant_genes(&source.gene_tree, &source.event_mapping)
-            .ok_or_else(|| PyValueError::new_err("No extant genes to sample"))?;
+        if self.rec_tree.num_extant() == 0 {
+            return Err(PyValueError::new_err("No extant genes to sample"));
+        }
+        let species = self.rec_tree.species();
 
         // Also prune the species tree to extant-only and get species_old_to_new mapping.
         // This ensures the returned gene tree's node_mapping references the pruned species tree,
@@ -128,13 +118,7 @@ impl PyGeneTree {
         // A species tree without birth-death annotations (from parse_species_tree) does not say
         // which lineages are extinct, so it cannot be pruned to extant species (as
         // SpeciesTree.sample_extant refuses it).
-        if self
-            .rec_tree
-            .species_tree
-            .nodes
-            .iter()
-            .all(|n| n.bd_event.is_none())
-        {
+        if species.nodes.iter().all(|n| n.bd_event.is_none()) {
             return Err(PyValueError::new_err(
                 "sample_extant needs a species tree with birth-death annotations (from \
                  simulate_species_tree); this gene tree was simulated on one without them \
@@ -143,21 +127,19 @@ impl PyGeneTree {
                  sample_by_species_names(species_tree.leaf_names()) instead.",
             ));
         }
-        let (sampled_species_tree, species_old_to_new) =
-            extract_extant_subtree(&self.rec_tree.species_tree).ok_or_else(|| {
+        let (sampled_species_tree, species_old_to_new) = extract_extant_subtree(species)
+            .ok_or_else(|| {
                 PyValueError::new_err(
                     "No extant species found in the species tree: every lineage went extinct",
                 )
             })?;
 
+        let sampled = self
+            .rec_tree
+            .sample_extant_on(&Arc::new(sampled_species_tree), Some(&species_old_to_new))
+            .ok_or_else(|| PyValueError::new_err("No extant genes to sample"))?;
         Ok(PyGeneTree {
-            rec_tree: selected
-                .reconcile(
-                    source,
-                    Arc::new(sampled_species_tree),
-                    Some(&species_old_to_new),
-                )
-                .into(),
+            rec_tree: sampled.into(),
         })
     }
 
