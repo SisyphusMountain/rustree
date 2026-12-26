@@ -106,9 +106,7 @@ fn simulate_species_tree(
 
     let tree = simulate_bd_tree(n, lambda_, mu, &mut rng).map_err(PyValueError::new_err)?;
 
-    Ok(PySpeciesTree {
-        tree: Arc::new(tree),
-    })
+    Ok(PySpeciesTree::from_arc(Arc::new(tree)))
 }
 
 /// Parse a Newick string or file into a species tree.
@@ -136,9 +134,7 @@ pub(crate) fn parse_species_tree(newick_str: &str) -> PyResult<PySpeciesTree> {
     root.assign_depths(0.0);
     let tree = root.to_flat_tree();
 
-    Ok(PySpeciesTree {
-        tree: Arc::new(tree),
-    })
+    Ok(PySpeciesTree::from_arc(Arc::new(tree)))
 }
 
 /// Parse a RecPhyloXML file into a gene tree with reconciliation information.

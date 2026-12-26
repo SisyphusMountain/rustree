@@ -6,15 +6,11 @@ use pyo3::prelude::*;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use crate::dtl::{
-    prepare_simulation, simulate_dtl_iter_with_config, simulate_dtl_per_species,
-    simulate_dtl_per_species_batch, BranchDTLRates, DTLConfig, DTLEvent, NearTransfers,
-    PreparedDtlSimulation,
-};
+use crate::dtl::{run_prepared, DTLConfig, PreparedDtlSimulation};
 use crate::error::RustreeError;
-use crate::node::{FlatTree, RecTree};
+use crate::node::FlatTree;
 use crate::sampling::{
     extract_extant_subtree, extract_induced_subtree_by_names, find_leaf_indices_by_names,
     mark_nodes_postorder, NodeMark,
@@ -28,134 +24,15 @@ use super::{
     init_rng, is_leaf, parse_distance_type, validate_dtl_rates, validate_replacement_transfer,
 };
 
-fn make_branch_rates(
-    lambda_d: Vec<f64>,
-    lambda_t: Vec<f64>,
-    lambda_l: Vec<f64>,
-    origination_probability: Vec<f64>,
-) -> PyResult<BranchDTLRates> {
-    BranchDTLRates::new(lambda_d, lambda_t, lambda_l, origination_probability)
-        .map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-/// Configuration with a second kind of transfer when the three `near_transfer_*` values are given.
-fn make_config(
-    rates: [f64; 3],
-    transfer_alpha: Option<f64>,
-    replacement_transfer: Option<f64>,
-    near: [Option<f64>; 3],
-) -> PyResult<DTLConfig> {
-    let [d, t, l] = rates;
-    let config = DTLConfig::new(d, t, l, transfer_alpha, replacement_transfer);
-    match near {
-        [None, None, None] => config,
-        [Some(rate), Some(alpha), Some(replacement)] => config.and_then(|config| {
-            config.with_near_transfers(NearTransfers {
-                rate,
-                alpha,
-                replacement,
-            })
-        }),
-        _ => {
-            return Err(PyValueError::new_err(
-                "give all three of near_transfer_rate, near_transfer_alpha and \
-                 near_transfer_replacement, or none",
-            ))
-        }
-    }
-    .map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-/// A rate of a batch: one number for all gene trees, or one value per gene tree.
-#[derive(FromPyObject)]
-enum BatchRate {
-    Shared(f64),
-    PerTree(Vec<f64>),
-}
-
-impl BatchRate {
-    /// One value for each of the `n` gene trees.
-    fn per_tree(self, name: &str, n: usize) -> PyResult<Vec<f64>> {
-        match self {
-            BatchRate::Shared(rate) => Ok(vec![rate; n]),
-            BatchRate::PerTree(rates) if rates.len() == n => Ok(rates),
-            BatchRate::PerTree(rates) => Err(PyValueError::new_err(format!(
-                "{name} has {} values for {n} gene trees",
-                rates.len()
-            ))),
-        }
-    }
-}
+mod simulation;
+use simulation::{make_branch_rates, make_config, BatchRate};
 
 /// A species tree simulated under the birth-death process.
 #[pyclass(name = "SpeciesTree", from_py_object)]
 #[derive(Clone)]
 pub struct PySpeciesTree {
     pub(crate) tree: Arc<FlatTree>,
-}
-
-/// Plumbing shared by the twelve `simulate_dtl*` methods below.
-///
-/// Those twelve are all genuinely distinct entry points -- one rate set or one
-/// per branch, per-gene-copy or per-species, one tree or a batch or a lazy
-/// iterator -- so they stay separate in the Python API. What they should not
-/// each repeat is the bookkeeping that follows the simulation, which is
-/// identical every time: re-attach the shared species tree and hand back the
-/// right wrapper type.
-impl PySpeciesTree {
-    /// Attach this species tree and its events to one simulated gene tree.
-    fn wrap_gene_tree(&self, mut rec_tree: RecTree, events: Vec<DTLEvent>) -> PyGeneTree {
-        rec_tree.species_tree = Arc::clone(&self.tree);
-        rec_tree.set_dtl_events(events);
-        PyGeneTree { rec_tree }
-    }
-
-    /// Attach this species tree and their events to a batch of simulated gene trees.
-    fn wrap_gene_forest(
-        &self,
-        rec_trees: Vec<RecTree>,
-        all_events: Vec<Vec<DTLEvent>>,
-        abandoned_draws: Vec<usize>,
-    ) -> PyGeneForest {
-        let gene_trees: Vec<RecTree> = rec_trees
-            .into_iter()
-            .zip(all_events)
-            .map(|(mut rec_tree, events)| {
-                rec_tree.species_tree = Arc::clone(&self.tree);
-                rec_tree.set_dtl_events(events);
-                rec_tree
-            })
-            .collect();
-
-        PyGeneForest {
-            forest: crate::node::gene_forest::GeneForest::from_rec_trees(
-                Arc::clone(&self.tree),
-                gene_trees,
-            ),
-            abandoned_draws,
-        }
-    }
-
-    /// Build the lazy iterator from a prepared simulation.
-    fn wrap_sim_iter(
-        &self,
-        prepared: Arc<PreparedDtlSimulation>,
-        config: DTLConfig,
-        n: usize,
-        require_extant: bool,
-        mode: DTLMode,
-        seed: Option<u64>,
-    ) -> PyDtlSimIter {
-        PyDtlSimIter {
-            prepared,
-            config,
-            n_simulations: n,
-            require_extant,
-            mode,
-            rng: init_rng(seed),
-            completed: 0,
-        }
-    }
+    prepared: OnceLock<Arc<PreparedDtlSimulation>>,
 }
 
 #[pymethods]
@@ -387,9 +264,7 @@ impl PySpeciesTree {
                 "Failed to extract induced subtree (no matching leaves found or subtree extraction failed)"
             ))?;
 
-        Ok(PySpeciesTree {
-            tree: Arc::new(induced_tree),
-        })
+        Ok(PySpeciesTree::from_arc(Arc::new(induced_tree)))
     }
 
     /// Extract only extant species from the tree (remove extinct lineages).
@@ -402,9 +277,7 @@ impl PySpeciesTree {
             )
         })?;
 
-        Ok(PySpeciesTree {
-            tree: Arc::new(extant_tree),
-        })
+        Ok(PySpeciesTree::from_arc(Arc::new(extant_tree)))
     }
 
     /// Save the species tree to a Newick file.
@@ -768,19 +641,7 @@ impl PySpeciesTree {
                 near_transfer_replacement,
             ],
         )?;
-        let mut rng = init_rng(seed);
-        let (rec_tree, events) = simulate_dtl_iter_with_config(
-            &self.tree,
-            self.tree.root,
-            config,
-            1,
-            require_extant,
-            &mut rng,
-        )
-        .and_then(|trees| trees.single())
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_gene_tree(rec_tree, events))
+        self.draw_one(DTLMode::PerGene, config, require_extant, seed)
     }
 
     /// Simulate multiple gene trees efficiently with shared pre-computed data.
@@ -796,6 +657,7 @@ impl PySpeciesTree {
     #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, max_alive_copies, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None, near_transfer_rate=None, near_transfer_alpha=None, near_transfer_replacement=None))]
     fn simulate_dtl_batch(
         &self,
+        py: Python<'_>,
         n: usize,
         lambda_d: BatchRate,
         lambda_t: BatchRate,
@@ -814,13 +676,19 @@ impl PySpeciesTree {
                 "max_alive_copies cannot be combined with require_extant=True",
             ));
         }
-        let to_py = |e: RustreeError| PyValueError::new_err(e.to_string());
-        let d = lambda_d.per_tree("lambda_d", n)?;
-        let t = lambda_t.per_tree("lambda_t", n)?;
-        let l = lambda_l.per_tree("lambda_l", n)?;
-        let rates = (0..n).map(|i| [d[i], t[i], l[i]]).collect();
+        let (shared, rates) = match (lambda_d, lambda_t, lambda_l) {
+            (BatchRate::Shared(d), BatchRate::Shared(t), BatchRate::Shared(l)) if n > 0 => {
+                ([d, t, l], None)
+            }
+            (d, t, l) => {
+                let d = d.per_tree("lambda_d", n)?;
+                let t = t.per_tree("lambda_t", n)?;
+                let l = l.per_tree("lambda_l", n)?;
+                ([0.; 3], Some((0..n).map(|i| [d[i], t[i], l[i]]).collect()))
+            }
+        };
         let config = make_config(
-            [0.0; 3],
+            shared,
             transfer_alpha,
             replacement_transfer,
             [
@@ -829,25 +697,16 @@ impl PySpeciesTree {
                 near_transfer_replacement,
             ],
         )?;
-        let mut rng = init_rng(seed);
-        let trees = simulate_dtl_iter_with_config(
-            &self.tree,
-            self.tree.root,
+        self.draw_batch(
+            py,
+            DTLMode::PerGene,
             config,
             n,
             require_extant,
-            &mut rng,
+            seed,
+            rates,
+            max_alive_copies,
         )
-        .and_then(|trees| trees.with_family_rates(rates))
-        .map_err(to_py)?;
-        let (rec_trees, all_events, abandoned) = match max_alive_copies {
-            Some(ceiling) => trees.collect_with_ceiling(ceiling).map_err(to_py)?,
-            None => {
-                let (rec_trees, all_events) = trees.collect_all().map_err(to_py)?;
-                (rec_trees, all_events, Vec::new())
-            }
-        };
-        Ok(self.wrap_gene_forest(rec_trees, all_events, abandoned))
     }
 
     /// Simulate one gene tree per seed on `n_threads` threads, under the per-gene-copy model
@@ -880,26 +739,24 @@ impl PySpeciesTree {
             replacement_transfer,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let tree = Arc::clone(&self.tree);
-        let origin_species = tree.root;
-        let simulate = if per_species {
-            crate::dtl::simulate_dtl_per_species_batch_parallel
+        let mode = if per_species {
+            DTLMode::PerSpecies
         } else {
-            crate::dtl::simulate_dtl_batch_parallel
+            DTLMode::PerGene
         };
-        let (rec_trees, all_events, abandoned) = py
-            .detach(|| {
-                simulate(
-                    &tree,
-                    origin_species,
-                    config,
-                    &seeds,
-                    max_alive_copies,
-                    n_threads,
-                )
-            })
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(self.wrap_gene_forest(rec_trees, all_events, abandoned))
+        let prepared = self.prepare(mode, &config)?;
+        py.detach(|| {
+            let (trees, events, abandoned) = run_prepared(
+                mode,
+                &prepared,
+                &config,
+                &seeds,
+                max_alive_copies,
+                n_threads,
+            )?;
+            Ok(self.wrap_gene_forest(trees, events, abandoned))
+        })
+        .map_err(|e: RustreeError| PyValueError::new_err(e.to_string()))
     }
 
     /// Simulate a gene tree using full branch-specific DTL rates and origination probabilities.
@@ -921,25 +778,17 @@ impl PySpeciesTree {
         validate_replacement_transfer(replacement_transfer)?;
         let branch_rates =
             make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let mut rng = init_rng(seed);
-
-        let (rec_tree, events) = crate::dtl::simulate_dtl_with_branch_rates(
-            &self.tree,
-            branch_rates,
-            transfer_alpha,
-            replacement_transfer,
-            require_extant,
-            &mut rng,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_gene_tree(rec_tree, events))
+        let config =
+            DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.draw_one(DTLMode::PerGene, config, require_extant, seed)
     }
 
     /// Simulate multiple gene trees using full branch-specific DTL rates.
     #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
     fn simulate_dtl_batch_with_branch_rates(
         &self,
+        py: Python<'_>,
         n: usize,
         lambda_d: Vec<f64>,
         lambda_t: Vec<f64>,
@@ -953,20 +802,19 @@ impl PySpeciesTree {
         validate_replacement_transfer(replacement_transfer)?;
         let branch_rates =
             make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let mut rng = init_rng(seed);
-
-        let (rec_trees, all_events) = crate::dtl::simulate_dtl_batch_with_branch_rates(
-            &self.tree,
-            branch_rates,
-            transfer_alpha,
-            replacement_transfer,
+        let config =
+            DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.draw_batch(
+            py,
+            DTLMode::PerGene,
+            config,
             n,
             require_extant,
-            &mut rng,
+            seed,
+            None,
+            None,
         )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_gene_forest(rec_trees, all_events, Vec::new()))
     }
 
     /// Simulate a gene tree using the Zombi-style per-species DTL model.
@@ -983,28 +831,22 @@ impl PySpeciesTree {
     ) -> PyResult<PyGeneTree> {
         validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
         validate_replacement_transfer(replacement_transfer)?;
-        let mut rng = init_rng(seed);
-        let origin_species = self.tree.root;
-        let (rec_tree, events) = simulate_dtl_per_species(
-            &self.tree,
-            origin_species,
+        let config = DTLConfig::new(
             lambda_d,
             lambda_t,
             lambda_l,
             transfer_alpha,
             replacement_transfer,
-            require_extant,
-            &mut rng,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_gene_tree(rec_tree, events))
+        self.draw_one(DTLMode::PerSpecies, config, require_extant, seed)
     }
 
     /// Simulate multiple gene trees using the Zombi-style per-species DTL model.
     #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
     fn simulate_dtl_per_species_batch(
         &self,
+        py: Python<'_>,
         n: usize,
         lambda_d: f64,
         lambda_t: f64,
@@ -1016,23 +858,24 @@ impl PySpeciesTree {
     ) -> PyResult<PyGeneForest> {
         validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
         validate_replacement_transfer(replacement_transfer)?;
-        let mut rng = init_rng(seed);
-        let origin_species = self.tree.root;
-        let (rec_trees, all_events) = simulate_dtl_per_species_batch(
-            &self.tree,
-            origin_species,
+        let config = DTLConfig::new(
             lambda_d,
             lambda_t,
             lambda_l,
             transfer_alpha,
             replacement_transfer,
-            n,
-            require_extant,
-            &mut rng,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_gene_forest(rec_trees, all_events, Vec::new()))
+        self.draw_batch(
+            py,
+            DTLMode::PerSpecies,
+            config,
+            n,
+            require_extant,
+            seed,
+            None,
+            None,
+        )
     }
 
     /// Simulate a gene tree using the per-species model with full branch-specific rates.
@@ -1051,25 +894,17 @@ impl PySpeciesTree {
         validate_replacement_transfer(replacement_transfer)?;
         let branch_rates =
             make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let mut rng = init_rng(seed);
-
-        let (rec_tree, events) = crate::dtl::simulate_dtl_per_species_with_branch_rates(
-            &self.tree,
-            branch_rates,
-            transfer_alpha,
-            replacement_transfer,
-            require_extant,
-            &mut rng,
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_gene_tree(rec_tree, events))
+        let config =
+            DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.draw_one(DTLMode::PerSpecies, config, require_extant, seed)
     }
 
     /// Simulate multiple gene trees using the per-species model with full branch-specific rates.
     #[pyo3(signature = (n, lambda_d, lambda_t, lambda_l, origination_probability, transfer_alpha=None, replacement_transfer=None, require_extant=false, seed=None))]
     fn simulate_dtl_per_species_batch_with_branch_rates(
         &self,
+        py: Python<'_>,
         n: usize,
         lambda_d: Vec<f64>,
         lambda_t: Vec<f64>,
@@ -1083,20 +918,19 @@ impl PySpeciesTree {
         validate_replacement_transfer(replacement_transfer)?;
         let branch_rates =
             make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let mut rng = init_rng(seed);
-
-        let (rec_trees, all_events) = crate::dtl::simulate_dtl_per_species_batch_with_branch_rates(
-            &self.tree,
-            branch_rates,
-            transfer_alpha,
-            replacement_transfer,
+        let config =
+            DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.draw_batch(
+            py,
+            DTLMode::PerSpecies,
+            config,
             n,
             require_extant,
-            &mut rng,
+            seed,
+            None,
+            None,
         )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_gene_forest(rec_trees, all_events, Vec::new()))
     }
 
     /// Create a lazy iterator that generates gene trees one at a time (per-gene-copy model).
@@ -1115,7 +949,6 @@ impl PySpeciesTree {
         validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
         validate_replacement_transfer(replacement_transfer)?;
 
-        let origin_species = self.tree.root;
         let config = DTLConfig::new(
             lambda_d,
             lambda_t,
@@ -1124,10 +957,8 @@ impl PySpeciesTree {
             replacement_transfer,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(DTLMode::PerGene, &self.tree, origin_species, &config)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        Ok(self.wrap_sim_iter(prepared, config, n, require_extant, DTLMode::PerGene, seed))
+        self.wrap_sim_iter(config, n, require_extant, DTLMode::PerGene, seed)
     }
 
     /// Create a lazy per-gene-copy DTL iterator using full branch-specific rates.
@@ -1147,14 +978,11 @@ impl PySpeciesTree {
         validate_replacement_transfer(replacement_transfer)?;
         let branch_rates =
             make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let origin_species = self.tree.root;
         let config =
             DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(DTLMode::PerGene, &self.tree, origin_species, &config)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        Ok(self.wrap_sim_iter(prepared, config, n, require_extant, DTLMode::PerGene, seed))
+        self.wrap_sim_iter(config, n, require_extant, DTLMode::PerGene, seed)
     }
 
     /// Create a lazy iterator that generates gene trees one at a time (per-species model).
@@ -1173,7 +1001,6 @@ impl PySpeciesTree {
         validate_dtl_rates(lambda_d, lambda_t, lambda_l)?;
         validate_replacement_transfer(replacement_transfer)?;
 
-        let origin_species = self.tree.root;
         let config = DTLConfig::new(
             lambda_d,
             lambda_t,
@@ -1182,17 +1009,7 @@ impl PySpeciesTree {
             replacement_transfer,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(DTLMode::PerSpecies, &self.tree, origin_species, &config)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_sim_iter(
-            prepared,
-            config,
-            n,
-            require_extant,
-            DTLMode::PerSpecies,
-            seed,
-        ))
+        self.wrap_sim_iter(config, n, require_extant, DTLMode::PerSpecies, seed)
     }
 
     /// Create a lazy per-species DTL iterator using full branch-specific rates.
@@ -1212,21 +1029,10 @@ impl PySpeciesTree {
         validate_replacement_transfer(replacement_transfer)?;
         let branch_rates =
             make_branch_rates(lambda_d, lambda_t, lambda_l, origination_probability)?;
-        let origin_species = self.tree.root;
         let config =
             DTLConfig::with_branch_rates(branch_rates, transfer_alpha, replacement_transfer)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let prepared = prepare_simulation(DTLMode::PerSpecies, &self.tree, origin_species, &config)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-
-        Ok(self.wrap_sim_iter(
-            prepared,
-            config,
-            n,
-            require_extant,
-            DTLMode::PerSpecies,
-            seed,
-        ))
+        self.wrap_sim_iter(config, n, require_extant, DTLMode::PerSpecies, seed)
     }
 
     /// Compute all pairwise distances between nodes in the species tree.

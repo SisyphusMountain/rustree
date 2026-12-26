@@ -85,7 +85,9 @@ impl GeneForest {
             "family_names length must match the number of gene trees"
         );
         for rt in &mut gene_trees {
-            rt.species_tree = Arc::clone(&species_tree);
+            if !Arc::ptr_eq(&rt.species_tree, &species_tree) {
+                rt.species_tree = Arc::clone(&species_tree);
+            }
         }
         GeneForest {
             species_tree,

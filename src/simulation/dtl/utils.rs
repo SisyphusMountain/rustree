@@ -72,17 +72,27 @@ pub(crate) fn prepare_simulation(
     origin_species: usize,
     config: &DTLConfig,
 ) -> Result<Arc<PreparedDtlSimulation>, RustreeError> {
+    prepare_shared(mode, Arc::new(species_tree.clone()), origin_species, config)
+}
+
+/// Bindings already own the immutable species tree behind an Arc.
+pub(crate) fn prepare_shared(
+    mode: DTLMode,
+    species_tree: Arc<FlatTree>,
+    origin_species: usize,
+    config: &DTLConfig,
+) -> Result<Arc<PreparedDtlSimulation>, RustreeError> {
     const OPERATION: &str = "prepare_dtl_simulation";
 
     config.validate_for_tree(species_tree.nodes.len())?;
 
-    let species_events = generate_events_from_tree(species_tree)?;
+    let species_events = generate_events_from_tree(&species_tree)?;
 
     // Include possible origin start times in depths so stem periods are covered
     // by contemporaneity (make_subdivision only has node depths, not branch starts).
-    let origin_start_time = branch_start_time(species_tree, origin_species, OPERATION)?;
+    let origin_start_time = branch_start_time(&species_tree, origin_species, OPERATION)?;
     let branch_start_times = if config.uses_branch_rates() {
-        Some(precompute_branch_start_times(species_tree, OPERATION)?)
+        Some(precompute_branch_start_times(&species_tree, OPERATION)?)
     } else {
         None
     };
@@ -96,7 +106,7 @@ pub(crate) fn prepare_simulation(
     depths.sort_by(|a, b| a.total_cmp(b));
     depths.dedup();
 
-    let timeline = Timeline::new(species_tree, depths);
+    let timeline = Timeline::new(&species_tree, depths);
     let runtime = PreparedDtlRuntime::from_parts(
         origin_start_time,
         branch_start_times,
@@ -106,7 +116,7 @@ pub(crate) fn prepare_simulation(
     );
 
     Ok(Arc::new(PreparedDtlSimulation {
-        species_tree: Arc::new(species_tree.clone()),
+        species_tree,
         origin_species,
         species_events,
         timeline,

@@ -78,7 +78,7 @@ impl PyDtlSimIter {
         );
         Some(result.map(|(mut tree, events)| {
             self.completed += 1;
-            tree.set_dtl_events(events);
+            tree.attach_simulation(events);
             tree
         }))
     }

@@ -92,9 +92,7 @@ impl PyGeneForest {
     /// Get the species tree.
     #[getter]
     fn species_tree(&self) -> PySpeciesTree {
-        PySpeciesTree {
-            tree: Arc::clone(&self.forest.species_tree),
-        }
+        PySpeciesTree::from_arc(Arc::clone(&self.forest.species_tree))
     }
 
     /// Get all gene trees.

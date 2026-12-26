@@ -18,6 +18,8 @@ mod utils;
 use crate::error::RustreeError;
 
 pub use event::DTLEvent;
+#[cfg(feature = "python")]
+pub(crate) use parallel::run_prepared;
 pub use parallel::{
     simulate_dtl_batch_parallel, simulate_dtl_per_species_batch_parallel, BatchWithAbandoned,
 };
@@ -35,10 +37,8 @@ pub use per_species::{
 pub use stream::DtlSimIter;
 pub(crate) use utils::prepare_simulation;
 pub use utils::{count_events, count_extant_genes};
-// Only the Python binding names this type, to hand a prepared simulation to the
-// lazy iterator wrapper; without that feature the re-export would be unused.
 #[cfg(feature = "python")]
-pub(crate) use utils::PreparedDtlSimulation;
+pub(crate) use utils::{prepare_shared, PreparedDtlSimulation};
 
 const ORIGINATION_SUM_TOLERANCE: f64 = 1e-8;
 

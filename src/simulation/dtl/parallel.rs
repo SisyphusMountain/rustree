@@ -9,7 +9,7 @@ use rayon::prelude::*;
 
 use super::event::DTLEvent;
 use super::gillespie::{simulate_dtl_gillespie_until, DTLMode};
-use super::utils::prepare_simulation;
+use super::utils::{prepare_simulation, PreparedDtlSimulation};
 use super::DTLConfig;
 use crate::error::RustreeError;
 use crate::node::{FlatTree, RecTree};
@@ -71,6 +71,18 @@ fn run(
     max_alive_copies: Option<usize>,
     n_threads: usize,
 ) -> Result<BatchWithAbandoned, RustreeError> {
+    let prepared = prepare_simulation(mode, species_tree, origin_species, &config)?;
+    run_prepared(mode, &prepared, &config, seeds, max_alive_copies, n_threads)
+}
+
+pub(crate) fn run_prepared(
+    mode: DTLMode,
+    prepared: &PreparedDtlSimulation,
+    config: &DTLConfig,
+    seeds: &[u64],
+    max_alive_copies: Option<usize>,
+    n_threads: usize,
+) -> Result<BatchWithAbandoned, RustreeError> {
     if n_threads == 0 {
         return Err(RustreeError::Validation(
             "n_threads must be at least 1".to_string(),
@@ -81,10 +93,9 @@ fn run(
             "parallel batches are not implemented with per-branch rates".to_string(),
         ));
     }
-    let prepared = prepare_simulation(mode, species_tree, origin_species, &config)?;
     let draw = |&seed: &u64| {
         let mut rng = StdRng::seed_from_u64(seed);
-        simulate_dtl_gillespie_until(mode, &prepared, &config, max_alive_copies, &mut rng)
+        simulate_dtl_gillespie_until(mode, prepared, config, max_alive_copies, &mut rng)
     };
 
     // No thread pool startup or cross-thread deallocation for serial draws.

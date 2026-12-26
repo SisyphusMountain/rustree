@@ -55,6 +55,11 @@ pub struct RecTree {
 /// The recipient of every transfer in `events`, per gene node of a tree of `nodes` nodes (`RecTree::transfer_recipient`).
 fn recipients_of(events: &[DTLEvent], nodes: usize) -> Vec<Option<usize>> {
     let mut recipients = vec![None; nodes];
+    fill_recipients(events, &mut recipients);
+    recipients
+}
+
+fn fill_recipients(events: &[DTLEvent], recipients: &mut [Option<usize>]) {
     for event in events {
         if let DTLEvent::Transfer {
             gene_id,
@@ -65,7 +70,6 @@ fn recipients_of(events: &[DTLEvent], nodes: usize) -> Vec<Option<usize>> {
             recipients[*gene_id] = Some(*to_species);
         }
     }
-    recipients
 }
 
 fn validate_mappings(
@@ -201,6 +205,16 @@ impl RecTree {
     /// Sets `dtl_events`, and `transfer_recipient` from their transfers.
     pub fn set_dtl_events(&mut self, events: Vec<DTLEvent>) {
         self.transfer_recipient = recipients_of(&events, self.gene_tree.nodes.len());
+        self.dtl_events = Some(events);
+    }
+
+    /// Attach the log of a fresh simulation, whose recipient slots are
+    /// already initialized to None by try_new.
+    #[cfg(feature = "python")]
+    pub(crate) fn attach_simulation(&mut self, events: Vec<DTLEvent>) {
+        debug_assert!(self.dtl_events.is_none());
+        debug_assert!(self.transfer_recipient.iter().all(Option::is_none));
+        fill_recipients(&events, &mut self.transfer_recipient);
         self.dtl_events = Some(events);
     }
 
