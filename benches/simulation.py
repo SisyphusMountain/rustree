@@ -75,13 +75,17 @@ def workloads(n, threads, cases=None):
     if cases is None or "parse_newick" in cases:
         newick = sp.to_newick()
         yield "parse_newick", 1, lambda _: rustree.parse_species_tree(newick)
-    if cases and not {"sample_extant", "newick", "xml"}.intersection(cases):
+    if cases and not {"sample_extant", "newick", "xml", "dataframe", "transfers"}.intersection(cases):
         return
     tree = sp.simulate_dtl(*rates, require_extant=True, seed=42)
     tree.extant_gene_names()
     yield "sample_extant", 1, lambda _: tree.sample_extant()
     yield "newick", 1, lambda _: tree.to_newick()
     yield "xml", 1, lambda _: tree.to_xml()
+    # Keep pandas optional for the main benchmark.
+    if cases:
+        yield "dataframe", 1, lambda _: tree.to_csv()
+        yield "transfers", 1, lambda _: tree.transfers()
 
 
 def measure(run, calls, seconds):
@@ -100,7 +104,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", nargs="+", type=int, default=[100, 1000])
     parser.add_argument("--threads", type=int, default=1, help="0 skips parallel batches")
-    parser.add_argument("--cases", nargs="+", help="only run these workloads")
+    parser.add_argument("--cases", nargs="+", help="only run these workloads, including optional dataframe and transfers")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--seconds", type=float, default=0.2, help="minimum seconds per repeat")
     args = parser.parse_args()

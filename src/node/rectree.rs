@@ -20,6 +20,19 @@ pub enum Event {
     Leaf,
 }
 
+impl Event {
+    /// Event label used by the tabular exporters and language bindings.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Speciation => "Speciation",
+            Self::Duplication => "Duplication",
+            Self::Transfer => "Transfer",
+            Self::Loss => "Loss",
+            Self::Leaf => "Leaf",
+        }
+    }
+}
+
 /// Reconciled tree structure for DTL model.
 ///
 /// Represents a gene tree reconciled with a species tree, storing the mapping

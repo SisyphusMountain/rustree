@@ -17,7 +17,7 @@ use super::reconciliation::{PyMultiSampleComparison, PyReconciliationComparison}
 use super::{extract_extant_gene_tree, parse_distance_type};
 
 /// Convert RecTreeColumns to a pandas DataFrame.
-pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns) -> PyResult<Py<PyAny>> {
+pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns<&str>) -> PyResult<Py<PyAny>> {
     let pandas = super::import_pymodule(py, "pandas")?;
     let dict = pyo3::types::PyDict::new(py);
     dict.set_item("node_id", &cols.node_id)?;
@@ -569,7 +569,7 @@ impl PyGeneTree {
     /// A pandas DataFrame with the gene tree data.
     #[pyo3(signature = (filepath=None))]
     fn to_csv(&self, py: Python, filepath: Option<&str>) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.to_columns();
+        let cols = self.rec_tree.borrowed_columns(None);
 
         if let Some(path) = filepath {
             cols.save_csv(path)
@@ -581,7 +581,7 @@ impl PyGeneTree {
 
     /// Return a DataFrame of transfer events (subset of `to_csv()` where event == "Transfer").
     fn transfers(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.to_columns().filter_by_event("Transfer");
+        let cols = self.rec_tree.borrowed_columns(Some(Event::Transfer));
         columns_to_dataframe(py, &cols)
     }
 
@@ -603,14 +603,15 @@ impl PyGeneTree {
             .map(|(i, n)| (n.name.as_str(), i))
             .collect();
 
-        let cols = self.rec_tree.to_columns().filter_by_event("Transfer");
+        let cols = self.rec_tree.borrowed_columns(Some(Event::Transfer));
         let n = cols.species_node.len();
-        let mut donor_species: Vec<String> = Vec::with_capacity(n);
-        let mut recipient_species: Vec<String> = Vec::with_capacity(n);
+        let mut donor_species: Vec<&str> = Vec::with_capacity(n);
+        let mut recipient_species: Vec<&str> = Vec::with_capacity(n);
         let mut donor_clade: Vec<Py<PyAny>> = Vec::with_capacity(n);
         let mut recipient_clade: Vec<Py<PyAny>> = Vec::with_capacity(n);
 
-        let frozenset = |py: Python, name: &str| -> PyResult<Py<PyAny>> {
+        let mut cached = HashMap::<usize, Py<PyAny>>::new();
+        let mut frozenset = |py: Python, name: &str| -> PyResult<Py<PyAny>> {
             let &j = name_to_idx.get(name).ok_or_else(|| {
                 PyValueError::new_err(format!(
                     "transfer references species '{}', which is not a node of this \
@@ -618,23 +619,27 @@ impl PyGeneTree {
                     name
                 ))
             })?;
-            let members: Vec<&String> = clades[j].iter().collect();
-            Ok(pyo3::types::PyFrozenSet::new(py, members)?
+            if let Some(set) = cached.get(&j) {
+                return Ok(set.clone_ref(py));
+            }
+            let set = pyo3::types::PyFrozenSet::new(py, clades[j].iter())?
                 .into_any()
-                .unbind())
+                .unbind();
+            cached.insert(j, set.clone_ref(py));
+            Ok(set)
         };
 
         for i in 0..n {
-            let donor = cols.species_node[i].clone();
-            let left = &cols.species_node_left[i];
-            let right = &cols.species_node_right[i];
+            let donor = cols.species_node[i];
+            let left = cols.species_node_left[i];
+            let right = cols.species_node_right[i];
             // A transfer keeps exactly one copy on the donor species; the other
             // child is the recipient. Anything else is a malformed reconciliation
             // (e.g. a self-transfer where both copies stay on the donor) and is an
             // error rather than a silent guess.
-            let recipient = match (*left == donor, *right == donor) {
-                (true, false) => right.clone(),
-                (false, true) => left.clone(),
+            let recipient = match (left == donor, right == donor) {
+                (true, false) => right,
+                (false, true) => left,
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "malformed transfer in species '{}': exactly one child copy \
@@ -644,8 +649,8 @@ impl PyGeneTree {
                     )));
                 }
             };
-            donor_clade.push(frozenset(py, &donor)?);
-            recipient_clade.push(frozenset(py, &recipient)?);
+            donor_clade.push(frozenset(py, donor)?);
+            recipient_clade.push(frozenset(py, recipient)?);
             donor_species.push(donor);
             recipient_species.push(recipient);
         }
@@ -662,25 +667,25 @@ impl PyGeneTree {
 
     /// Return a DataFrame of duplication events (subset of `to_csv()` where event == "Duplication").
     fn duplications(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.to_columns().filter_by_event("Duplication");
+        let cols = self.rec_tree.borrowed_columns(Some(Event::Duplication));
         columns_to_dataframe(py, &cols)
     }
 
     /// Return a DataFrame of loss events (subset of `to_csv()` where event == "Loss").
     fn losses(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.to_columns().filter_by_event("Loss");
+        let cols = self.rec_tree.borrowed_columns(Some(Event::Loss));
         columns_to_dataframe(py, &cols)
     }
 
     /// Return a DataFrame of speciation events (subset of `to_csv()` where event == "Speciation").
     fn speciations(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.to_columns().filter_by_event("Speciation");
+        let cols = self.rec_tree.borrowed_columns(Some(Event::Speciation));
         columns_to_dataframe(py, &cols)
     }
 
     /// Return a DataFrame of leaf events (subset of `to_csv()` where event == "Leaf").
     fn leaves(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.to_columns().filter_by_event("Leaf");
+        let cols = self.rec_tree.borrowed_columns(Some(Event::Leaf));
         columns_to_dataframe(py, &cols)
     }
 

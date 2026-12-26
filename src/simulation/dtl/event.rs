@@ -1,6 +1,7 @@
 //! DTL Event type definition, and functions to export to CSV
 
 use crate::node::FlatTree;
+use std::borrow::Cow;
 
 /// Represents a DTL event during gene tree simulation
 #[derive(Clone, Debug)]
@@ -153,11 +154,11 @@ impl DTLEvent {
     }
 }
 
-fn csv_field(value: &str) -> String {
+fn csv_field(value: &str) -> Cow<'_, str> {
     if value.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
+        Cow::Owned(format!("\"{}\"", value.replace('"', "\"\"")))
     } else {
-        value.to_string()
+        Cow::Borrowed(value)
     }
 }
 
