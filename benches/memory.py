@@ -1,0 +1,47 @@
+"""Peak resident memory for a single Python simulation workload on Linux.
+
+Run each case in a fresh process. Output includes the interpreter, species
+tree and all the live families. Compare node counts as well as memory.
+"""
+
+import argparse
+import resource
+import sys
+
+import rustree
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", choices=["weighted", "counts", "full", "loss", "retry", "zero"])
+    case = parser.parse_args().case
+    if not sys.platform.startswith("linux"):
+        parser.error("this benchmark reports Linux ru_maxrss in KiB")
+
+    n = 2000 if case == "weighted" else 1000
+    sp = rustree.simulate_species_tree(n, 1.0, 0.3, seed=123)
+    if case == "weighted":
+        forest = [sp.simulate_dtl(0.0, 0.2, 0.1, transfer_alpha=2.0, require_extant=True, seed=42)]
+    elif case == "loss":
+        forest = sp.simulate_dtl_batch(5000, 0.0, 0.0, 20.0, None, seed=0)
+    elif case == "retry":
+        forest = sp.simulate_dtl_batch(200, 0.05, 0.05, 0.9, None, require_extant=True, seed=0)
+    elif case == "zero":
+        forest = sp.simulate_dtl_batch(500, 0.0, 0.0, 0.0, None, seed=42)
+    else:
+        forest = sp.simulate_dtl_batch(10, 0.2, 0.2, 0.1, None, seed=0)
+
+    if case in ("weighted", "full"):
+        for tree in forest:
+            tree.find_node_index(f"{sp.num_nodes() - 1}_0")
+    if case == "weighted":
+        forest[0].to_newick()
+    nodes = sum(tree.num_nodes() for tree in forest)
+    extant = sum(tree.num_extant() for tree in forest)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    print("case,species,families,nodes,extant,peak_kib")
+    print(case, n, len(forest), nodes, extant, peak, sep=",")
+
+
+if __name__ == "__main__":
+    main()
