@@ -82,32 +82,23 @@ fn run(
         ));
     }
     let prepared = prepare_simulation(species_tree, origin_species, &config)?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(n_threads)
-        .build()
-        .map_err(|e| RustreeError::Simulation(format!("cannot start {n_threads} threads: {e}")))?;
+    let draw = |&seed: &u64| {
+        let mut rng = StdRng::seed_from_u64(seed);
+        simulate_dtl_gillespie_until(mode, &prepared, &config, max_alive_copies, &mut rng)
+    };
 
-    type Outcome = Result<Option<(RecTree, Vec<DTLEvent>)>, RustreeError>;
-    let results: Vec<Outcome> = pool.install(|| {
-        seeds
-            .par_iter()
-            .map(|&seed| {
-                let mut rng = StdRng::seed_from_u64(seed);
-                simulate_dtl_gillespie_until(
-                    mode,
-                    &prepared.species_tree,
-                    &prepared.species_events,
-                    &prepared.depths,
-                    &prepared.contemporaneity,
-                    prepared.lca_depths.as_deref(),
-                    origin_species,
-                    &config,
-                    max_alive_copies,
-                    &mut rng,
-                )
-            })
-            .collect()
-    });
+    // No thread pool startup or cross-thread deallocation for serial draws.
+    let results: Vec<_> = if n_threads == 1 || seeds.len() <= 1 {
+        seeds.iter().map(draw).collect()
+    } else {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n_threads.min(seeds.len()))
+            .build()
+            .map_err(|e| {
+                RustreeError::Simulation(format!("cannot start {n_threads} threads: {e}"))
+            })?;
+        pool.install(|| seeds.par_iter().map(draw).collect())
+    };
 
     let mut trees = Vec::with_capacity(seeds.len());
     let mut all_events = Vec::with_capacity(seeds.len());

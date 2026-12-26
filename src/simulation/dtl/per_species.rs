@@ -86,13 +86,7 @@ pub fn simulate_dtl_per_species_iter_with_config<'a, R: Rng>(
 
     Ok(DtlSimIter::new(
         DTLMode::PerSpecies,
-        prepared.species_tree,
-        prepared.species_events,
-        prepared.depths,
-        prepared.contemporaneity,
-        prepared.lca_depths,
-        prepared.runtime,
-        origin_species,
+        prepared,
         config,
         n_simulations,
         require_extant,

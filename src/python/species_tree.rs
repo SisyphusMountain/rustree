@@ -139,8 +139,7 @@ impl PySpeciesTree {
     /// Build the lazy iterator from a prepared simulation.
     fn wrap_sim_iter(
         &self,
-        prepared: PreparedDtlSimulation,
-        origin_species: usize,
+        prepared: Arc<PreparedDtlSimulation>,
         config: DTLConfig,
         n: usize,
         require_extant: bool,
@@ -148,13 +147,7 @@ impl PySpeciesTree {
         seed: Option<u64>,
     ) -> PyDtlSimIter {
         PyDtlSimIter {
-            species_arc: prepared.species_tree,
-            species_events: prepared.species_events,
-            depths: prepared.depths,
-            contemporaneity: prepared.contemporaneity,
-            lca_depths: prepared.lca_depths,
-            runtime: prepared.runtime,
-            origin_species,
+            prepared,
             config,
             n_simulations: n,
             require_extant,
@@ -1134,15 +1127,7 @@ impl PySpeciesTree {
         let prepared = prepare_simulation(&self.tree, origin_species, &config)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        Ok(self.wrap_sim_iter(
-            prepared,
-            origin_species,
-            config,
-            n,
-            require_extant,
-            DTLMode::PerGene,
-            seed,
-        ))
+        Ok(self.wrap_sim_iter(prepared, config, n, require_extant, DTLMode::PerGene, seed))
     }
 
     /// Create a lazy per-gene-copy DTL iterator using full branch-specific rates.
@@ -1169,15 +1154,7 @@ impl PySpeciesTree {
         let prepared = prepare_simulation(&self.tree, origin_species, &config)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
-        Ok(self.wrap_sim_iter(
-            prepared,
-            origin_species,
-            config,
-            n,
-            require_extant,
-            DTLMode::PerGene,
-            seed,
-        ))
+        Ok(self.wrap_sim_iter(prepared, config, n, require_extant, DTLMode::PerGene, seed))
     }
 
     /// Create a lazy iterator that generates gene trees one at a time (per-species model).
@@ -1210,7 +1187,6 @@ impl PySpeciesTree {
 
         Ok(self.wrap_sim_iter(
             prepared,
-            origin_species,
             config,
             n,
             require_extant,
@@ -1245,7 +1221,6 @@ impl PySpeciesTree {
 
         Ok(self.wrap_sim_iter(
             prepared,
-            origin_species,
             config,
             n,
             require_extant,

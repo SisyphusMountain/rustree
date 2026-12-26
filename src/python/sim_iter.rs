@@ -6,14 +6,11 @@ use rand::rngs::StdRng;
 use std::fs;
 use std::sync::Arc;
 
-use crate::bd::TreeEvent;
-use crate::dtl::{count_extant_genes, DTLConfig};
+use crate::dtl::{DTLConfig, PreparedDtlSimulation};
 use crate::error::RustreeError;
-use crate::node::{FlatTree, RecTree};
-use crate::simulation::dtl::gillespie::{simulate_dtl_gillespie, DTLMode};
-use crate::simulation::dtl::stream::{
-    simulate_dtl_gillespie_prepared, PreparedDtlRuntime, MAX_EXTANT_ATTEMPTS,
-};
+use crate::node::RecTree;
+use crate::simulation::dtl::gillespie::DTLMode;
+use crate::simulation::dtl::stream::draw_tree;
 use crate::simulation::utils::digit_width;
 
 use super::forest::PyGeneForest;
@@ -52,15 +49,7 @@ use super::gene_tree::PyGeneTree;
 /// ```
 #[pyclass(name = "DtlSimIter")]
 pub struct PyDtlSimIter {
-    // Pre-computed state (owned)
-    pub(crate) species_arc: Arc<FlatTree>,
-    pub(crate) species_events: Vec<TreeEvent>,
-    pub(crate) depths: Vec<f64>,
-    pub(crate) contemporaneity: Vec<Vec<usize>>,
-    pub(crate) lca_depths: Option<Vec<Vec<f64>>>,
-    pub(crate) runtime: PreparedDtlRuntime,
-    // Simulation parameters
-    pub(crate) origin_species: usize,
+    pub(crate) prepared: Arc<PreparedDtlSimulation>,
     pub(crate) config: DTLConfig,
     pub(crate) n_simulations: usize,
     pub(crate) require_extant: bool,
@@ -80,64 +69,18 @@ impl PyDtlSimIter {
             return None;
         }
 
-        let mut attempts = 0;
-        loop {
-            let lca_ref = self.lca_depths.as_deref();
-            let result = if self.config.uses_branch_rates() {
-                simulate_dtl_gillespie_prepared(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &self.runtime,
-                    &mut self.rng,
-                )
-            } else {
-                simulate_dtl_gillespie(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &mut self.rng,
-                )
-            };
-
-            match result {
-                Ok((mut rec_tree, events)) => {
-                    if !self.require_extant || count_extant_genes(&rec_tree) > 0 {
-                        self.completed += 1;
-                        rec_tree.set_dtl_events(events);
-                        return Some(Ok(rec_tree));
-                    }
-                    // Retry: tree had no extant genes
-                    attempts += 1;
-                    if attempts >= MAX_EXTANT_ATTEMPTS {
-                        let rate_hint = if self.config.uses_branch_rates() {
-                            "The branch-specific DTL rates may make extant genes extremely unlikely.".to_string()
-                        } else {
-                            format!(
-                                "The DTL rates (d={}, t={}, l={}) may make extant genes extremely unlikely.",
-                                self.config.lambda_d, self.config.lambda_t, self.config.lambda_l
-                            )
-                        };
-                        return Some(Err(RustreeError::Simulation(format!(
-                            "Failed to generate a gene tree with extant genes after {} attempts. \
-                             {}",
-                            MAX_EXTANT_ATTEMPTS, rate_hint
-                        ))));
-                    }
-                }
-                Err(e) => return Some(Err(e)),
-            }
-        }
+        let result = draw_tree(
+            self.mode,
+            &self.prepared,
+            &self.config,
+            self.require_extant,
+            &mut self.rng,
+        );
+        Some(result.map(|(mut tree, events)| {
+            self.completed += 1;
+            tree.set_dtl_events(events);
+            tree
+        }))
     }
 }
 
@@ -153,13 +96,9 @@ impl PyDtlSimIter {
     /// Each call runs one Gillespie simulation. Returns a PyGeneTree or
     /// raises StopIteration when all requested simulations are done.
     fn __next__(mut slf: PyRefMut<'_, Self>) -> PyResult<Option<PyGeneTree>> {
-        let species_arc = Arc::clone(&slf.species_arc);
         match slf.next_simulation() {
             None => Ok(None), // StopIteration
-            Some(Ok(mut rec_tree)) => {
-                rec_tree.species_tree = species_arc;
-                Ok(Some(PyGeneTree { rec_tree }))
-            }
+            Some(Ok(rec_tree)) => Ok(Some(PyGeneTree { rec_tree })),
             Some(Err(e)) => Err(PyValueError::new_err(e.to_string())),
         }
     }
@@ -190,13 +129,9 @@ impl PyDtlSimIter {
     /// # Raises
     /// ValueError if no simulations remain or the simulation fails.
     fn single(&mut self) -> PyResult<PyGeneTree> {
-        let species_arc = Arc::clone(&self.species_arc);
         match self.next_simulation() {
             None => Err(PyValueError::new_err("No simulations remaining")),
-            Some(Ok(mut rec_tree)) => {
-                rec_tree.species_tree = species_arc;
-                Ok(PyGeneTree { rec_tree })
-            }
+            Some(Ok(rec_tree)) => Ok(PyGeneTree { rec_tree }),
             Some(Err(e)) => Err(PyValueError::new_err(e.to_string())),
         }
     }
@@ -210,11 +145,9 @@ impl PyDtlSimIter {
     fn collect_all(&mut self) -> PyResult<PyGeneForest> {
         let mut trees = Vec::with_capacity(self.n_simulations.saturating_sub(self.completed));
         loop {
-            let species_arc = Arc::clone(&self.species_arc);
             match self.next_simulation() {
                 None => break,
-                Some(Ok(mut rec_tree)) => {
-                    rec_tree.species_tree = species_arc;
+                Some(Ok(rec_tree)) => {
                     trees.push(rec_tree);
                 }
                 Some(Err(e)) => return Err(PyValueError::new_err(e.to_string())),
@@ -222,7 +155,7 @@ impl PyDtlSimIter {
         }
         Ok(PyGeneForest {
             forest: crate::node::gene_forest::GeneForest::from_rec_trees(
-                Arc::clone(&self.species_arc),
+                Arc::clone(&self.prepared.species_tree),
                 trees,
             ),
             abandoned_draws: Vec::new(),
@@ -242,11 +175,9 @@ impl PyDtlSimIter {
         let width = digit_width(self.n_simulations);
         let mut idx = self.completed;
         loop {
-            let species_arc = Arc::clone(&self.species_arc);
             match self.next_simulation() {
                 None => break,
-                Some(Ok(mut rec_tree)) => {
-                    rec_tree.species_tree = species_arc;
+                Some(Ok(rec_tree)) => {
                     let xml = rec_tree.to_xml();
                     let path = format!("{}/gene_{:0>width$}.xml", dir, idx, width = width);
                     fs::write(&path, &xml).map_err(|e| {
@@ -276,11 +207,9 @@ impl PyDtlSimIter {
         let width = digit_width(self.n_simulations);
         let mut idx = self.completed;
         loop {
-            let species_arc = Arc::clone(&self.species_arc);
             match self.next_simulation() {
                 None => break,
-                Some(Ok(mut rec_tree)) => {
-                    rec_tree.species_tree = species_arc;
+                Some(Ok(rec_tree)) => {
                     let newick = rec_tree
                         .gene_tree
                         .to_newick()

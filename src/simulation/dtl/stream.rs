@@ -5,20 +5,52 @@
 //! without accumulating all trees in memory. Supports chainable convenience
 //! methods like .save_xml(), .save_newick(), and .collect_all().
 
-use crate::bd::TreeEvent;
 use crate::error::RustreeError;
-use crate::node::{FlatTree, RecTree};
+use crate::node::RecTree;
 use crate::simulation::utils::digit_width;
 use rand::Rng;
 use std::sync::Arc;
 
 use super::event::DTLEvent;
-use super::gillespie::{simulate_dtl_gillespie, simulate_dtl_gillespie_until, DTLMode};
-use super::utils::count_extant_genes;
-pub(crate) use super::utils::{simulate_dtl_gillespie_prepared, PreparedDtlRuntime};
+use super::gillespie::{simulate_dtl_gillespie_until, DTLMode};
+use super::utils::PreparedDtlSimulation;
 use super::{BatchWithAbandoned, DTLConfig};
 
-pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
+const MAX_EXTANT_ATTEMPTS: usize = 10_000;
+
+/// Run up to one accepted draw on the caller's random stream. The Python and
+/// Rust iterators use the same retry policy and consume exactly the same draws.
+pub(crate) fn draw_tree<R: Rng>(
+    mode: DTLMode,
+    prepared: &PreparedDtlSimulation,
+    config: &DTLConfig,
+    require_extant: bool,
+    rng: &mut R,
+) -> Result<(RecTree, Vec<DTLEvent>), RustreeError> {
+    for _ in 0..MAX_EXTANT_ATTEMPTS {
+        let result =
+            simulate_dtl_gillespie_until(mode, prepared, config, None, rng)?.ok_or_else(|| {
+                RustreeError::Simulation(
+                    "a history without a ceiling cannot be abandoned".to_string(),
+                )
+            })?;
+        // Simulated Leaf events are produced only at surviving species tips.
+        if !require_extant || result.0.event_mapping.contains(&crate::Event::Leaf) {
+            return Ok(result);
+        }
+    }
+    let rate_hint = if config.uses_branch_rates() {
+        "The branch-specific DTL rates may make extant genes extremely unlikely.".to_string()
+    } else {
+        format!(
+            "The DTL rates (d={}, t={}, l={}) may make extant genes extremely unlikely.",
+            config.lambda_d, config.lambda_t, config.lambda_l
+        )
+    };
+    Err(RustreeError::Simulation(format!(
+        "Failed to generate a gene tree with extant genes after {MAX_EXTANT_ATTEMPTS} attempts. {rate_hint}"
+    )))
+}
 
 /// Lazy iterator that generates DTL-simulated gene trees one at a time.
 ///
@@ -44,15 +76,7 @@ pub(crate) const MAX_EXTANT_ATTEMPTS: usize = 10_000;
 ///     .unwrap();
 /// ```
 pub struct DtlSimIter<'a, R: Rng> {
-    // Pre-computed state (owned)
-    species_arc: Arc<FlatTree>,
-    species_events: Vec<TreeEvent>,
-    depths: Vec<f64>,
-    contemporaneity: Vec<Vec<usize>>,
-    lca_depths: Option<Vec<Vec<f64>>>,
-    runtime: PreparedDtlRuntime,
-    // Simulation parameters
-    origin_species: usize,
+    prepared: Arc<PreparedDtlSimulation>,
     config: DTLConfig,
     family_rates: Option<Vec<[f64; 3]>>,
     n_simulations: usize,
@@ -67,26 +91,14 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
     /// Creates a new DtlSimIter with pre-computed state.
     pub(crate) fn new(
         mode: DTLMode,
-        species_arc: Arc<FlatTree>,
-        species_events: Vec<TreeEvent>,
-        depths: Vec<f64>,
-        contemporaneity: Vec<Vec<usize>>,
-        lca_depths: Option<Vec<Vec<f64>>>,
-        runtime: PreparedDtlRuntime,
-        origin_species: usize,
+        prepared: Arc<PreparedDtlSimulation>,
         config: DTLConfig,
         n_simulations: usize,
         require_extant: bool,
         rng: &'a mut R,
     ) -> Self {
         DtlSimIter {
-            species_arc,
-            species_events,
-            depths,
-            contemporaneity,
-            lca_depths,
-            runtime,
-            origin_species,
+            prepared,
             config,
             family_rates: None,
             n_simulations,
@@ -183,8 +195,8 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
     /// Equivalent to the old `simulate_dtl_batch` behavior.
     /// Warning: this loads everything into memory.
     pub fn collect_all(self) -> Result<(Vec<RecTree>, Vec<Vec<DTLEvent>>), RustreeError> {
-        let mut trees = Vec::with_capacity(self.n_simulations);
-        let mut all_events = Vec::with_capacity(self.n_simulations);
+        let mut trees = Vec::with_capacity(self.n_simulations - self.completed);
+        let mut all_events = Vec::with_capacity(self.n_simulations - self.completed);
         for result in self {
             let (rec_tree, events) = result?;
             trees.push(rec_tree);
@@ -216,19 +228,14 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
                 "a ceiling on alive copies is not implemented with per-branch rates".to_string(),
             ));
         }
-        let mut trees = Vec::with_capacity(self.n_simulations);
-        let mut all_events = Vec::with_capacity(self.n_simulations);
+        let mut trees = Vec::with_capacity(self.n_simulations - self.completed);
+        let mut all_events = Vec::with_capacity(self.n_simulations - self.completed);
         let mut abandoned = Vec::new();
         for draw in 0..self.n_simulations {
             self.set_rates_of(draw);
             let result = simulate_dtl_gillespie_until(
                 self.mode,
-                &self.species_arc,
-                &self.species_events,
-                &self.depths,
-                &self.contemporaneity,
-                self.lca_depths.as_deref(),
-                self.origin_species,
+                &self.prepared,
                 &self.config,
                 Some(max_alive_copies),
                 &mut *self.rng,
@@ -254,64 +261,17 @@ impl<'a, R: Rng> Iterator for DtlSimIter<'a, R> {
         }
         self.set_rates_of(self.completed);
 
-        let mut attempts = 0;
-
-        loop {
-            let lca_ref = self.lca_depths.as_deref();
-            let result = if self.config.uses_branch_rates() {
-                simulate_dtl_gillespie_prepared(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &self.runtime,
-                    &mut *self.rng,
-                )
-            } else {
-                simulate_dtl_gillespie(
-                    self.mode,
-                    &self.species_arc,
-                    &self.species_events,
-                    &self.depths,
-                    &self.contemporaneity,
-                    lca_ref,
-                    self.origin_species,
-                    &self.config,
-                    &mut *self.rng,
-                )
-            };
-
-            match result {
-                Ok((rec_tree, events)) => {
-                    if !self.require_extant || count_extant_genes(&rec_tree) > 0 {
-                        self.completed += 1;
-                        return Some(Ok((rec_tree, events)));
-                    }
-                    // Retry: tree had no extant genes
-                    attempts += 1;
-                    if attempts >= MAX_EXTANT_ATTEMPTS {
-                        let rate_hint = if self.config.uses_branch_rates() {
-                            "The branch-specific DTL rates may make extant genes extremely unlikely.".to_string()
-                        } else {
-                            format!(
-                                "The DTL rates (d={}, t={}, l={}) may make extant genes extremely unlikely.",
-                                self.config.lambda_d, self.config.lambda_t, self.config.lambda_l
-                            )
-                        };
-                        return Some(Err(RustreeError::Simulation(format!(
-                            "Failed to generate a gene tree with extant genes after {} attempts. \
-                             {}",
-                            MAX_EXTANT_ATTEMPTS, rate_hint
-                        ))));
-                    }
-                }
-                Err(e) => return Some(Err(e)),
-            }
+        let result = draw_tree(
+            self.mode,
+            &self.prepared,
+            &self.config,
+            self.require_extant,
+            self.rng,
+        );
+        if result.is_ok() {
+            self.completed += 1;
         }
+        Some(result)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
