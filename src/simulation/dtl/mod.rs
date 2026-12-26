@@ -135,14 +135,14 @@ impl BranchDTLRates {
             )));
         }
 
-        for (idx, &value) in lambda_d.iter().enumerate() {
-            validate_rate(&format!("Duplication rate at branch {idx}"), value)?;
-        }
-        for (idx, &value) in lambda_t.iter().enumerate() {
-            validate_rate(&format!("Transfer rate at branch {idx}"), value)?;
-        }
-        for (idx, &value) in lambda_l.iter().enumerate() {
-            validate_rate(&format!("Loss rate at branch {idx}"), value)?;
+        for (name, rates) in [
+            ("Duplication", lambda_d),
+            ("Transfer", lambda_t),
+            ("Loss", lambda_l),
+        ] {
+            for (idx, &value) in rates.iter().enumerate() {
+                validate_rate(format_args!("{name} rate at branch {idx}"), value)?;
+            }
         }
 
         let mut sum = 0.0;
@@ -215,6 +215,10 @@ impl BranchDTLRates {
     /// Validate this table against a concrete species tree size.
     pub fn validate_for_tree(&self, node_count: usize) -> Result<(), RustreeError> {
         self.validate()?;
+        self.check_size(node_count)
+    }
+
+    fn check_size(&self, node_count: usize) -> Result<(), RustreeError> {
         if self.lambda_d.len() != node_count {
             return Err(RustreeError::Validation(format!(
                 "branch DTL tables must have one value per species-tree node/branch: got {}, expected {}",
@@ -392,7 +396,8 @@ impl DTLConfig {
     pub fn validate_for_tree(&self, node_count: usize) -> Result<(), RustreeError> {
         self.validate()?;
         if let Some(branch_rates) = &self.branch_rates {
-            branch_rates.validate_for_tree(node_count)?;
+            // validate() above has already checked all rates and cached totals.
+            branch_rates.check_size(node_count)?;
         }
         Ok(())
     }
@@ -432,7 +437,8 @@ impl DTLConfig {
     }
 }
 
-fn validate_rate(name: &str, value: f64) -> Result<(), RustreeError> {
+#[inline]
+fn validate_rate(name: impl std::fmt::Display, value: f64) -> Result<(), RustreeError> {
     if value < 0.0 || !value.is_finite() {
         return Err(RustreeError::Validation(format!(
             "{name} rate must be non-negative and finite, got {value}"

@@ -25,13 +25,12 @@ pub(crate) enum DTLMode {
 
 fn select_species(
     alive: &Cursor<'_>,
+    branch_rates: Option<&[f64]>,
     runtime: &PreparedDtlRuntime,
     rng: &mut impl Rng,
 ) -> Option<usize> {
-    let (Some(rates), Some(totals)) = (
-        &runtime.branch_total_rates,
-        &runtime.per_species_interval_total_rates,
-    ) else {
+    let (Some(rates), Some(totals)) = (branch_rates, &runtime.per_species_interval_total_rates)
+    else {
         return alive.uniform(None, rng);
     };
     let total = totals[alive.interval];
@@ -71,12 +70,16 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
     let mut weights = TransferWeights::default();
     let uniform_rate = config.branch_total_rate(0);
     let runtime = &prepared.runtime;
+    let branch_rates = config
+        .branch_rates
+        .as_ref()
+        .map(|r| r.lambda_total.as_slice());
     let origin_species = config.sample_origin(prepared.origin_species, rng);
     let origin_start_time = runtime.origin_start_time(origin_species);
     let mut state = SimulationState::new(
         mode,
         species_tree,
-        runtime.branch_total_rates.as_deref(),
+        branch_rates,
         origin_species,
         origin_start_time,
     );
@@ -167,7 +170,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                 DTLMode::PerGene => state.copies.draw(rng),
                 DTLMode::PerSpecies => {
                     alive.advance(current_time);
-                    select_species(&alive, runtime, rng).and_then(|species| {
+                    select_species(&alive, branch_rates, runtime, rng).and_then(|species| {
                         state
                             .copies
                             .random_slot(species, rng)

@@ -67,6 +67,23 @@ impl Timeline {
     /// floating-point sums. Uniform rates and the per-gene model skip this.
     pub fn interval_rates(&self, rates: &[f64]) -> Vec<f64> {
         let mut cursor = self.cursor();
+        // Equal totals are common even when event proportions vary by
+        // branch. Sum each prefix once, in exactly the same order as the
+        // general path. Multiplication by the count would round differently.
+        if let Some(&rate) = rates.first().filter(|&&r| rates.iter().all(|&x| x == r)) {
+            let mut prefix = vec![0.0];
+            return self
+                .depths
+                .iter()
+                .map(|&time| {
+                    cursor.advance(time);
+                    while prefix.len() <= cursor.count {
+                        prefix.push(prefix[prefix.len() - 1] + rate);
+                    }
+                    prefix[cursor.count]
+                })
+                .collect();
+        }
         self.depths
             .iter()
             .map(|&time| {
@@ -129,12 +146,20 @@ impl Cursor<'_> {
     /// Draw the same rank as filtering a list sorted by species index. The
     /// donor can be absent, for example on a zero-length boundary.
     pub fn uniform(&self, donor: Option<usize>, rng: &mut impl Rng) -> Option<usize> {
+        self.choose_by_rank(donor, |count| rng.gen_range(0..count))
+    }
+
+    fn choose_by_rank(
+        &self,
+        donor: Option<usize>,
+        draw: impl FnOnce(usize) -> usize,
+    ) -> Option<usize> {
         let skip = donor.filter(|&sp| self.bits[sp / 64] & (1 << (sp % 64)) != 0);
         let count = self.count - usize::from(skip.is_some());
         if count == 0 {
             return None;
         }
-        let mut rank = rng.gen_range(0..count);
+        let mut rank = draw(count);
         if let Some(ranks) = &self.ranks {
             if let Some(sp) = skip {
                 let before = self.bits[sp / 64] & ((1 << (sp % 64)) - 1);
@@ -188,6 +213,20 @@ impl TransferWeights {
         alpha: f64,
         rng: &mut impl Rng,
     ) -> Option<usize> {
+        // With alpha zero every weight is one. Preserve the weighted
+        // sampler's floating draw and its inclusive upper bound. Extremely
+        // large branch lengths can overflow the distance calculation, so
+        // leave those to the original floating-point path.
+        if alpha == 0.0
+            && time.abs() <= f64::MAX / 4.0
+            && alive.timeline.depths[0] >= -f64::MAX / 4.0
+            && *alive.timeline.depths.last().unwrap() <= f64::MAX / 4.0
+        {
+            return alive.choose_by_rank(Some(donor), |count| {
+                let threshold = rng.gen::<f64>() * count as f64;
+                (threshold.ceil() as usize).saturating_sub(1)
+            });
+        }
         let lca = alive.timeline.lca.get_or_init(|| LcaTable::new(tree));
         self.by_lca.resize(tree.nodes.len(), (0, 0.0));
         self.draw += 1;
@@ -426,6 +465,48 @@ mod tests {
             }
             assert_eq!(rng.next_u64(), reference.next_u64());
         }
+    }
+
+    #[test]
+    fn equal_branch_totals_use_the_same_rounding_as_individual_additions() {
+        let mut rng = StdRng::seed_from_u64(117);
+        let tree = simulate_bd_tree(155, 1., 0.3, &mut rng).unwrap();
+        let depths = tree.make_subdivision();
+        let timeline = Timeline::new(&tree, depths.clone());
+        let lists = tree.find_contemporaneity(&depths);
+        for rate in [0., 0.1, 0.7] {
+            let totals = timeline.interval_rates(&vec![rate; tree.nodes.len()]);
+            for (i, &total) in totals.iter().enumerate() {
+                let expected: f64 = lists[i].iter().map(|_| rate).sum();
+                assert_eq!(total, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn zero_alpha_keeps_inclusive_weighted_boundaries_without_an_lca_table() {
+        use rand::rngs::mock::StepRng;
+        let mut rng = StdRng::seed_from_u64(71);
+        let tree = simulate_bd_tree(5, 1., 0., &mut rng).unwrap();
+        let timeline = Timeline::new(&tree, tree.make_subdivision());
+        let mut cursor = timeline.cursor();
+        let time = *timeline.depths.last().unwrap();
+        cursor.advance(time);
+        let mut sampler = TransferWeights::default();
+        let species: Vec<_> = cursor.species().collect();
+        assert_eq!(species.len(), 5);
+        for (draw, expected) in [
+            (0, species[0]),
+            (1 << 63, species[1]),
+            (u64::MAX, species[4]),
+        ] {
+            let mut rng = StepRng::new(draw, 0);
+            assert_eq!(
+                sampler.recipient(&cursor, &tree, time, species[2], 0., &mut rng),
+                Some(expected)
+            );
+        }
+        assert!(timeline.lca.get().is_none());
     }
 
     #[test]

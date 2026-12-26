@@ -22,7 +22,6 @@ pub(crate) struct PreparedDtlSimulation {
 pub(crate) struct PreparedDtlRuntime {
     default_origin_start_time: f64,
     branch_start_times: Option<Vec<f64>>,
-    pub(super) branch_total_rates: Option<Vec<f64>>,
     pub(super) per_species_interval_total_rates: Option<Vec<f64>>,
 }
 
@@ -34,23 +33,17 @@ impl PreparedDtlRuntime {
         timeline: &Timeline,
         mode: DTLMode,
     ) -> Self {
-        let branch_total_rates = config.branch_rates.as_ref().map(|rates| {
-            (0..rates.lambda_d.len())
-                .map(|species| rates.total_rate(species))
-                .collect::<Vec<_>>()
-        });
-
         let per_species_interval_total_rates = match mode {
             DTLMode::PerGene => None,
-            DTLMode::PerSpecies => branch_total_rates
-                .as_deref()
-                .map(|rates| timeline.interval_rates(rates)),
+            DTLMode::PerSpecies => config
+                .branch_rates
+                .as_ref()
+                .map(|rates| timeline.interval_rates(&rates.lambda_total)),
         };
 
         Self {
             default_origin_start_time,
             branch_start_times,
-            branch_total_rates,
             per_species_interval_total_rates,
         }
     }
