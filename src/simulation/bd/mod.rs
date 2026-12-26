@@ -10,7 +10,7 @@ mod types;
 
 // Re-export public API
 pub use events::{generate_events_from_tree, generate_events_with_extinction};
-pub use simulation::simulate_bd_tree_bwd;
+pub use simulation::{simulate_bd_tree, simulate_bd_tree_bwd};
 pub use types::{BDEvent, TreeEvent};
 
 // Re-export from io module for backward compatibility

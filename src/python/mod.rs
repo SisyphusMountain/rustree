@@ -9,7 +9,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rand::rngs::StdRng;
 
-use crate::bd::simulate_bd_tree_bwd;
+use crate::bd::simulate_bd_tree;
 use crate::node::{FlatTree, RecTree};
 
 use std::fs;
@@ -104,9 +104,7 @@ fn simulate_species_tree(
 
     let mut rng = init_rng(seed);
 
-    let (mut tree, _events) =
-        simulate_bd_tree_bwd(n, lambda_, mu, &mut rng).map_err(PyValueError::new_err)?;
-    tree.assign_depths();
+    let tree = simulate_bd_tree(n, lambda_, mu, &mut rng).map_err(PyValueError::new_err)?;
 
     Ok(PySpeciesTree {
         tree: Arc::new(tree),

@@ -224,9 +224,7 @@ fn simulate_species_tree_ape_r(
 
     let mut rng = make_rng(&seed)?;
 
-    let (mut tree, _) =
-        simulate_bd_tree_bwd(n as usize, lambda, mu, &mut rng).map_err(Error::Other)?;
-    tree.assign_depths();
+    let tree = crate::bd::simulate_bd_tree(n as usize, lambda, mu, &mut rng).map_err(Error::Other)?;
 
     flattree_to_ape_phylo(&tree, order, use_node_labels, include_root_edge)
 }

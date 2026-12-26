@@ -8,7 +8,7 @@ use super::types::{BDEvent, TreeEvent};
 
 /// Handle extinction event (backward in time: a new lineage appears that will go extinct
 /// forward in time).
-fn handle_d_bwd(
+fn handle_d_bwd<const RECORD: bool>(
     nodes: &mut Vec<FlatNode>,
     active_lineages: &mut Vec<(usize, f64)>,
     events: &mut Vec<TreeEvent>,
@@ -26,18 +26,20 @@ fn handle_d_bwd(
     });
     active_lineages.push((extinct_idx, time));
 
-    events.push(TreeEvent {
-        time,
-        node_id: extinct_idx,
-        event_type: BDEvent::Extinction,
-        child1: None,
-        child2: None,
-    });
+    if RECORD {
+        events.push(TreeEvent {
+            time,
+            node_id: extinct_idx,
+            event_type: BDEvent::Extinction,
+            child1: None,
+            child2: None,
+        });
+    }
 }
 
 /// Handle speciation/coalescence event (backward in time: two lineages merge into one parent).
 /// Returns the parent node index.
-fn handle_b_bwd<R: Rng>(
+fn handle_b_bwd<const RECORD: bool, R: Rng>(
     nodes: &mut Vec<FlatNode>,
     active_lineages: &mut Vec<(usize, f64)>,
     events: &mut Vec<TreeEvent>,
@@ -75,20 +77,22 @@ fn handle_b_bwd<R: Rng>(
     active_lineages.push((parent_idx, time));
 
     // Record speciation event
-    events.push(TreeEvent {
-        time,
-        node_id: parent_idx,
-        event_type: BDEvent::Speciation,
-        child1: Some(child1_idx),
-        child2: Some(child2_idx),
-    });
+    if RECORD {
+        events.push(TreeEvent {
+            time,
+            node_id: parent_idx,
+            event_type: BDEvent::Speciation,
+            child1: Some(child1_idx),
+            child2: Some(child2_idx),
+        });
+    }
 
     parent_idx
 }
 
 /// Create `n` extant species as leaf nodes at present time (depth = 0).
 /// Populates `nodes`, `active_lineages`, and `events`.
-fn handle_initial_nodes(
+fn handle_initial_nodes<const RECORD: bool>(
     n: usize,
     nodes: &mut Vec<FlatNode>,
     active_lineages: &mut Vec<(usize, f64)>,
@@ -106,13 +110,15 @@ fn handle_initial_nodes(
         });
         active_lineages.push((i, 0.0));
 
-        events.push(TreeEvent {
-            time: 0.0,
-            node_id: i,
-            event_type: BDEvent::Leaf,
-            child1: None,
-            child2: None,
-        });
+        if RECORD {
+            events.push(TreeEvent {
+                time: 0.0,
+                node_id: i,
+                event_type: BDEvent::Leaf,
+                child1: None,
+                child2: None,
+            });
+        }
     }
 }
 
@@ -162,6 +168,40 @@ pub fn simulate_bd_tree_bwd<R: Rng>(
     mu: f64,
     rng: &mut R,
 ) -> Result<(FlatTree, Vec<TreeEvent>), String> {
+    simulate::<true, _>(n, lambda, mu, rng)
+}
+
+/// Simulate a birth-death tree with root-relative depths, without allocating an
+/// event log. This gives the same tree and random stream as
+/// [`simulate_bd_tree_bwd`] followed by [`FlatTree::assign_depths`].
+///
+/// Returns an error for the same invalid species counts or rates as
+/// [`simulate_bd_tree_bwd`].
+pub fn simulate_bd_tree<R: Rng>(
+    n: usize,
+    lambda: f64,
+    mu: f64,
+    rng: &mut R,
+) -> Result<FlatTree, String> {
+    let (mut tree, _) = simulate::<false, _>(n, lambda, mu, rng)?;
+    // Backward construction appends each parent after both children. Walking
+    // backwards visits parents first, even when some lengths are zero.
+    for i in (0..tree.nodes.len()).rev() {
+        let parent_depth = tree.nodes[i]
+            .parent
+            .and_then(|p| tree.nodes[p].depth)
+            .unwrap_or(0.0);
+        tree.nodes[i].depth = Some(parent_depth + tree.nodes[i].length);
+    }
+    Ok(tree)
+}
+
+fn simulate<const RECORD: bool, R: Rng>(
+    n: usize,
+    lambda: f64,
+    mu: f64,
+    rng: &mut R,
+) -> Result<(FlatTree, Vec<TreeEvent>), String> {
     if n == 0 {
         return Err("Number of species must be positive".to_string());
     }
@@ -186,18 +226,13 @@ pub fn simulate_bd_tree_bwd<R: Rng>(
 
     // Start at present (time = 0) with n isolated vertices
     let mut time = 0.0;
-    let mut num_lineages = n;
 
-    // Pre-allocate vectors based on expected tree size
-    // With extinction rate mu, expected total nodes ≈ n * (1 + r) / (1 - r) where r = mu/lambda
-    // For safety, we use a slightly larger estimate,
-    // but we still know that the variance is very large, so we can't be too aggressive with pre-allocation.
-    // We will optimize later if we need extreme speed, but this should be fine for moderate n and reasonable rates. a
-    let extinction_ratio = mu / lambda;
-    let expected_nodes = if extinction_ratio < 0.99 {
-        (n as f64 * (1.0 + extinction_ratio) / (1.0 - extinction_ratio) * 1.2) as usize
+    // Each extinction adds a leaf and an internal node to the 2n-1
+    // nodes of a pure-birth tree. Bound the estimate near criticality.
+    let expected_nodes = if mu == 0.0 {
+        2 * n - 1
     } else {
-        n * 20 // High extinction - be conservative
+        (n as f64 * (2.1 / (1.0 - mu / lambda)).min(20.0)) as usize
     };
 
     // Track active lineages: (node_index, time_when_lineage_started)
@@ -207,37 +242,32 @@ pub fn simulate_bd_tree_bwd<R: Rng>(
     let mut nodes: Vec<FlatNode> = Vec::with_capacity(expected_nodes);
 
     // Track events
-    let mut events: Vec<TreeEvent> = Vec::with_capacity(expected_nodes);
+    let mut events: Vec<TreeEvent> = Vec::with_capacity(if RECORD { expected_nodes } else { 0 });
 
     // Create n extant species (leaf nodes) at present
-    handle_initial_nodes(n, &mut nodes, &mut active_lineages, &mut events);
+    handle_initial_nodes::<RECORD>(n, &mut nodes, &mut active_lineages, &mut events);
 
     // Pre-compute constant ratios
     let total_rate = lambda + mu;
     let extinction_prob = mu / total_rate;
 
     // Simulate backwards in time until we reach the origin
-    let mut root_idx = 0; // Will track the final root
-
-    while num_lineages > 0 {
-        let rate = total_rate * (num_lineages as f64);
+    let root_idx = loop {
+        let rate = total_rate * (active_lineages.len() as f64);
         let waiting_time = draw_waiting_time(rate, rng);
         time += waiting_time;
 
         if rng.gen_bool(extinction_prob) {
-            handle_d_bwd(&mut nodes, &mut active_lineages, &mut events, time);
-            num_lineages += 1;
-        } else if num_lineages == 1 {
+            handle_d_bwd::<RECORD>(&mut nodes, &mut active_lineages, &mut events, time);
+        } else if active_lineages.len() == 1 {
             // Reached the origin (root of the tree)
             let (final_root, root_start) = active_lineages[0];
             nodes[final_root].length = time - root_start;
-            root_idx = final_root;
-            num_lineages = 0;
+            break final_root;
         } else {
-            handle_b_bwd(&mut nodes, &mut active_lineages, &mut events, time, rng);
-            num_lineages -= 1;
+            handle_b_bwd::<RECORD, _>(&mut nodes, &mut active_lineages, &mut events, time, rng);
         }
-    }
+    };
 
     let tree = FlatTree {
         nodes,
@@ -245,4 +275,32 @@ pub fn simulate_bd_tree_bwd<R: Rng>(
     };
 
     Ok((tree, events))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+
+    #[test]
+    fn tree_only_matches_full_simulation() {
+        for (n, mu) in [(1, 0.0), (12, 0.0), (100, 0.3), (35, 0.9)] {
+            let mut rng = StdRng::seed_from_u64(42);
+            let mut reference = rng.clone();
+            let tree = simulate_bd_tree(n, 1.0, mu, &mut rng).unwrap();
+            let (mut expected, events) = simulate_bd_tree_bwd(n, 1.0, mu, &mut reference).unwrap();
+            expected.assign_depths();
+            assert_eq!(rng.next_u64(), reference.next_u64());
+            assert_eq!(tree.root, expected.root);
+            assert_eq!(tree.nodes.len(), events.len());
+            for (a, b) in tree.nodes.iter().zip(&expected.nodes) {
+                assert_eq!(a.name, b.name);
+                assert_eq!(a.parent, b.parent);
+                assert_eq!((a.left_child, a.right_child), (b.left_child, b.right_child));
+                assert_eq!(a.bd_event, b.bd_event);
+                assert_eq!(a.length.to_bits(), b.length.to_bits());
+                assert_eq!(a.depth.map(f64::to_bits), b.depth.map(f64::to_bits));
+            }
+        }
+    }
 }
