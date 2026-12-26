@@ -10,7 +10,7 @@ fn index(id: Option<usize>) -> i64 {
     id.map_or(-1, |id| id as i64)
 }
 
-fn event_code(event: &Event) -> i8 {
+pub(super) fn event_code(event: &Event) -> i8 {
     match event {
         Event::Speciation => 0,
         Event::Duplication => 1,

@@ -38,6 +38,7 @@ For a release available on your package index, use
 
 ```bash
 pip install rustree-phylo
+pip install "rustree-phylo[dataframe]"    # labeled pandas tables
 pip install "rustree-phylo[numpy]"        # numeric arrays
 pip install "rustree-phylo[arrow]"        # NumPy and PyArrow
 pip install "rustree-phylo[all]"          # also pandas and matplotlib
@@ -139,6 +140,17 @@ Arrow uses the same IDs and represents missing values as nulls.
 counts = forest.to_numpy(["duplications", "transfers", "losses"], level="family")
 print(counts["transfers"].mean())
 nodes = forest.to_arrow(["family_id", "node_id", "parent", "event", "depth"])
+```
+
+By default, NumPy and Arrow use numeric IDs and event codes. Request
+`name` to include gene labels. For a human-readable table, `to_csv()`
+returns a pandas DataFrame with all 14 columns. Use `save_csv()` when
+you only need the file. It works with the base installation.
+
+```python
+gene = forest[0]
+nodes = gene.to_numpy(["name", "event", "species_node"])
+gene.save_csv("gene.csv")
 ```
 
 ### R

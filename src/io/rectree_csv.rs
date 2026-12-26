@@ -4,7 +4,12 @@ use crate::node::rectree::Event;
 use crate::node::RecTree;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
+
+mod rows;
+#[cfg(feature = "python")]
+pub(crate) use rows::{rows, Cell};
+pub(crate) use rows::{save_table, TableView};
 
 // ============================================================================
 // RecTreeColumns — structured column data for CSV/DataFrame export
@@ -34,18 +39,6 @@ pub struct RecTreeColumns<S = String> {
     pub recipient: Vec<S>,
 }
 
-// Write full precision directly into the CSV stream, leaving missing depths blank.
-struct Depth(Option<f64>);
-
-impl fmt::Display for Depth {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Some(depth) => fmt::Display::fmt(&depth, out),
-            None => Ok(()),
-        }
-    }
-}
-
 impl<S: fmt::Display> RecTreeColumns<S> {
     /// Convert to a full CSV string (header + rows).
     #[must_use]
@@ -58,34 +51,29 @@ impl<S: fmt::Display> RecTreeColumns<S> {
 
     /// Write to a CSV file.
     pub fn save_csv(&self, filepath: &str) -> io::Result<()> {
-        let mut writer = BufWriter::new(File::create(filepath)?);
-        self.write_csv(&mut writer)?;
-        writer.flush()
+        self.write_csv(&mut File::create(filepath)?)
     }
 
     fn write_csv(&self, writer: &mut impl Write) -> io::Result<()> {
-        writeln!(writer, "{}", RecTreeColumns::csv_header())?;
-        for i in 0..self.node_id.len() {
-            writeln!(
-                writer,
-                "{},{},{},{},{},{},{},{:.6},{},{},{},{},{},{}",
-                self.node_id[i],
-                self.name[i],
-                self.parent[i],
-                self.left_child[i],
-                self.left_child_name[i],
-                self.right_child[i],
-                self.right_child_name[i],
-                self.length[i],
-                Depth(self.depth[i]),
-                self.species_node[i],
-                self.species_node_left[i],
-                self.species_node_right[i],
-                self.event[i],
-                self.recipient[i],
-            )?;
-        }
-        Ok(())
+        let rows = (0..self.node_id.len()).map(|i| rows::Row::<&dyn fmt::Display> {
+            id: self.node_id[i],
+            length: self.length[i],
+            depth: self.depth[i],
+            text: [
+                &self.name[i],
+                &self.parent[i],
+                &self.left_child[i],
+                &self.left_child_name[i],
+                &self.right_child[i],
+                &self.right_child_name[i],
+                &self.species_node[i],
+                &self.species_node_left[i],
+                &self.species_node_right[i],
+                &self.event[i],
+                &self.recipient[i],
+            ],
+        });
+        rows::write_rows(writer, rows, true, |out, field| write!(out, "{field}"))
     }
 }
 
@@ -105,42 +93,22 @@ impl RecTreeColumns {
             .map(|(i, _)| i)
             .collect();
 
+        let strings = |values: &[String]| indices.iter().map(|&i| values[i].clone()).collect();
         RecTreeColumns {
             node_id: indices.iter().map(|&i| self.node_id[i]).collect(),
-            name: indices.iter().map(|&i| self.name[i].clone()).collect(),
-            parent: indices.iter().map(|&i| self.parent[i].clone()).collect(),
-            left_child: indices
-                .iter()
-                .map(|&i| self.left_child[i].clone())
-                .collect(),
-            left_child_name: indices
-                .iter()
-                .map(|&i| self.left_child_name[i].clone())
-                .collect(),
-            right_child: indices
-                .iter()
-                .map(|&i| self.right_child[i].clone())
-                .collect(),
-            right_child_name: indices
-                .iter()
-                .map(|&i| self.right_child_name[i].clone())
-                .collect(),
+            name: strings(&self.name),
+            parent: strings(&self.parent),
+            left_child: strings(&self.left_child),
+            left_child_name: strings(&self.left_child_name),
+            right_child: strings(&self.right_child),
+            right_child_name: strings(&self.right_child_name),
             length: indices.iter().map(|&i| self.length[i]).collect(),
             depth: indices.iter().map(|&i| self.depth[i]).collect(),
-            species_node: indices
-                .iter()
-                .map(|&i| self.species_node[i].clone())
-                .collect(),
-            species_node_left: indices
-                .iter()
-                .map(|&i| self.species_node_left[i].clone())
-                .collect(),
-            species_node_right: indices
-                .iter()
-                .map(|&i| self.species_node_right[i].clone())
-                .collect(),
-            event: indices.iter().map(|&i| self.event[i].clone()).collect(),
-            recipient: indices.iter().map(|&i| self.recipient[i].clone()).collect(),
+            species_node: strings(&self.species_node),
+            species_node_left: strings(&self.species_node_left),
+            species_node_right: strings(&self.species_node_right),
+            event: strings(&self.event),
+            recipient: strings(&self.recipient),
         }
     }
 }
@@ -148,27 +116,7 @@ impl RecTreeColumns {
 impl RecTree {
     /// Extract structured column data for CSV export and DataFrame creation.
     pub fn to_columns(&self) -> RecTreeColumns {
-        self.collect_columns(None, str::to_owned)
-    }
-
-    pub(crate) fn borrowed_columns(&self, filter: Option<Event>) -> RecTreeColumns<&str> {
-        self.collect_columns(filter, |text| text)
-    }
-
-    fn collect_columns<'a, S>(
-        &'a self,
-        filter: Option<Event>,
-        text: impl Fn(&'a str) -> S,
-    ) -> RecTreeColumns<S> {
-        let nodes = &self.gene_tree.nodes;
-        let n = match &filter {
-            Some(kind) => self
-                .event_mapping
-                .iter()
-                .filter(|event| *event == kind)
-                .count(),
-            None => nodes.len(),
-        };
+        let n = self.gene_tree.nodes.len();
         let mut cols = RecTreeColumns {
             node_id: Vec::with_capacity(n),
             name: Vec::with_capacity(n),
@@ -186,35 +134,24 @@ impl RecTree {
             recipient: Vec::with_capacity(n),
         };
 
-        let species_name = |index: Option<usize>| {
-            text(index.map_or("", |s| self.species_tree.nodes[s].name.as_str()))
-        };
-        let gene_name = |index: Option<usize>| text(index.map_or("", |i| nodes[i].name.as_str()));
-        let index = |id: Option<usize>| id.map_or_else(String::new, |i| i.to_string());
-        for (i, kind) in self.event_mapping.iter().enumerate() {
-            if filter.as_ref().is_some_and(|wanted| wanted != kind) {
-                continue;
-            }
-            let node = &nodes[i];
-            cols.node_id.push(i);
-            cols.name.push(text(&node.name));
-            cols.parent.push(index(node.parent));
-            cols.left_child.push(index(node.left_child));
-            cols.left_child_name.push(gene_name(node.left_child));
-            cols.right_child.push(index(node.right_child));
-            cols.right_child_name.push(gene_name(node.right_child));
-            cols.length.push(node.length);
-            cols.depth.push(node.depth);
-            cols.species_node.push(species_name(self.node_mapping[i]));
-            cols.species_node_left.push(species_name(
-                node.left_child.and_then(|c| self.node_mapping[c]),
-            ));
-            cols.species_node_right.push(species_name(
-                node.right_child.and_then(|c| self.node_mapping[c]),
-            ));
-            cols.event.push(text(kind.as_str()));
-            cols.recipient
-                .push(species_name(self.transfer_recipient[i]));
+        for row in rows::rows(self, None) {
+            let [name, parent, left, left_name, right, right_name, species, species_left, species_right, event, recipient] =
+                row.text
+                    .map(|cell| cell.label(self, &mut itoa::Buffer::new()).into_string());
+            cols.node_id.push(row.id);
+            cols.name.push(name);
+            cols.parent.push(parent);
+            cols.left_child.push(left);
+            cols.left_child_name.push(left_name);
+            cols.right_child.push(right);
+            cols.right_child_name.push(right_name);
+            cols.length.push(row.length);
+            cols.depth.push(row.depth);
+            cols.species_node.push(species);
+            cols.species_node_left.push(species_left);
+            cols.species_node_right.push(species_right);
+            cols.event.push(event);
+            cols.recipient.push(recipient);
         }
 
         cols
@@ -223,12 +160,12 @@ impl RecTree {
     /// Export reconciled tree to CSV string (header + rows).
     #[must_use]
     pub fn to_csv_string(&self) -> String {
-        self.borrowed_columns(None).to_csv_string()
+        rows::table_string(self)
     }
 
     /// Save reconciled tree to a CSV file.
     pub fn save_csv(&self, filepath: &str) -> io::Result<()> {
-        self.borrowed_columns(None).save_csv(filepath)
+        save_table(self, filepath)
     }
 }
 
@@ -239,7 +176,38 @@ mod tests {
     use rand::{rngs::StdRng, SeedableRng};
 
     #[test]
-    fn borrowed_columns_match_owned_rows_before_and_after_filtering() {
+    fn streaming_a_history_matches_the_full_table_across_buffer_flushes() {
+        let mut rng = StdRng::seed_from_u64(79);
+        let mut species = simulate_bd_tree(600, 1., 0.3, &mut rng).unwrap();
+        species.nodes[species.root].name = "long_name_δ_鱼,\"root\"".into();
+        let mut iter = simulate_dtl_iter(
+            &species,
+            species.root,
+            0.1,
+            0.3,
+            0.1,
+            None,
+            Some(0.5),
+            1,
+            true,
+            &mut rng,
+        )
+        .unwrap();
+        let history = iter.next_history().unwrap().unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        history.save_csv(path).unwrap();
+        let tree = history.into_tree();
+        let expected = tree.to_columns().to_csv_string();
+        assert!(expected.len() > 64 * 1024);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+        assert_eq!(tree.to_csv_string(), expected);
+        tree.save_csv(path).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn streamed_rows_match_owned_columns_before_and_after_filtering() {
         let mut rng = StdRng::seed_from_u64(42);
         let species = simulate_bd_tree(31, 1., 0.3, &mut rng).unwrap();
         let mut iter = simulate_dtl_iter(
@@ -256,10 +224,27 @@ mod tests {
         )
         .unwrap();
         let mut tree = iter.next_history().unwrap().unwrap().into_tree();
+        tree.gene_tree.nodes[0].name = "a,\"b\"\r\nc".into();
+        for (node, value) in tree.gene_tree.nodes.iter_mut().zip([
+            -0.0,
+            -0.25,
+            0.0000005,
+            1.2345675,
+            9.9999999,
+            10.1,
+            1e-23,
+            1e10,
+            f64::INFINITY,
+            f64::NAN,
+        ]) {
+            node.length = value;
+            node.depth = Some(value);
+        }
         tree.gene_tree.nodes[0].depth = None;
         tree.node_mapping[0] = None;
         let owned = tree.to_columns();
         assert_eq!(owned.to_csv_string(), tree.to_csv_string());
+        assert!(tree.to_csv_string().contains("\"a,\"\"b\"\"\r\nc\""));
         for event in [
             Event::Transfer,
             Event::Loss,
@@ -267,8 +252,9 @@ mod tests {
             Event::Duplication,
             Event::Leaf,
         ] {
-            let expected = owned.filter_by_event(event.as_str()).to_csv_string();
-            assert_eq!(tree.borrowed_columns(Some(event)).to_csv_string(), expected);
+            let expected = owned.filter_by_event(event.as_str());
+            let actual: Vec<_> = rows::rows(&tree, Some(&event)).map(|row| row.id).collect();
+            assert_eq!(actual, expected.node_id);
         }
     }
 }

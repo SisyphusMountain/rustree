@@ -69,22 +69,13 @@ impl RecTree {
     }
 }
 
-/// Preserve the exact decimal spelling of Rust's Display, including its
-/// rounding of halfway cases. On [1e-4, 2^16), a shortest decimal has at
-/// most 20 fractional digits. If any low 12 bits are set, the reduced
-/// binary denominator is at least 2^26, so the value cannot be an integer
-/// or halfway between two such decimals (denominator at most 2^21).
 #[inline]
 fn append_length(xml: &mut String, length: f64) {
-    if (1e-4..65536.0).contains(&length) && length.to_bits() & 0xfff != 0 {
-        let mut buffer = zmij::Buffer::new();
-        let printed = buffer.format_finite(length);
-        if !printed.contains('e') {
-            xml.push_str(printed);
-            return;
-        }
+    if let Some(printed) = super::numbers::shortest(&mut zmij::Buffer::new(), length) {
+        xml.push_str(printed);
+    } else {
+        write!(xml, "{length}").expect("writing to a String cannot fail");
     }
-    write!(xml, "{length}").expect("writing to a String cannot fail");
 }
 
 /// Helper function to write a species tree clade to XML.

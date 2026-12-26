@@ -2,7 +2,7 @@
 //! trees to another binding can share each tree independently. Holding one
 //! tree never keeps the rest of the batch alive.
 
-use crate::dtl::DtlHistory;
+use crate::dtl::{DTLEvent, DtlHistory};
 use crate::sampling::MarkedTree;
 use crate::{FlatTree, RecTree};
 use std::borrow::Borrow;
@@ -107,6 +107,49 @@ impl SharedTree {
             Storage::Ready(tree) => crate::dtl::count_events(tree),
             Storage::Simulated { counts, .. } => *counts,
         }
+    }
+
+    /// Species at each transfer and its two children, in gene node order.
+    /// Clade tables never need gene names or the other eleven CSV columns.
+    pub(super) fn transfer_locations(&self) -> Vec<[Option<usize>; 3]> {
+        if let Some(mut events) = self.with_history(|history| {
+            let mut events = Vec::with_capacity(history.count_events().2);
+            for event in history.events() {
+                if let DTLEvent::Transfer {
+                    gene_id,
+                    species_id,
+                    to_species,
+                    ..
+                } = *event
+                {
+                    events.push((gene_id, species_id, to_species));
+                }
+            }
+            events
+        }) {
+            events.sort_unstable_by_key(|event| event.0);
+            return events
+                .into_iter()
+                .map(|(_, donor, recipient)| [Some(donor), Some(donor), Some(recipient)])
+                .collect();
+        }
+
+        // After sampling a child may lie farther down the species tree.
+        // Preserve the actual mappings for the clade consistency checks.
+        let tree = self.deref();
+        tree.event_mapping
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| **event == crate::Event::Transfer)
+            .map(|(i, _)| {
+                let node = &tree.gene_tree.nodes[i];
+                [
+                    tree.node_mapping[i],
+                    node.left_child.and_then(|j| tree.node_mapping[j]),
+                    node.right_child.and_then(|j| tree.node_mapping[j]),
+                ]
+            })
+            .collect()
     }
 
     pub fn num_leaves(&self) -> usize {

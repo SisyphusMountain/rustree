@@ -2,6 +2,7 @@
 //! history traversal finishes before we touch Python objects or their buffers.
 
 mod buffers;
+mod dataframe;
 mod nodes;
 
 use super::shared_tree::SharedTree;
@@ -10,6 +11,7 @@ use crate::node::view::Label;
 use crate::{FlatTree, RustreeError};
 pub(super) use buffers::Format;
 use buffers::{Column, Text};
+pub(super) use dataframe::{dataframe, save_csv};
 use nodes::Nodes;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

@@ -61,7 +61,7 @@ Comprehensive guide to using the rustree Python bindings for phylogenetic tree s
   ```bash
   pip install matplotlib
   ```
-- **pandas** for CSV analysis (automatically installed with rustree)
+- **pandas** for DataFrame exports (`pip install "rustree-phylo[dataframe]"`)
 - **thirdkind** for SVG visualization:
   ```bash
   cargo install thirdkind
@@ -683,36 +683,35 @@ gene_tree.save_xml("/tmp/gene_family.xml")
 
 ### CSV Export
 
-Export detailed node information including reconciliation mapping:
+Choose the output you need. All three calls include the reconciliation,
+gene and species names, and readable event labels.
 
 ```python
-# Export to DataFrame
+# Get a pandas DataFrame in memory
 df = gene_tree.to_csv()
 print(df.head())
 
-# Save to file
-gene_tree.to_csv("/tmp/gene_family.csv")
+# Write a file without pandas
+gene_tree.save_csv("/tmp/gene_family.csv")
 
-# CSV columns:
-# - name: node name
-# - parent: parent node index (or NaN for root)
-# - left_child, right_child: child indices (or NaN for leaves)
-# - length: branch length
-# - depth: time from the species tree's origin, a float at full precision
-# - species_node: mapped species node name
-# - species_node_left, species_node_right: the species nodes of the two children
-# - event: event type (Speciation, Duplication, Transfer, Loss, Leaf)
-# - recipient: for a transfer, the species node the transferred copy landed in
+# Write a file and return the DataFrame
+df = gene_tree.to_csv("/tmp/gene_family.csv")
 ```
+
+See the [14-column schema](PYTHON_API.md#to_csvfilepathnone---pddataframe)
+for details. The DataFrame uses text for parent and child indices, including
+empty strings for missing links. For numerical analysis, use
+[NumPy or Arrow](PYTHON_API.md#bulk-exports) and request the `name` column
+when you need gene labels.
 
 At a transfer, the **left child is the copy that stays in the donor** (the node's own `species_node`) and the
 **right child is the copy that lands in the recipient**. After `sample_extant()` (or any other sampling) a child of
 a kept node is the next surviving node below it, so `species_node_right` can be a species further down than the
-recipient; the `recipient` column keeps the branch the copy landed in.
+recipient. The `recipient` column keeps the branch the copy landed in.
 
 ```python
 extant = gene_tree.sample_extant()
-transfers = extant.to_csv().query("event == 'Transfer'")
+transfers = extant.transfers()
 print(transfers[["name", "species_node", "recipient", "species_node_right"]])
 ```
 
@@ -1045,7 +1044,8 @@ plt.savefig('/tmp/model_comparison.png')
 | `sample_by_species_names(species_names)` | Filter by species | `GeneTree` |
 | `to_xml()` | Convert to RecPhyloXML | `str` |
 | `save_xml(filepath)` | Save to RecPhyloXML | `None` |
-| `to_csv(filepath=None)` | Export to DataFrame | `pandas.DataFrame` |
+| `to_csv(filepath=None)` | Return a labeled DataFrame and optionally write CSV | `pandas.DataFrame` |
+| `save_csv(filepath)` | Write the same CSV without pandas | `None` |
 | `to_svg(filepath=None, open_browser=False)` | Generate SVG | `str` |
 | `display()` | Display in Jupyter | `None` |
 | `pairwise_distances(distance_type, leaves_only=True)` | Compute distances | `list[PairwiseDistance]` |

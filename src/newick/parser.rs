@@ -1,23 +1,10 @@
 //! Reading Newick-formatted strings into trees, and writing trees back out as
 //! Newick. The grammar itself lives in `newick.pest`.
 use crate::error::RustreeError;
+use crate::io::numbers::fixed6;
 use crate::node::view::TreeView;
 use crate::node::{FlatTree, Node};
 use std::io::Write;
-
-const THREE_DIGIT_TABLE: [[u8; 3]; 1000] = build_three_digit_table();
-
-const fn build_three_digit_table() -> [[u8; 3]; 1000] {
-    let mut table = [[b'0'; 3]; 1000];
-    let mut i = 0usize;
-    while i < 1000 {
-        table[i][0] = b'0' + ((i / 100) % 10) as u8;
-        table[i][1] = b'0' + ((i / 10) % 10) as u8;
-        table[i][2] = b'0' + (i % 10) as u8;
-        i += 1;
-    }
-    table
-}
 
 #[derive(Parser)]
 #[grammar = "newick/newick.pest"]
@@ -256,38 +243,9 @@ fn write_flat_newick_vec_recursive(
     push_length_fixed6(out, tree.length(index))
 }
 
-/// Append a colon and a length with exactly six fractional digits.
-/// Use one fixed-size write for the common single-digit integer part.
 #[inline]
 fn push_length_fixed6(out: &mut Vec<u8>, length: f64) -> Result<(), RustreeError> {
-    let scaled = length * 1_000_000.0;
-    if (0.0..10_000_000.0).contains(&scaled) {
-        let base = scaled as u32;
-        let fraction = scaled - base as f64;
-        let rounded = base + u32::from(fraction > 0.5);
-        // Delegate ties and near ties to the standard formatter. Half an
-        // ulp of the scaled value is below 1e-9 throughout this interval.
-        if (fraction - 0.5).abs() > 1e-9 && rounded < 10_000_000 {
-            let digit = (rounded / 1_000_000) as u8;
-            let [a, b, c] = THREE_DIGIT_TABLE[(rounded / 1000 % 1000) as usize];
-            let [d, e, f] = THREE_DIGIT_TABLE[(rounded % 1000) as usize];
-            out.extend_from_slice(&[b':', b'0' + digit, b'.', a, b, c, d, e, f]);
-            return Ok(());
-        }
-    } else if (10_000_000.0..9_007_199_254_740_992.0).contains(&scaled) {
-        let base = scaled as u64;
-        let fraction = scaled - base as f64;
-        if (fraction - 0.5).abs() > 1e-9 {
-            let rounded = base + u64::from(fraction > 0.5);
-            out.push(b':');
-            out.extend_from_slice(itoa::Buffer::new().format(rounded / 1_000_000).as_bytes());
-            let [a, b, c] = THREE_DIGIT_TABLE[(rounded / 1000 % 1000) as usize];
-            let [d, e, f] = THREE_DIGIT_TABLE[(rounded % 1000) as usize];
-            out.extend_from_slice(&[b'.', a, b, c, d, e, f]);
-            return Ok(());
-        }
-    }
-    write!(out, ":{length:.6}")?;
+    fixed6(out, b':', length)?;
     Ok(())
 }
 

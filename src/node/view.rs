@@ -10,6 +10,7 @@ pub(crate) enum Label<'a> {
 }
 
 impl Label<'_> {
+    #[inline]
     pub fn append(&self, out: &mut String) {
         match *self {
             Self::Stored(s) => out.push_str(s),

@@ -7,38 +7,14 @@ use std::fs;
 use std::process::Command;
 use std::sync::Arc;
 
-use crate::io::rectree_csv::RecTreeColumns;
 use crate::node::Event;
 use crate::sampling::{
     extract_extant_subtree, find_leaf_indices_by_names, mark_nodes_postorder, MarkedTree, NodeMark,
 };
 
-use super::arrays::{Format, Source};
+use super::arrays::{self, Format, Source};
 use super::reconciliation::{PyMultiSampleComparison, PyReconciliationComparison};
 use super::{extract_extant_gene_tree, parse_distance_type};
-
-/// Convert RecTreeColumns to a pandas DataFrame.
-pub(crate) fn columns_to_dataframe(py: Python, cols: &RecTreeColumns<&str>) -> PyResult<Py<PyAny>> {
-    let pandas = super::import_pymodule(py, "pandas")?;
-    let dict = pyo3::types::PyDict::new(py);
-    dict.set_item("node_id", &cols.node_id)?;
-    dict.set_item("name", &cols.name)?;
-    dict.set_item("parent", &cols.parent)?;
-    dict.set_item("left_child", &cols.left_child)?;
-    dict.set_item("left_child_name", &cols.left_child_name)?;
-    dict.set_item("right_child", &cols.right_child)?;
-    dict.set_item("right_child_name", &cols.right_child_name)?;
-    dict.set_item("length", &cols.length)?;
-    // a number: None (NaN in pandas) for a node without one
-    dict.set_item("depth", &cols.depth)?;
-    dict.set_item("species_node", &cols.species_node)?;
-    dict.set_item("species_node_left", &cols.species_node_left)?;
-    dict.set_item("species_node_right", &cols.species_node_right)?;
-    dict.set_item("event", &cols.event)?;
-    dict.set_item("recipient", &cols.recipient)?;
-    let df = pandas.call_method1("DataFrame", (dict,))?;
-    Ok(df.into())
-}
 
 /// A gene tree simulated under the DTL model.
 #[pyclass(name = "GeneTree", from_py_object)]
@@ -563,7 +539,8 @@ impl PyGeneTree {
     ///
     /// Returns a DataFrame with columns: node_id, name, parent, left_child,
     /// left_child_name, right_child, right_child_name, length, depth,
-    /// species_node, species_node_left, species_node_right, event
+    /// species_node, species_node_left, species_node_right, event, recipient.
+    /// Use `save_csv` if you only need the file.
     ///
     /// # Arguments
     /// * `filepath` - Optional path to save the CSV file
@@ -572,20 +549,17 @@ impl PyGeneTree {
     /// A pandas DataFrame with the gene tree data.
     #[pyo3(signature = (filepath=None))]
     fn to_csv(&self, py: Python, filepath: Option<&str>) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.borrowed_columns(None);
+        arrays::dataframe(py, &self.rec_tree, None, filepath)
+    }
 
-        if let Some(path) = filepath {
-            cols.save_csv(path)
-                .map_err(|e| PyValueError::new_err(format!("Failed to write CSV: {}", e)))?;
-        }
-
-        columns_to_dataframe(py, &cols)
+    /// Write all 14 labeled columns directly to a CSV file. No pandas dependency.
+    fn save_csv(&self, py: Python<'_>, filepath: &str) -> PyResult<()> {
+        arrays::save_csv(py, &self.rec_tree, filepath)
     }
 
     /// Return a DataFrame of transfer events (subset of `to_csv()` where event == "Transfer").
     fn transfers(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.borrowed_columns(Some(Event::Transfer));
-        columns_to_dataframe(py, &cols)
+        arrays::dataframe(py, &self.rec_tree, Some(Event::Transfer), None)
     }
 
     /// Transfers with donor/recipient as naming-invariant species CLADES.
@@ -597,17 +571,20 @@ impl PyGeneTree {
     /// species trees (e.g. a tree and its pruned/relabelled counterpart) without
     /// re-deriving descendant-leaf sets in Python.
     fn transfers_by_clade(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let species_tree = &self.rec_tree.species_tree;
-        let clades = species_tree.node_clades();
-        let name_to_idx: std::collections::HashMap<&str, usize> = species_tree
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.name.as_str(), i))
-            .collect();
+        let species_tree = self.rec_tree.species();
+        let locations = py.detach(|| self.rec_tree.transfer_locations());
+        let name_to_idx: HashMap<&str, usize> = if locations.is_empty() {
+            HashMap::new()
+        } else {
+            species_tree
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.name.as_str(), i))
+                .collect()
+        };
 
-        let cols = self.rec_tree.borrowed_columns(Some(Event::Transfer));
-        let n = cols.species_node.len();
+        let n = locations.len();
         let mut donor_species: Vec<&str> = Vec::with_capacity(n);
         let mut recipient_species: Vec<&str> = Vec::with_capacity(n);
         let mut donor_clade: Vec<Py<PyAny>> = Vec::with_capacity(n);
@@ -625,17 +602,29 @@ impl PyGeneTree {
             if let Some(set) = cached.get(&j) {
                 return Ok(set.clone_ref(py));
             }
-            let set = pyo3::types::PyFrozenSet::new(py, clades[j].iter())?
+            // Visit only clades referenced by the table. The frozenset
+            // owns its strings and removes duplicate leaf names.
+            let mut stack = vec![j];
+            let mut leaves = Vec::new();
+            while let Some(i) = stack.pop() {
+                let node = &species_tree.nodes[i];
+                if node.left_child.is_none() && node.right_child.is_none() {
+                    leaves.push(node.name.as_str());
+                } else {
+                    stack.extend(node.left_child);
+                    stack.extend(node.right_child);
+                }
+            }
+            let set = pyo3::types::PyFrozenSet::new(py, leaves)?
                 .into_any()
                 .unbind();
             cached.insert(j, set.clone_ref(py));
             Ok(set)
         };
 
-        for i in 0..n {
-            let donor = cols.species_node[i];
-            let left = cols.species_node_left[i];
-            let right = cols.species_node_right[i];
+        for locations in locations {
+            let [donor, left, right] =
+                locations.map(|id| id.map_or("", |i| species_tree.nodes[i].name.as_str()));
             // A transfer keeps exactly one copy on the donor species; the other
             // child is the recipient. Anything else is a malformed reconciliation
             // (e.g. a self-transfer where both copies stay on the donor) and is an
@@ -670,26 +659,22 @@ impl PyGeneTree {
 
     /// Return a DataFrame of duplication events (subset of `to_csv()` where event == "Duplication").
     fn duplications(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.borrowed_columns(Some(Event::Duplication));
-        columns_to_dataframe(py, &cols)
+        arrays::dataframe(py, &self.rec_tree, Some(Event::Duplication), None)
     }
 
     /// Return a DataFrame of loss events (subset of `to_csv()` where event == "Loss").
     fn losses(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.borrowed_columns(Some(Event::Loss));
-        columns_to_dataframe(py, &cols)
+        arrays::dataframe(py, &self.rec_tree, Some(Event::Loss), None)
     }
 
     /// Return a DataFrame of speciation events (subset of `to_csv()` where event == "Speciation").
     fn speciations(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.borrowed_columns(Some(Event::Speciation));
-        columns_to_dataframe(py, &cols)
+        arrays::dataframe(py, &self.rec_tree, Some(Event::Speciation), None)
     }
 
     /// Return a DataFrame of leaf events (subset of `to_csv()` where event == "Leaf").
     fn leaves(&self, py: Python) -> PyResult<Py<PyAny>> {
-        let cols = self.rec_tree.borrowed_columns(Some(Event::Leaf));
-        columns_to_dataframe(py, &cols)
+        arrays::dataframe(py, &self.rec_tree, Some(Event::Leaf), None)
     }
 
     /// Compute all pairwise distances between nodes in the gene tree.

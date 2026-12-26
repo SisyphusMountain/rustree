@@ -62,6 +62,7 @@ impl Text {
         }
     }
 
+    #[inline]
     pub fn push(&mut self, label: &Label<'_>) {
         label.append(&mut self.data);
         self.offsets.push(self.data.len() as i64);
@@ -75,6 +76,22 @@ impl Text {
                 PyString::new(py, label).into_any().unbind()
             })
             .collect()
+    }
+
+    pub(super) fn arrow<'py>(self, pa: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyAny>> {
+        let py = pa.py();
+        let n = self.offsets.len() - 1;
+        let buffer = pa.getattr("py_buffer")?;
+        let offsets = buffer.call1((self.offsets.into_pyarray(py),))?;
+        let data = buffer.call1((self.data.into_bytes().into_pyarray(py),))?;
+        pa.getattr("Array")?.call_method1(
+            "from_buffers",
+            (
+                pa.call_method0("large_string")?,
+                n,
+                (py.None(), offsets, data),
+            ),
+        )
     }
 }
 
@@ -143,22 +160,18 @@ impl Output<'_> {
                 Column::Int(_) | Column::Nullable(_) => "int64",
                 Column::Event(_) => "int8",
                 Column::Length(_) | Column::Depth(_) => "float64",
-                Column::Text(_) => "large_string",
+                Column::Text(text) => {
+                    result.set_item(name, text.arrow(&pa)?)?;
+                    continue;
+                }
             })?;
-            let array = if let Column::Text(text) = column {
-                let n = text.offsets.len() - 1;
-                let offsets = buffer.call1((text.offsets.into_pyarray(py),))?;
-                let data = buffer.call1((text.data.into_bytes().into_pyarray(py),))?;
-                from_buffers.call1((dtype, n, (py.None(), offsets, data)))?
-            } else {
-                let mask = mask
-                    .map(|bits| buffer.call1((bits.into_pyarray(py),)))
-                    .transpose()?;
-                let data = column.numpy(py);
-                let n = data.len()?;
-                let values = buffer.call1((data,))?;
-                from_buffers.call1((dtype, n, (mask, values)))?
-            };
+            let mask = mask
+                .map(|bits| buffer.call1((bits.into_pyarray(py),)))
+                .transpose()?;
+            let data = column.numpy(py);
+            let n = data.len()?;
+            let values = buffer.call1((data,))?;
+            let array = from_buffers.call1((dtype, n, (mask, values)))?;
             result.set_item(name, array)?;
         }
         Ok(pa

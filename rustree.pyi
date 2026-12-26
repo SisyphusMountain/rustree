@@ -1159,12 +1159,13 @@ class GeneTree:
         Columns: ``node_id``, ``name``, ``parent``, ``left_child``,
         ``left_child_name``, ``right_child``, ``right_child_name``,
         ``length``, ``depth``, ``species_node``, ``species_node_left``,
-        ``species_node_right``, ``event``, ``recipient``. ``length`` and
-        ``depth`` are numbers; the other columns are text.
+        ``species_node_right``, ``event``, ``recipient``. ``node_id``,
+        ``length`` and ``depth`` are numeric. The other columns are text.
 
-        ``depth`` is the node's time from the species tree's origin, a float at
-        full precision (NaN when unknown); the CSV file gives it as the shortest
-        decimal that reads back as the same float.
+        ``depth`` is the node's time from the species tree's origin. Unknown
+        depths are missing. The file preserves the full precision of depths
+        and writes lengths with six decimal places. Use ``save_csv`` for
+        file-only export without pandas.
 
         At a transfer of a simulated tree, the left child is the copy that stays
         in the donor (the node's own ``species_node``) and the right child is the
@@ -1184,6 +1185,13 @@ class GeneTree:
 
         Raises:
             ValueError: If writing fails.
+        """
+        ...
+
+    def save_csv(self, filepath: str) -> None:
+        """Write the same labeled CSV as ``to_csv(filepath)`` without pandas.
+
+        Returns None. Raises ValueError if the file cannot be written.
         """
         ...
 

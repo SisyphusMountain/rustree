@@ -2,6 +2,7 @@
 //! The reconciliation and names can be read without constructing a RecTree.
 
 use super::{DTLEvent, DtlHistory};
+use crate::io::rectree_csv::TableView;
 use crate::node::view::{GeneView, Label, TreeView};
 use crate::node::{Event, FlatTree, RecTree};
 use crate::sampling::MarkedTree;
@@ -25,16 +26,18 @@ impl Edge {
     }
 }
 
-struct HistoryTree<'a, const ANNOTATED: bool> {
+struct HistoryTree<const ANNOTATED: bool, const TABLE: bool> {
     edges: Vec<Edge>,
     kinds: Vec<Event>,
-    species: &'a FlatTree,
+    species: Arc<FlatTree>,
+    // Only tables need parents and exact end times. The root has no parent.
+    coordinates: Vec<(usize, f64)>,
 }
 
 impl DtlHistory {
     // Keep annotations in a separate array so Newick only needs three
     // words per edge. Only the annotated version implements GeneView.
-    fn topology<const ANNOTATED: bool>(&self) -> HistoryTree<'_, ANNOTATED> {
+    fn topology<const ANNOTATED: bool, const TABLE: bool>(&self) -> HistoryTree<ANNOTATED, TABLE> {
         let mut edges = Vec::with_capacity(self.nodes);
         edges.push(Edge::new(self.origin, self.start));
         let mut kinds = if ANNOTATED {
@@ -42,6 +45,11 @@ impl DtlHistory {
         } else {
             Vec::new()
         };
+        let mut coordinates = Vec::new();
+        if TABLE {
+            coordinates.reserve(self.nodes);
+            coordinates.push((0, self.start));
+        }
         for event in &self.events {
             let (id, time, kind, children) = Self::step(event, &self.species_tree);
             let next = edges.len();
@@ -50,10 +58,16 @@ impl DtlHistory {
             if ANNOTATED {
                 kinds[id] = kind;
             }
+            if TABLE {
+                coordinates[id].1 = time;
+            }
             if let Some([a, b]) = children {
                 edge.left = next;
                 edges.push(Edge::new(a, time));
                 edges.push(Edge::new(b, time));
+                if TABLE {
+                    coordinates.extend([(id, time); 2]);
+                }
             }
         }
         // Simultaneous zero-length branches can leave a node without
@@ -78,26 +92,39 @@ impl DtlHistory {
         HistoryTree {
             edges,
             kinds,
-            species: &self.species_tree,
+            species: Arc::clone(&self.species_tree),
+            coordinates,
         }
+    }
+
+    // The returned view owns its topology so the Python wrapper can release
+    // its history lock before doing any file I/O or calling Python.
+    pub(crate) fn table_view(&self) -> impl TableView {
+        self.topology::<true, true>()
+    }
+
+    /// Write the same reconciled node table as [`RecTree::save_csv`]
+    /// without constructing a named tree.
+    pub fn save_csv(&self, filepath: &str) -> std::io::Result<()> {
+        crate::io::rectree_csv::save_table(&self.table_view(), filepath)
     }
 
     /// The ape converter only needs topology, labels and branch lengths.
     #[cfg(feature = "r")]
     pub(crate) fn gene_topology(&self) -> impl TreeView + '_ {
-        self.topology::<false>()
+        self.topology::<false, false>()
     }
 
     /// Write the gene tree directly from the history, without a trailing
     /// semicolon, as in [`FlatTree::to_newick`].
     pub fn to_newick(&self) -> Result<String, crate::RustreeError> {
-        let out = crate::newick::newick_bytes(&self.topology::<false>())?;
+        let out = crate::newick::newick_bytes(&self.topology::<false, false>())?;
         String::from_utf8(out).map_err(|e| crate::RustreeError::Tree(e.to_string()))
     }
 
     /// Export the complete reconciled history as RecPhyloXML.
     pub fn to_xml(&self) -> String {
-        crate::io::rectree_xml::write_trees(&[&self.topology::<true>()])
+        crate::io::rectree_xml::write_trees(&[&self.topology::<true, false>()])
     }
 
     /// Names of surviving genes in node-index order, matching the full tree.
@@ -141,13 +168,13 @@ impl DtlHistory {
         if self.extant == 0 {
             return None;
         }
-        let tree = self.topology::<true>();
+        let tree = self.topology::<true, false>();
         let selection = MarkedTree::new(&tree, |id| *tree.event(id) == Event::Leaf)?;
         Some(selection.reconcile(&tree, species, remap))
     }
 }
 
-impl<const ANNOTATED: bool> TreeView for HistoryTree<'_, ANNOTATED> {
+impl<const ANNOTATED: bool, const TABLE: bool> TreeView for HistoryTree<ANNOTATED, TABLE> {
     fn len(&self) -> usize {
         self.edges.len()
     }
@@ -168,13 +195,13 @@ impl<const ANNOTATED: bool> TreeView for HistoryTree<'_, ANNOTATED> {
     }
 }
 
-impl GeneView for HistoryTree<'_, true> {
+impl<const TABLE: bool> GeneView for HistoryTree<true, TABLE> {
     type Tree = Self;
     fn genes(&self) -> &Self {
         self
     }
     fn species(&self) -> &FlatTree {
-        self.species
+        &self.species
     }
     fn location(&self, i: usize) -> Option<usize> {
         Some(self.edges[i].species)
@@ -186,5 +213,14 @@ impl GeneView for HistoryTree<'_, true> {
         let edge = &self.edges[i];
         (self.kinds[i] == Event::Transfer && edge.left != 0)
             .then(|| self.edges[edge.left + 1].species)
+    }
+}
+
+impl TableView for HistoryTree<true, true> {
+    fn parent(&self, i: usize) -> Option<usize> {
+        (i != 0).then(|| self.coordinates[i].0)
+    }
+    fn depth(&self, i: usize) -> Option<f64> {
+        Some(self.coordinates[i].1)
     }
 }

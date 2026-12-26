@@ -17,9 +17,10 @@ pip install maturin
 maturin develop --release
 ```
 
-The base package can simulate trees without any Python dependencies.
-Install `rustree-phylo[numpy]` for array exports, `rustree-phylo[arrow]` for
-NumPy and PyArrow, or `rustree-phylo[all]` to include pandas and plotting.
+The base package can simulate trees and write CSV files without any Python
+dependencies. Install `rustree-phylo[dataframe]` for pandas tables,
+`rustree-phylo[numpy]` for NumPy arrays, `rustree-phylo[arrow]` for NumPy
+and PyArrow, or `rustree-phylo[all]` for all of these and plotting.
 For a local development build, use `maturin develop --release --extras all`.
 
 ## Quick Start
@@ -42,7 +43,7 @@ print(f"Events: {gene_tree.count_events()}")
 species_tree.save_newick("species.nwk")
 gene_tree.save_newick("gene.nwk")
 gene_tree.save_xml("reconciled.recphyloxml")
-df = gene_tree.to_csv("gene_tree.csv")
+gene_tree.save_csv("gene_tree.csv")
 ```
 
 ## Bulk exports
@@ -52,6 +53,21 @@ array per column. `to_arrow()` returns a `pyarrow.Table`. Both methods build
 only the requested columns, in the order you specify. Omit `columns` to get
 all numeric columns. Use a nonempty sequence of distinct names to select
 columns, including optional labels.
+
+For example, `gene.to_numpy()` includes the integer `event` and
+`species_node` columns. A transfer has event code `2`, and a species ID
+of `17` refers to row 17 of the associated species tree. Requesting
+`name` adds the gene label. It leaves the other fields numeric.
+
+```python
+data = gene_tree.to_numpy(["name", "event", "species_node"])
+species_names = gene_tree.species_tree.to_numpy(["name"])["name"]
+i = 0
+event = rustree.EVENT_NAMES[data["event"][i]]
+node = data["species_node"][i]
+species = species_names[node] if node >= 0 else None
+print(data["name"][i], event, species)
+```
 
 | Object | Methods | Rows |
 |---|---|---|
@@ -463,7 +479,10 @@ Save RecPhyloXML to a file.
 
 #### `to_csv(filepath=None) -> pd.DataFrame`
 
-Export gene tree node data as a pandas DataFrame. Optionally saves to CSV file.
+Return a pandas DataFrame with all gene and species labels in node ID
+order. Passing a filename also writes the table to disk. Each call returns
+an independent DataFrame and respects pandas' string storage setting.
+Use `save_csv(filepath)` to write the same file without building a DataFrame.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -475,13 +494,13 @@ The returned pandas DataFrame includes the following 14 columns.
 |--------|-------------|
 | `node_id` | Node index |
 | `name` | Node name |
-| `parent` | Parent node index (empty for root) |
-| `left_child` | Left child node index (empty for leaves) |
+| `parent` | Parent index as text, empty for the root |
+| `left_child` | Left child index as text, empty for leaves |
 | `left_child_name` | Name of the left child node |
-| `right_child` | Right child node index (empty for leaves) |
+| `right_child` | Right child index as text, empty for leaves |
 | `right_child_name` | Name of the right child node |
 | `length` | Branch length |
-| `depth` | Node depth from root |
+| `depth` | Time from the species tree's origin, missing if unknown |
 | `species_node` | Name of the mapped species tree node |
 | `species_node_left` | Species node of the left child |
 | `species_node_right` | Species node of the right child |
@@ -492,6 +511,21 @@ The returned pandas DataFrame includes the following 14 columns.
 df = gene.to_csv("gene_tree_data.csv")
 print(df[['name', 'species_node', 'event']].head(10))
 ```
+
+#### `save_csv(filepath: str) -> None`
+
+Write the same 14 columns directly from Rust. This method requires no
+pandas, NumPy or PyArrow installation. It returns `None` and raises
+`ValueError` if the file cannot be written.
+
+```python
+gene.save_csv("gene_tree_data.csv")
+```
+
+Both file writers use UTF-8. They quote labels containing commas, double
+quotes or line breaks and double any embedded quotes. Lengths have six
+decimal places in the file and full precision in the DataFrame. Depths
+retain full precision in both. Missing depths are blank in the file.
 
 ### Pairwise Distances
 
@@ -665,7 +699,7 @@ When `replacement_transfer` is set (0.0 to 1.0), each transfer has a probability
 
 ## CSV Formats
 
-### Gene Tree CSV (`to_csv`)
+### Gene Tree CSV (`to_csv` and `save_csv`)
 
 The [gene tree export](#to_csvfilepathnone---pddataframe) includes 14 columns.
 For numeric node IDs and event codes see [bulk exports](#bulk-exports).

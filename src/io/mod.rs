@@ -1,6 +1,7 @@
 //! I/O utilities for tree serialization and file operations.
 
 pub mod csv;
+pub(crate) mod numbers;
 pub mod recphyloxml;
 pub mod rectree_csv;
 pub mod rectree_xml;

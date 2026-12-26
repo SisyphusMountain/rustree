@@ -40,10 +40,11 @@ def same_columns(actual, expected):
 
 
 def check_pandas(gene):
-    # First visit the history, then materialize a named tree through pandas.
+    # Both exports can use the history. Force a named tree before comparing again.
     before = gene.to_numpy([*GENE, "name"])
     check_schema(before, [*GENE, "name"], gene.num_nodes())
     frame = gene.to_csv()
+    gene.find_node_index(frame["name"].iloc[0])
     same_columns(gene.to_numpy([*GENE, "name"]), before)
     for field in ("name", "node_id", "length"):
         np.testing.assert_array_equal(before[field], frame[field].to_numpy())
