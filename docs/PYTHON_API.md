@@ -254,9 +254,13 @@ gene = tree.simulate_dtl(
 )
 ```
 
-#### `simulate_dtl_batch(n, lambda_d, lambda_t, lambda_l, ...) -> list[GeneTree]`
+#### `simulate_dtl_batch(n, lambda_d, lambda_t, lambda_l, max_alive_copies, ...) -> GeneForest`
 
-Simulate `n` gene trees efficiently. Pre-computes shared data (depths, contemporaneity) once. Same parameters as `simulate_dtl` plus `n` and `max_alive_copies` (`None`: no ceiling). Each rate is one number for all gene trees, or a list with one value per gene tree.
+Run `n` draws on the same species tree. Each DTL rate can be a number or a list
+of `n` values. Pass `max_alive_copies=None` for unrestricted draws. A ceiling
+stops each draw that exceeds it and records its zero-based index in
+`forest.abandoned_draws`. The forest contains the completed families in order.
+A ceiling is incompatible with `require_extant=True`.
 
 ```python
 gene_trees = tree.simulate_dtl_batch(n=100, lambda_d=0.5, lambda_t=0.3, lambda_l=0.2, max_alive_copies=None, seed=42)
@@ -265,24 +269,51 @@ gene_trees = tree.simulate_dtl_batch(n=100, lambda_d=0.5, lambda_t=0.3, lambda_l
 gene_trees = tree.simulate_dtl_batch(n=3, lambda_d=0.5, lambda_t=[0.1, 0.3, 0.9], lambda_l=0.2, max_alive_copies=None, seed=42)
 ```
 
+#### `simulate_dtl_iter(lambda_d, lambda_t, lambda_l, ..., n=1, ...) -> DtlSimIter`
+
+Draw one tree per iteration. With the same seed and scalar rates, an unrestricted
+serial batch and its iterator use the same random stream. Process each result
+as it arrives to bound memory. The per-species equivalent is
+`simulate_dtl_per_species_iter`.
+
+#### `simulate_dtl_batch_parallel(seeds, lambda_d, lambda_t, lambda_l, transfer_alpha, replacement_transfer, max_alive_copies, per_species, n_threads) -> GeneForest`
+
+Supply one integer seed per draw. Each seed starts its own random stream.
+Results stay in seed order for any positive `n_threads`. Set `per_species`
+to select the rate model. The serial batch and the parallel batch both
+release the Python GIL during simulation.
+
+```python
+forest = tree.simulate_dtl_batch_parallel(
+    list(range(100)), 0.2, 0.2, 0.1, None, None, None, False, 4
+)
+```
+
 #### `simulate_dtl_per_species(lambda_d, lambda_t, lambda_l, ...) -> GeneTree`
 
-Simulate a gene tree using the **per-species** DTL model (Zombi-style). Event rates scale with the number of *species hosting genes*, not the number of gene copies. This means duplications do not increase the event rate.
-
-Same parameters as `simulate_dtl`.
+In the **per-species** DTL model (Zombi-style), each living species contributes
+to the proposal rate. A duplication leaves that rate unchanged. The optional
+arguments are `transfer_alpha`, `replacement_transfer`, `require_extant` and
+`seed`.
 
 ```python
 # Per-species model typically produces fewer events than per-gene-copy
 gene_per_species = tree.simulate_dtl_per_species(0.5, 0.3, 0.2, seed=42)
 ```
 
-#### `simulate_dtl_per_species_batch(n, lambda_d, lambda_t, lambda_l, ...) -> list[GeneTree]`
+#### `simulate_dtl_per_species_batch(n, lambda_d, lambda_t, lambda_l, ...) -> GeneForest`
 
 Batch version of `simulate_dtl_per_species`. Same parameters plus `n`.
 
 ---
 
 ## `GeneTree`
+
+At return time, simulation has completed every random draw for this family.
+Counts, extant names, extant sampling, Newick and XML can use the event
+history directly. Operations such as `find_node_index` construct the full
+named tree on first use. Multiple references share that immutable tree.
+Keeping one family from a forest lets the others be freed.
 
 Represents a reconciled gene tree with its mapping to a species tree and event annotations.
 
@@ -498,7 +529,10 @@ Events occur at a rate proportional to the **number of gene copies**. If there a
 
 ### Per-Species Model (`simulate_dtl_per_species`)
 
-Events occur at a rate proportional to the **number of species hosting at least one gene copy**. Multiple copies in the same species do not increase the rate. When an event occurs, a random species is chosen, then a random gene copy within that species is affected. This is the model used by Zombi.
+With scalar rates and `s` living species, the proposal rate is
+`s * (lambda_d + lambda_t + lambda_l)`. Each proposal chooses a living
+species uniformly. An empty species leaves the population unchanged.
+Otherwise the simulator chooses one of its copies uniformly.
 
 ### Assortative Transfers (`transfer_alpha`)
 

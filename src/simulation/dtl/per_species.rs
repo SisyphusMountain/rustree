@@ -1,8 +1,8 @@
 #![allow(clippy::too_many_arguments)]
 //! Per-species DTL (Duplication-Transfer-Loss) simulation (Zombi-style)
 //!
-//! This module contains the per-species model where DTL event rates are
-//! proportional to the number of alive species, not the number of gene copies.
+//! Each living species contributes to the proposal rate. A proposal that
+//! hits an empty species leaves the population unchanged.
 //! Uses the shared Gillespie loop with PerSpecies mode.
 
 use crate::error::RustreeError;
@@ -17,8 +17,8 @@ use super::{prepare_simulation, BranchDTLRates, DTLConfig};
 /// Returns a lazy iterator that generates gene trees one at a time (per-species model).
 ///
 /// This is the core implementation for the Zombi-style per-species DTL model.
-/// In this model, the DTL event rate is proportional to the number of ALIVE species,
-/// NOT the number of gene copies.
+/// With uniform rates, the DTL proposal rate is proportional to the number
+/// of living species. Duplication leaves that rate unchanged.
 ///
 /// All other functions in this module are thin wrappers around this iterator.
 ///

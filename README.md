@@ -33,8 +33,8 @@ reconciliations against one another, and runs the external
 
 ### Python
 
-The package is published as `rustree-phylo` (the name `rustree` was already
-taken on PyPI) and imported as `rustree`:
+The Python distribution is named `rustree-phylo`. Import it as `rustree`.
+For a release available on your package index, use
 
 ```bash
 pip install rustree-phylo
@@ -54,7 +54,8 @@ maturin develop --release
 
 ### Rust
 
-The crate is `rustree-phylo` on crates.io; its library is still named `rustree`:
+The Cargo package name is `rustree-phylo` and the library name is `rustree`.
+For a registry release, use
 
 ```toml
 [dependencies]
@@ -67,8 +68,7 @@ use rustree::dtl::simulate_dtl;
 
 ### R
 
-The R side is a set of wrapper functions, not a formal R package. Build the
-shared library, then load it and source the wrappers:
+Build the shared library, then load it in R and source the wrapper functions.
 
 ```bash
 cargo build --release --features r
@@ -101,7 +101,7 @@ print(gt.count_events())
 print(sp.to_newick()[:40])
 ```
 
-`count_events()` returns a **dictionary**, not a tuple. Read it by key:
+Read event counts by key in the dictionary returned by `count_events()`.
 
 ```python
 counts = gt.count_events()
@@ -115,6 +115,18 @@ tree explicitly:
 ```python
 sp.num_leaves()               # 12 — includes 2 extinct lineages
 sp.sample_extant().num_leaves()  # 10 — exactly the n you asked for
+```
+
+Reuse `sp` across families. A batch returns a `GeneForest` and completes
+every random draw before returning. For a large run, the iterator keeps
+only one family at a time if the caller releases each tree.
+
+```python
+forest = sp.simulate_dtl_batch(100, 0.2, 0.2, 0.1, max_alive_copies=None, seed=7)
+print(forest[0].count_events())
+
+stream = sp.simulate_dtl_iter(0.2, 0.2, 0.1, n=100, seed=7)
+print(sum(tree.num_extant() for tree in stream))
 ```
 
 ### R
@@ -138,14 +150,13 @@ plot(as_ape_phylo(sp))
 
 ```rust
 use rand::{rngs::StdRng, SeedableRng};
-use rustree::bd::simulate_bd_tree_bwd;
+use rustree::bd::simulate_bd_tree;
 use rustree::dtl::simulate_dtl;
 
 let mut rng = StdRng::seed_from_u64(42);
 
 // 10 present-day species; speciation rate 1.0, extinction rate 0.3
-let (mut species_tree, _bd_events) = simulate_bd_tree_bwd(10, 1.0, 0.3, &mut rng)?;
-species_tree.assign_depths();
+let species_tree = simulate_bd_tree(10, 1.0, 0.3, &mut rng)?;
 
 // One gene family inside it: duplication, transfer and loss rates
 let origin = species_tree.root;
@@ -155,9 +166,14 @@ let (rec_tree, events) = simulate_dtl(
 println!("{} gene nodes, {} events", rec_tree.gene_tree.nodes.len(), events.len());
 ```
 
-Both simulation entry points return the tree together with the list of events
-that produced it. `assign_depths()` must be called before anything that reads
-node depths or branch lengths.
+`simulate_bd_tree` returns a tree with root-relative depths. To keep the
+birth–death event log too, use `simulate_bd_tree_bwd` and call
+`assign_depths()` on its tree to convert backward ages to depths.
+
+For many families, use `simulate_dtl_iter`. Its `next_history()` method
+returns a complete event history that can be counted, sampled or exported
+directly. `into_parts()` gives the same tree and separate events as `next()`.
+`into_tree()` attaches the event log and transfer recipients to the tree.
 
 ## Documentation
 
@@ -170,6 +186,7 @@ node depths or branch lengths.
 | [docs/ALERAX_INTEGRATION.md](docs/ALERAX_INTEGRATION.md) | Running AleRax from rustree |
 | [docs/LTT_PLOTS.md](docs/LTT_PLOTS.md) | Lineage-through-time plots |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the crate is laid out |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Choosing a simulation API, timings and reproducible benchmarks |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development workflow and house rules |
 | [examples/README.md](examples/README.md) | Runnable examples in Rust, Python and R |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What each part of the library still needs |
@@ -181,8 +198,8 @@ and type checkers show the reference inline.
 
 ```bash
 cargo test                                  # Rust tests
-cargo clippy --all-targets -- -D warnings   # lints, as CI runs them
-cargo fmt --all                             # formatting, as CI checks it
+cargo clippy -- -D warnings                 # lints, as CI runs them
+cargo fmt --all --check                     # check formatting
 pytest tests/python/                        # Python tests (after maturin develop --release)
 ```
 

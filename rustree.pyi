@@ -582,8 +582,8 @@ class SpeciesTree:
     ) -> GeneTree:
         """Simulate a gene tree using the Zombi-style per-species DTL model.
 
-        In this model, the event rate is proportional to the number of
-        *species* with gene copies, NOT the number of gene copies.
+        Each living species contributes to the proposal rate. A proposal
+        that hits an empty species leaves the population unchanged.
 
         Args:
             lambda_d: Duplication rate per species per unit time.
@@ -684,8 +684,8 @@ class SpeciesTree:
     ) -> DtlSimIter:
         """Create a lazy iterator that generates gene trees one at a time (per-species model).
 
-        In the per-species (Zombi-style) model, the DTL event rate scales
-        with the number of alive species, NOT the number of gene copies.
+        In the per-species (Zombi-style) model, the DTL proposal rate scales
+        with the number of living species. Empty species skip the proposal.
 
         Args:
             lambda_d: Duplication rate per species per unit time.
@@ -938,7 +938,9 @@ class GeneTree:
     """A gene tree simulated under the DTL model (or parsed from file).
 
     Contains the reconciled gene tree with species mapping, event annotations,
-    and a reference to the associated species tree.
+    and a reference to the associated species tree. A simulated family has
+    a complete event history. Operations that need the full named tree
+    construct it once, on demand.
     """
 
     def to_newick(self) -> str:

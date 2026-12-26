@@ -163,8 +163,8 @@ fn simulate_dtl_batch_r(
 
 /// Simulate a single DTL gene tree using the Zombi-style per-species model.
 ///
-/// In this model, the event rate is proportional to the number of SPECIES
-/// with gene copies, NOT the number of gene copies themselves.
+/// Each living species contributes to the proposal rate. A proposal that
+/// hits an empty species leaves the population unchanged.
 ///
 /// @param species_tree_list Species tree from simulate_species_tree_r
 /// @param lambda_d Duplication rate per species per unit time
