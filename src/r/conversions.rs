@@ -5,8 +5,10 @@ use extendr_api::prelude::*;
 use std::str::FromStr;
 
 use crate::bd::{BDEvent, TreeEvent};
-use crate::dtl::DTLEvent;
+use crate::dtl::{DTLEvent, DtlHistory};
+use crate::node::view::{Label, TreeView};
 use crate::node::{Event, FlatNode, FlatTree};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ApeOrder {
@@ -34,69 +36,67 @@ impl ApeOrder {
     }
 }
 
-fn preorder_indices_checked(tree: &FlatTree) -> Result<Vec<usize>> {
-    let n = tree.nodes.len();
-    if n == 0 {
-        return Err(Error::Other(
-            "tree must contain at least one node".to_string(),
-        ));
-    }
-    if tree.root >= n {
-        return Err(Error::Other(format!(
-            "tree root index {} is outside the valid node range 0..{}",
-            tree.root,
-            n.saturating_sub(1)
-        )));
-    }
-
-    let mut stack = Vec::with_capacity(n);
-    let mut visited = vec![false; n];
-    let mut preorder = Vec::with_capacity(n);
-    stack.push(tree.root);
-
-    while let Some(idx) = stack.pop() {
-        if idx >= n {
-            return Err(Error::Other(format!(
-                "tree contains child index {} outside the valid node range 0..{}",
-                idx,
-                n.saturating_sub(1)
-            )));
-        }
-        if visited[idx] {
-            return Err(Error::Other(
-                "tree contains a cycle or a node with multiple parents".to_string(),
-            ));
-        }
-
-        visited[idx] = true;
-        preorder.push(idx);
-
-        let node = &tree.nodes[idx];
-        if let Some(right) = node.right_child {
-            stack.push(right);
-        }
-        if let Some(left) = node.left_child {
-            stack.push(left);
-        }
-    }
-
-    if preorder.len() != n {
-        return Err(Error::Other(
-            "tree contains nodes that are not reachable from the root".to_string(),
-        ));
-    }
-
-    Ok(preorder)
-}
-
 pub(crate) fn flattree_to_ape_phylo(
     tree: &FlatTree,
     order: &str,
     use_node_labels: bool,
     include_root_edge: bool,
 ) -> Result<Robj> {
+    to_ape_phylo(
+        tree,
+        order,
+        use_node_labels,
+        include_root_edge,
+        |idx, expected| {
+            let node = &tree.nodes[idx];
+            if node.parent != expected {
+                return Err(Error::Other(format!(
+                "parent and child links are inconsistent at node {} ('{}'): parent={:?}, child-derived parent={:?}",
+                idx, node.name, node.parent, expected
+            )));
+            }
+            Ok(())
+        },
+    )
+}
+
+pub(crate) fn history_to_ape_phylo(
+    history: &DtlHistory,
+    order: &str,
+    use_node_labels: bool,
+    include_root_edge: bool,
+) -> Result<Robj> {
+    // The compact topology only stores children. Derive parents in preorder.
+    to_ape_phylo(
+        &history.gene_topology(),
+        order,
+        use_node_labels,
+        include_root_edge,
+        |_, _| Ok(()),
+    )
+}
+
+fn to_ape_phylo(
+    tree: &impl TreeView,
+    order: &str,
+    use_node_labels: bool,
+    include_root_edge: bool,
+    check_parent: impl Fn(usize, Option<usize>) -> Result<()>,
+) -> Result<Robj> {
     let order = ApeOrder::parse(order)?;
-    let n = tree.nodes.len();
+    let n = tree.len();
+    if n == 0 {
+        return Err(Error::Other(
+            "tree must contain at least one node".to_string(),
+        ));
+    }
+    if tree.root() >= n {
+        return Err(Error::Other(format!(
+            "tree root index {} is outside the valid node range 0..{}",
+            tree.root(),
+            n - 1
+        )));
+    }
     if n > i32::MAX as usize {
         return Err(Error::Other(format!(
             "ape phylo objects use 32-bit R integer node IDs; tree has {} nodes",
@@ -104,147 +104,101 @@ pub(crate) fn flattree_to_ape_phylo(
         )));
     }
 
-    let preorder = preorder_indices_checked(tree)?;
-    let mut tip_nodes = Vec::new();
-    let mut internal_nodes = Vec::new();
-
-    for &idx in &preorder {
-        let node = &tree.nodes[idx];
-        match (node.left_child, node.right_child) {
-            (None, None) => tip_nodes.push(idx),
-            (Some(_), Some(_)) => internal_nodes.push(idx),
+    // In a binary tree the first ceil(n/2) ape IDs are tips. Assign IDs
+    // and record parents in one traversal. A zero ID marks an unseen node.
+    let tips = n.div_ceil(2);
+    let mut ids = vec![0_i32; n];
+    let mut tip_nodes = Vec::with_capacity(tips);
+    let mut internal_nodes = Vec::with_capacity(n - tips);
+    let mut parents = vec![0_i32; n];
+    let mut edge_order = Vec::with_capacity(n - 1);
+    let mut stack = vec![(tree.root(), None)];
+    while let Some((idx, parent)) = stack.pop() {
+        if idx >= n {
+            return Err(Error::Other(format!(
+                "tree contains child index {} outside the valid node range 0..{}",
+                idx,
+                n - 1
+            )));
+        }
+        if ids[idx] != 0 {
+            return Err(Error::Other(
+                "tree contains a cycle or a node with multiple parents".to_string(),
+            ));
+        }
+        check_parent(idx, parent)?;
+        if let Some(p) = parent {
+            parents[idx] = ids[p];
+            if order == ApeOrder::Cladewise {
+                edge_order.push(idx);
+            }
+        }
+        match tree.children(idx) {
+            (None, None) => {
+                tip_nodes.push(idx);
+                ids[idx] = tip_nodes.len() as i32;
+            }
+            (Some(left), Some(right)) => {
+                internal_nodes.push(idx);
+                ids[idx] = (tips + internal_nodes.len()) as i32;
+                stack.push((right, Some(idx)));
+                stack.push((left, Some(idx)));
+            }
             _ => {
                 return Err(Error::Other(format!(
                     "ape conversion expects binary or leaf nodes; node {} ('{}') has exactly one child",
-                    idx, node.name
+                    idx, tree.label(idx).into_string()
                 )));
             }
         }
     }
-
-    if tip_nodes.is_empty() {
+    if tip_nodes.len() + internal_nodes.len() != n {
         return Err(Error::Other(
-            "tree must contain at least one tip".to_string(),
+            "tree contains nodes that are not reachable from the root".to_string(),
         ));
     }
-
-    let n_tip = tip_nodes.len();
-    let n_node = internal_nodes.len();
-    let mut rustree_to_ape = vec![0_i32; n];
-
-    for (pos, &idx) in tip_nodes.iter().enumerate() {
-        rustree_to_ape[idx] = (pos + 1) as i32;
-    }
-    for (pos, &idx) in internal_nodes.iter().enumerate() {
-        rustree_to_ape[idx] = (n_tip + pos + 1) as i32;
-    }
-
-    let mut derived_parent = vec![None; n];
-    for &idx in &preorder {
-        let node = &tree.nodes[idx];
-        for child in [node.left_child, node.right_child].into_iter().flatten() {
-            if child >= n {
-                return Err(Error::Other(format!(
-                    "tree contains child index {} outside the valid node range 0..{}",
-                    child,
-                    n.saturating_sub(1)
-                )));
-            }
-            if let Some(existing_parent) = derived_parent[child] {
-                return Err(Error::Other(format!(
-                    "node {} has multiple parents: {} and {}",
-                    child, existing_parent, idx
-                )));
-            }
-            derived_parent[child] = Some(idx);
+    if order == ApeOrder::Postorder {
+        for &idx in internal_nodes.iter().rev() {
+            let (left, right) = tree.children(idx);
+            edge_order.extend([left, right].into_iter().flatten());
         }
     }
 
-    for (idx, node) in tree.nodes.iter().enumerate() {
-        let expected_parent = if idx == tree.root {
-            None
-        } else {
-            derived_parent[idx]
-        };
-        if node.parent != expected_parent {
-            return Err(Error::Other(format!(
-                "parent and child links are inconsistent at node {} ('{}'): parent={:?}, child-derived parent={:?}",
-                idx, node.name, node.parent, expected_parent
-            )));
-        }
-    }
-
-    let edge_order = match order {
-        ApeOrder::Cladewise => {
-            let mut edge_order = preorder;
-            edge_order.retain(|&idx| idx != tree.root);
-            edge_order
-        }
-        ApeOrder::Postorder => {
-            let mut edge_order = Vec::with_capacity(n.saturating_sub(1));
-            for &parent in internal_nodes.iter().rev() {
-                let node = &tree.nodes[parent];
-                for child in [node.left_child, node.right_child].into_iter().flatten() {
-                    edge_order.push(child);
-                }
-            }
-            edge_order
-        }
-    };
-    let n_edge = edge_order.len();
-    if n_edge > i32::MAX as usize {
-        return Err(Error::Other(format!(
-            "ape phylo edge matrices use 32-bit R dimensions; tree has {} edges",
-            n_edge
-        )));
-    }
-
-    for &idx in &edge_order {
-        if derived_parent[idx].is_none() {
-            return Err(Error::Other(format!("non-root node {} has no parent", idx)));
-        }
-    }
-
-    let edge = Robj::from(RMatrix::<i32>::new_matrix(n_edge, 2, |row, col| {
+    let edge = Robj::from(RMatrix::<i32>::new_matrix(n - 1, 2, |row, col| {
         let idx = edge_order[row];
-        match col {
-            0 => {
-                let parent = derived_parent[idx].expect("edge parent checked before allocation");
-                rustree_to_ape[parent]
-            }
-            _ => rustree_to_ape[idx],
+        if col == 0 {
+            parents[idx]
+        } else {
+            ids[idx]
         }
     }));
-
-    let edge_lengths: Vec<f64> = edge_order
+    let edge_lengths = edge_order
         .iter()
-        .map(|&idx| tree.nodes[idx].length)
-        .collect();
-    let tip_labels: Vec<&str> = tip_nodes
-        .iter()
-        .map(|&idx| tree.nodes[idx].name.as_str())
-        .collect();
+        .map(|&idx| tree.length(idx))
+        .collect_robj();
+    let labels = |indices: &[usize]| {
+        Strings::from_values(indices.iter().map(|&idx| match tree.label(idx) {
+            Label::Stored(name) => Cow::Borrowed(name),
+            generated => Cow::Owned(generated.into_string()),
+        }))
+    };
 
     let mut names = vec!["edge", "edge.length", "tip.label", "Nnode"];
     let mut values = vec![
         edge,
-        Robj::from(edge_lengths),
-        Robj::from(tip_labels),
-        Robj::from(n_node as i32),
+        edge_lengths,
+        Robj::from(labels(&tip_nodes)),
+        Robj::from(internal_nodes.len() as i32),
     ];
-
-    if use_node_labels && n_node > 0 {
-        let node_labels: Vec<&str> = internal_nodes
+    if use_node_labels
+        && internal_nodes
             .iter()
-            .map(|&idx| tree.nodes[idx].name.as_str())
-            .collect();
-        if node_labels.iter().any(|label| !label.is_empty()) {
-            names.push("node.label");
-            values.push(Robj::from(node_labels));
-        }
+            .any(|&i| !matches!(tree.label(i), Label::Stored("")))
+    {
+        names.push("node.label");
+        values.push(Robj::from(labels(&internal_nodes)));
     }
-
-    let root_length = tree.nodes[tree.root].length;
+    let root_length = tree.length(tree.root());
     if include_root_edge && root_length.is_finite() {
         names.push("root.edge");
         values.push(Robj::from(root_length));

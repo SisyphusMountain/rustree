@@ -111,6 +111,25 @@ run_test("simulate_dtl_batch_ape accepts matching named arguments", {
               "all ape batch elements should be phylo")
 })
 
+run_test("ape output matches conversion of the same complete histories", {
+  for (model in c("simulate_dtl", "simulate_dtl_per_species")) {
+    params <- list(species_tree = sptr, lambda_d = 0.1, lambda_t = 0.3,
+                   lambda_l = 0.2, transfer_alpha = 2, seed = 752L)
+    trees <- do.call(paste0(model, "_batch"), c(params, list(n = 5L)))
+    for (order in c("cladewise", "postorder")) {
+      for (labels in c(TRUE, FALSE)) {
+        opts <- list(order = order, use_node_labels = labels,
+                     include_root_edge = !labels)
+        expected <- do.call(as_ape_multiPhylo, c(list(trees), opts))
+        actual <- do.call(paste0(model, "_batch_ape"), c(params, list(n = 5L), opts))
+        assert_true(identical(actual, expected), paste(model, order, labels))
+        one <- do.call(paste0(model, "_ape"), c(params, opts))
+        assert_true(identical(one, expected[[1L]]), paste(model, "single", order, labels))
+      }
+    }
+  }
+})
+
 run_test("simulate_dtl_batch works for provided snippet tree", {
   snippet_newick <- paste0(
     "((((e0:0.364409,e11:0.364409):1.13153,e6:1.495939):0.556356,",

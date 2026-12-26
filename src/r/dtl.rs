@@ -23,17 +23,28 @@ fn dtl_batch_to_rlist(
     Ok(List::from_values(families))
 }
 
+fn dtl_one_to_ape(
+    mut iter: crate::dtl::DtlSimIter<'_, StdRng>,
+    order: &str,
+    use_node_labels: bool,
+    include_root_edge: bool,
+) -> Result<Robj> {
+    let history = iter.next_history().expect("single simulation requested")
+        .map_err(|e| Error::Other(e.to_string()))?;
+    history_to_ape_phylo(&history, order, use_node_labels, include_root_edge)
+}
+
 fn dtl_batch_to_ape(
-    iter: crate::dtl::DtlSimIter<'_, StdRng>,
+    mut iter: crate::dtl::DtlSimIter<'_, StdRng>,
     order: &str,
     use_node_labels: bool,
     include_root_edge: bool,
 ) -> Result<Robj> {
     let mut families = Vec::with_capacity(iter.size_hint().0);
-    for draw in iter {
-        let (tree, _) = draw.map_err(|e| Error::Other(e.to_string()))?;
-        families.push(flattree_to_ape_phylo(
-            &tree.gene_tree, order, use_node_labels, include_root_edge,
+    while let Some(draw) = iter.next_history() {
+        let history = draw.map_err(|e| Error::Other(e.to_string()))?;
+        families.push(history_to_ape_phylo(
+            &history, order, use_node_labels, include_root_edge,
         )?);
     }
     Robj::from(List::from_values(families)).set_class(["multiPhylo"])
@@ -304,7 +315,7 @@ fn simulate_dtl_ape_r(
     let repl = extract_replacement(&replacement_transfer)?;
 
     let origin_species = species_tree.root;
-    let (rec_tree, _) = simulate_dtl(
+    let iter = simulate_dtl_iter(
         &species_tree,
         origin_species,
         lambda_d,
@@ -312,13 +323,14 @@ fn simulate_dtl_ape_r(
         lambda_l,
         alpha,
         repl,
+        1,
         require_extant,
         &mut rng,
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    flattree_to_ape_phylo(
-        &rec_tree.gene_tree,
+    dtl_one_to_ape(
+        iter,
         order,
         use_node_labels,
         include_root_edge,
@@ -414,7 +426,7 @@ fn simulate_dtl_per_species_ape_r(
     let repl = extract_replacement(&replacement_transfer)?;
 
     let origin_species = species_tree.root;
-    let (rec_tree, _) = simulate_dtl_per_species(
+    let iter = simulate_dtl_per_species_iter(
         &species_tree,
         origin_species,
         lambda_d,
@@ -422,13 +434,14 @@ fn simulate_dtl_per_species_ape_r(
         lambda_l,
         alpha,
         repl,
+        1,
         require_extant,
         &mut rng,
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    flattree_to_ape_phylo(
-        &rec_tree.gene_tree,
+    dtl_one_to_ape(
+        iter,
         order,
         use_node_labels,
         include_root_edge,
@@ -698,18 +711,19 @@ fn simulate_dtl_ape_with_branch_rates_r(
         origination_probability,
     )?;
 
-    let (rec_tree, _) = crate::dtl::simulate_dtl_with_branch_rates(
+    let iter = crate::dtl::simulate_dtl_iter_with_branch_rates(
         &species_tree,
         branch_rates,
         alpha,
         repl,
+        1,
         require_extant,
         &mut rng,
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    flattree_to_ape_phylo(
-        &rec_tree.gene_tree,
+    dtl_one_to_ape(
+        iter,
         order,
         use_node_labels,
         include_root_edge,
@@ -793,18 +807,19 @@ fn simulate_dtl_per_species_ape_with_branch_rates_r(
         origination_probability,
     )?;
 
-    let (rec_tree, _) = crate::dtl::simulate_dtl_per_species_with_branch_rates(
+    let iter = crate::dtl::simulate_dtl_per_species_iter_with_branch_rates(
         &species_tree,
         branch_rates,
         alpha,
         repl,
+        1,
         require_extant,
         &mut rng,
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    flattree_to_ape_phylo(
-        &rec_tree.gene_tree,
+    dtl_one_to_ape(
+        iter,
         order,
         use_node_labels,
         include_root_edge,

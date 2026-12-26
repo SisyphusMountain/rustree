@@ -82,6 +82,12 @@ impl DtlHistory {
         }
     }
 
+    /// The ape converter only needs topology, labels and branch lengths.
+    #[cfg(feature = "r")]
+    pub(crate) fn gene_topology(&self) -> impl TreeView + '_ {
+        self.topology::<false>()
+    }
+
     /// Write the gene tree directly from the history, without a trailing
     /// semicolon, as in [`FlatTree::to_newick`].
     pub fn to_newick(&self) -> Result<String, crate::RustreeError> {
