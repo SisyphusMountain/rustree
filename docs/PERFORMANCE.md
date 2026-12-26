@@ -23,11 +23,68 @@
   preserve seed order across thread counts. A serial batch and an iterator
   with identical settings share the same single-stream semantics. A list of
   consecutive seeds gives a different stream.
+* **Python analysis.** Use [bulk exports](PYTHON_API.md#bulk-exports) to
+  read only the fields you need. For counts, `level="family"` skips the
+  node table. On an iterator, `limit` controls the number of families
+  consumed by one call.
 * **Large populations.** `max_alive_copies` abandons a draw once its live
   copy count exceeds the limit. Inspect `abandoned_draws` when using it.
   A ceiling changes the sample and can change later serial draws. Leave it
   at `None` for an unrestricted run. `require_extant=True` retries until
   success or the attempt limit and can be costly at high loss rates.
+
+## Python bulk exports
+
+These are median elapsed times per call for release build `5aac660` on a
+shared Linux x86-64 Intel Core i9-13900K, pinned to one logical CPU. The
+run used Python 3.12.12, Rust 1.94.1, NumPy 2.5.5, PyArrow 26.0.0 and pandas
+3.1.2. The [full results](benchmarks/python_arrays.csv) give timings in
+microseconds including minimum and maximum elapsed times and median CPU
+time. Local timings depend on CPU load, cache state and the allocator.
+
+| Output | Rows | NumPy | Arrow |
+|---|---:|---:|---:|
+| Gene tree, nine numeric columns | 791 | 0.006 ms | 0.025 ms |
+| Gene tree, nine numeric columns | 77,719 | 0.609 ms | 0.875 ms |
+| Same tree with node names | 77,719 | 2.940 ms | 1.676 ms |
+| Forest, eleven numeric columns | 396,262 | 7.785 ms | 9.528 ms |
+| One summary per family | 10,000 | 0.173 ms | 0.192 ms |
+
+For the larger gene tree, selecting only `event` took 0.123 ms in NumPy.
+The existing `to_csv()` took 105.8 ms to build a pandas DataFrame with
+14 columns including text labels. For an equivalent numeric output the
+benchmark converted that DataFrame using precomputed label lookups and
+checked every column against the direct export before timing. The pandas
+route took 141.7 ms for the nine NumPy arrays and 117.9 ms for the Arrow
+table. The two routes were timed independently. The pandas route used
+an already materialized copy of the tree and the direct exporters read
+the compact history.
+
+For 10,000 small families, building five event-count arrays from Python
+calls to `count_events()` took 6.45 ms. One `to_numpy` call with
+`level="family"` and the same five columns took 0.130 ms. To measure
+memory separately, a 50-family run on 1,000 species produced 2,107,814
+nodes and 744,765 surviving copies. Returning all family summaries from
+the iterator used **43.3 MiB** peak resident memory, compared with **175.1
+MiB** when retaining the whole forest. Both figures include Python and
+NumPy and are medians of [five fresh processes](benchmarks/python_arrays_memory.csv).
+
+To reproduce, install the release wheel with NumPy, pandas and PyArrow.
+The timing script alternates case order for 11 repeats with a minimum
+of 80 ms per case per repeat, after a warm-up. It includes result
+destruction. Only the `simulate_*` rows include simulation time. The
+memory script uses Linux `ru_maxrss` in KiB.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+# Choose a logical CPU available on this machine.
+taskset -c 14 python benches/python_arrays.py --repeats 11 --seconds .08
+for repeat in 1 2 3 4 5
+do
+  python benches/memory.py batch_summary
+  python benches/memory.py stream_summary
+done
+```
 
 ## Release comparison
 

@@ -13,13 +13,26 @@ import rustree
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["weighted", "counts", "full", "loss", "retry", "zero"])
+    parser.add_argument("case", choices=[
+        "weighted", "counts", "full", "loss", "retry", "zero", "batch_summary", "stream_summary",
+    ])
     case = parser.parse_args().case
     if not sys.platform.startswith("linux"):
         parser.error("this benchmark reports Linux ru_maxrss in KiB")
 
     n = 2000 if case == "weighted" else 1000
     sp = rustree.simulate_species_tree(n, 1.0, 0.3, seed=123)
+    if case in ("batch_summary", "stream_summary"):
+        if case == "batch_summary":
+            source = sp.simulate_dtl_batch(50, 0.2, 0.2, 0.1, None, seed=0)
+        else:
+            source = sp.simulate_dtl_iter(0.2, 0.2, 0.1, n=50, seed=0)
+        summary = source.to_numpy(level="family")
+        nodes = summary["num_nodes"]
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        print("case,species,families,nodes,extant,peak_kib")
+        print(case, n, len(nodes), nodes.sum(), summary["num_extant"].sum(), peak, sep=",")
+        return
     if case == "weighted":
         forest = [sp.simulate_dtl(0.0, 0.2, 0.1, transfer_alpha=2.0, require_extant=True, seed=42)]
     elif case == "loss":
