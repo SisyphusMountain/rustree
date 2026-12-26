@@ -14,7 +14,7 @@ pub(super) struct Timeline {
     offsets: Vec<usize>,
     changes: Vec<usize>,
     words: usize,
-    lca: OnceLock<LcaTable>,
+    clades: OnceLock<Clades>,
 }
 
 impl Timeline {
@@ -49,7 +49,7 @@ impl Timeline {
             offsets,
             changes,
             words: tree.nodes.len().div_ceil(64),
-            lca: OnceLock::new(),
+            clades: OnceLock::new(),
         }
     }
 
@@ -228,14 +228,72 @@ fn select_bit(mut bits: u64, rank: usize) -> usize {
     bits.trailing_zeros() as usize
 }
 
-/// Scratch space for distance-weighted transfers. Many recipients have the
-/// same LCA with the donor. Evaluate the exponential once per distinct LCA
-/// in this draw, keeping the original species order in the cumulative sum.
+/// Each clade is one contiguous range in preorder. Derive parents from
+/// the same child links as the LCA table, including on user-built trees.
+#[derive(Clone, Default)]
+struct Clade {
+    range: std::ops::Range<usize>,
+    parent: usize,
+    level: usize,
+}
+
+struct Clades {
+    branches: Vec<Clade>,
+    species: Vec<usize>,
+    sparse: OnceLock<LcaTable>,
+}
+
+impl Clades {
+    fn new(tree: &FlatTree) -> Self {
+        let n = tree.nodes.len();
+        let mut branches = vec![Clade::default(); n];
+        let mut species = Vec::with_capacity(n);
+        let mut stack = vec![(tree.root, tree.root, 0, true)];
+        while let Some((id, parent, level, entering)) = stack.pop() {
+            if entering {
+                branches[id].range.start = species.len();
+                branches[id].parent = parent;
+                branches[id].level = level;
+                species.push(id);
+                stack.push((id, parent, level, false));
+                let node = &tree.nodes[id];
+                for child in [node.right_child, node.left_child].into_iter().flatten() {
+                    stack.push((child, id, level + 1, true));
+                }
+            } else {
+                branches[id].range.end = species.len();
+            }
+        }
+        Self {
+            branches,
+            species,
+            sparse: OnceLock::new(),
+        }
+    }
+
+    /// Ascend from the donor, assigning a weight to every newly covered
+    /// part of its ancestors' clades. Each entry is written exactly once.
+    fn fill(&self, donor: usize, weight: impl Fn(usize) -> f64, weights: &mut [f64]) {
+        let mut node = donor;
+        let mut covered = &self.branches[donor].range;
+        weights[covered.clone()].fill(weight(donor));
+        while self.branches[node].parent != node {
+            node = self.branches[node].parent;
+            let range = &self.branches[node].range;
+            let w = weight(node);
+            weights[range.start..covered.start].fill(w);
+            weights[covered.end..range.end].fill(w);
+            covered = range;
+        }
+    }
+}
+
+/// Scratch space for distance-weighted transfers.
 #[derive(Default)]
 pub(super) struct TransferWeights {
-    draw: usize,
-    by_lca: Vec<(usize, f64)>,
-    cumulative: Vec<(f64, usize)>,
+    by_position: Vec<f64>,
+    interval: usize,
+    candidates: Vec<(usize, f64)>,
 }
 
 impl TransferWeights {
@@ -262,43 +320,72 @@ impl TransferWeights {
                 (threshold.ceil() as usize).saturating_sub(1)
             });
         }
-        let lca = alive.timeline.lca.get_or_init(|| LcaTable::new(tree));
-        self.by_lca.resize(tree.nodes.len(), (0, 0.0));
-        self.draw += 1;
-        self.cumulative.clear();
+        if alive.count == 0
+            || (alive.count == 1 && alive.bits[donor / 64] & (1 << (donor % 64)) != 0)
+        {
+            return None;
+        }
+        let clades = alive.timeline.clades.get_or_init(|| Clades::new(tree));
+        // A transfer can only change the gene population. Until the
+        // next species boundary the candidate list stays in the same order.
+        if self.interval != alive.interval {
+            self.interval = alive.interval;
+            self.candidates.clear();
+            self.candidates.reserve(alive.count);
+            self.candidates.extend(
+                alive
+                    .species()
+                    .map(|sp| (clades.branches[sp].range.start, 0.0)),
+            );
+        }
+        let source = &clades.branches[donor];
+        let donor_pos = source.range.start;
+        let weight = |id: usize| {
+            let depth = tree.nodes[id]
+                .depth
+                .expect("validated by generate_events_from_tree");
+            (-alpha * (2.0 * (time - depth))).exp()
+        };
+
+        // For very sparse calendars or long paths on unbalanced trees,
+        // visit only live recipients. Both paths accumulate by species ID.
         let mut total = 0.0;
-        for sp in alive.species() {
-            if sp == donor {
-                continue;
+        if source.level > 2 * alive.count.max(16)
+            || (tree.nodes.len() >= 4096 && alive.count < tree.nodes.len() / 64)
+        {
+            let lca = clades.sparse.get_or_init(|| LcaTable::new(tree));
+            for (pos, mass) in &mut self.candidates {
+                if *pos != donor_pos {
+                    total += weight(lca.lca(donor, clades.species[*pos]));
+                }
+                *mass = total;
             }
-            let ancestor = lca.lca(donor, sp);
-            let (stamp, weight) = &mut self.by_lca[ancestor];
-            if *stamp != self.draw {
-                let depth = tree.nodes[ancestor]
-                    .depth
-                    .expect("validated by generate_events_from_tree");
-                *weight = (-alpha * (2.0 * (time - depth))).exp();
-                *stamp = self.draw;
+        } else {
+            self.by_position.resize(tree.nodes.len(), 0.0);
+            clades.fill(donor, weight, &mut self.by_position);
+            self.by_position[donor_pos] = 0.0;
+            for (pos, mass) in &mut self.candidates {
+                total += self.by_position[*pos];
+                *mass = total;
             }
-            total += *weight;
-            self.cumulative.push((total, sp));
         }
         if total <= 0.0 {
             return None;
         }
         let threshold = rng.gen::<f64>() * total;
-        // If a negative alpha overflows a weight and the draw was zero,
-        // the original linear scan falls back to the last candidate.
-        if threshold.is_nan() {
-            return self.cumulative.last().map(|&(_, sp)| sp);
-        }
-        let i = self
-            .cumulative
-            .partition_point(|&(weight, _)| weight < threshold);
-        self.cumulative
-            .get(i)
-            .or_else(|| self.cumulative.last())
-            .map(|&(_, sp)| sp)
+        // The donor adds no mass. At threshold zero take the first
+        // non-donor even if its own weight has underflowed to zero.
+        let i = if threshold == 0.0 {
+            usize::from(self.candidates[0].0 == donor_pos)
+        } else if threshold.is_nan() {
+            // An infinite weight and a zero draw select the last candidate.
+            let last = self.candidates.len() - 1;
+            last - usize::from(self.candidates[last].0 == donor_pos)
+        } else {
+            self.candidates
+                .partition_point(|&(_, mass)| mass < threshold)
+        };
+        Some(clades.species[self.candidates[i].0])
     }
 }
 
@@ -314,7 +401,7 @@ mod tests {
             offsets: vec![0; depths.len() + 1],
             changes: Vec::new(),
             words: 0,
-            lca: OnceLock::new(),
+            clades: OnceLock::new(),
         };
         let mut cursor = timeline.cursor();
         cursor.advance(time);
@@ -577,16 +664,32 @@ mod tests {
                 Some(expected)
             );
         }
-        assert!(timeline.lca.get().is_none());
+        assert!(timeline.clades.get().is_none());
     }
 
     #[test]
     fn weighted_draws_match_pairwise_matrix_with_the_same_random_stream() {
         let mut rng = StdRng::seed_from_u64(17);
         let tree = simulate_bd_tree(55, 1., 0.3, &mut rng).unwrap();
+        check_weighted_draws(&tree, false);
+    }
+
+    #[test]
+    fn sparse_intervals_on_a_deep_tree_match_the_pairwise_matrix() {
+        let mut input = "tip:1".to_owned();
+        for i in 0..50 {
+            input = format!("({input},s{i}:1.5):1");
+        }
+        let mut tree = crate::parse_newick(&format!("{input};")).unwrap()[0].to_flat_tree();
+        tree.assign_depths();
+        check_weighted_draws(&tree, true);
+    }
+
+    fn check_weighted_draws(tree: &FlatTree, sparse: bool) {
+        let mut rng = StdRng::seed_from_u64(27);
         let depths = tree.make_subdivision();
         let matrix = tree.precompute_lca_depths().unwrap();
-        let timeline = Timeline::new(&tree, depths.clone());
+        let timeline = Timeline::new(tree, depths.clone());
         let mut cursor = timeline.cursor();
         let mut sampler = TransferWeights::default();
         let mut reference = rng.clone();
@@ -610,12 +713,42 @@ mod tests {
                         None
                     };
                     assert_eq!(
-                        sampler.recipient(&cursor, &tree, time, donor, alpha, &mut rng),
+                        sampler.recipient(&cursor, tree, time, donor, alpha, &mut rng),
                         expected
                     );
                 }
             }
         }
+        assert_eq!(
+            timeline.clades.get().unwrap().sparse.get().is_some(),
+            sparse
+        );
         assert_eq!(rng.next_u64(), reference.next_u64());
+    }
+
+    #[test]
+    fn cached_recipients_skip_the_donor_at_both_ends_of_the_distribution() {
+        use rand::rngs::mock::StepRng;
+        let mut tree =
+            crate::parse_newick("((a:1,b:1):1,(c:1,d:1):1):1;").unwrap()[0].to_flat_tree();
+        tree.assign_depths();
+        let timeline = Timeline::new(&tree, tree.make_subdivision());
+        let mut cursor = timeline.cursor();
+        let time = *timeline.depths.last().unwrap();
+        cursor.advance(time);
+        let ids: Vec<_> = cursor.species().collect();
+        assert_eq!(ids.len(), 4);
+        let mut sampler = TransferWeights::default();
+        let mut zero = StepRng::new(0, 0);
+        assert_eq!(
+            sampler.recipient(&cursor, &tree, time, ids[0], 1., &mut zero),
+            Some(ids[1])
+        );
+        // A zero draw times an infinite total gives NaN. The ordered
+        // reference sampler falls through to the last eligible recipient.
+        assert_eq!(
+            sampler.recipient(&cursor, &tree, time, ids[3], -f64::MAX, &mut zero),
+            Some(ids[2])
+        );
     }
 }
