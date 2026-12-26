@@ -253,22 +253,29 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
         self,
         max_alive_copies: usize,
     ) -> Result<BatchWithAbandoned, RustreeError> {
-        let (histories, abandoned) = self.collect_histories(Some(max_alive_copies))?;
-        let (trees, events) = histories.into_iter().map(DtlHistory::into_parts).unzip();
+        let mut trees = Vec::new();
+        let mut events = Vec::new();
+        let abandoned = self.for_each_history(Some(max_alive_copies), |history| {
+            let (tree, log) = history.into_parts();
+            trees.push(tree);
+            events.push(log);
+        })?;
         Ok((trees, events, abandoned))
     }
 
-    pub(crate) fn collect_histories(
+    /// Send each successful draw straight to the caller's output format.
+    /// Only the skipped indices need an additional buffer.
+    pub(crate) fn for_each_history(
         mut self,
         ceiling: Option<usize>,
-    ) -> Result<(Vec<DtlHistory>, Vec<usize>), RustreeError> {
-        let mut histories = Vec::with_capacity(self.n_simulations - self.completed);
+        mut emit: impl FnMut(DtlHistory),
+    ) -> Result<Vec<usize>, RustreeError> {
         let mut abandoned = Vec::new();
         if ceiling.is_none() {
             while let Some(history) = self.next_history() {
-                histories.push(history?);
+                emit(history?);
             }
-            return Ok((histories, abandoned));
+            return Ok(abandoned);
         }
         if self.require_extant {
             return Err(RustreeError::Validation(
@@ -291,11 +298,11 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
                 &mut *self.rng,
             )?;
             match result {
-                Some(history) => histories.push(history),
+                Some(history) => emit(history),
                 None => abandoned.push(draw),
             }
         }
-        Ok((histories, abandoned))
+        Ok(abandoned)
     }
 }
 

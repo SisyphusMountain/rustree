@@ -34,6 +34,34 @@ def test_switch_models_and_rates_between_draws():
     assert sp.simulate_dtl(*args, seed=13).to_xml() == first
 
 
+def test_deterministic_batches_preserve_names_and_ceiling_indices():
+    sp = species()
+    rates = (0.0, 0.0, 0.0)
+    expected = sp.simulate_dtl(*rates, seed=42).to_xml()
+    for forest in (sp.simulate_dtl_batch(5, *rates, None, seed=42),
+                   sp.simulate_dtl_per_species_batch(5, *rates, seed=42)):
+        assert forest.family_names == [f"family_{i}" for i in range(5)]
+        assert forest.abandoned_draws == []
+        assert [t.to_xml() for t in forest] == [expected] * 5
+        forest[0].find_node_index(forest[0].extant_gene_names()[0])
+        assert forest[1].to_xml() == expected
+
+    skipped = sp.simulate_dtl_batch(5, *rates, 1, seed=42)
+    assert len(skipped) == 0
+    assert skipped.abandoned_draws == list(range(5))
+    assert len(sp.simulate_dtl_batch(0, *rates, None, seed=42)) == 0
+
+
+def test_nonzero_family_or_near_rates_still_produce_independent_histories():
+    sp = species()
+    family = sp.simulate_dtl_batch(3, [0.0, 0.4, 0.0], 0.0, 0.0, None, seed=42)
+    assert family[0].to_xml() == family[2].to_xml() != family[1].to_xml()
+    near = sp.simulate_dtl_batch(5, 0.0, 0.0, 0.0, None, seed=42,
+                                  near_transfer_rate=0.25, near_transfer_alpha=1.0,
+                                  near_transfer_replacement=0.3)
+    assert len({t.to_xml() for t in near}) > 1
+
+
 def test_concurrent_batches_share_only_the_species_tree_setup():
     sp = species()
 

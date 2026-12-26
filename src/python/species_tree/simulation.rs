@@ -136,15 +136,31 @@ impl PySpeciesTree {
     ) -> PyResult<PyGeneForest> {
         let prepared = self.prepare(mode, &config)?;
         let mut rng = init_rng(seed);
-        let mut iter = DtlSimIter::new(mode, prepared, config, n, require_extant, &mut rng);
+        // A fixed origin and zero rates leave only the species calendar.
+        // No RNG draws are consumed, and immutable trees can share the result.
+        let repeat = n > 1
+            && rates.is_none()
+            && !config.uses_branch_rates()
+            && config.branch_total_rate(0) == 0.0;
+        let draws = if repeat { 1 } else { n };
+        let mut iter = DtlSimIter::new(mode, prepared, config, draws, require_extant, &mut rng);
         if let Some(rates) = rates {
             iter = iter
                 .with_family_rates(rates)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
         }
         py.detach(|| {
-            let (histories, abandoned) = iter.collect_histories(ceiling)?;
-            let trees = histories.into_iter().map(SharedTree::simulated).collect();
+            let mut trees = Vec::new();
+            let mut abandoned = iter.for_each_history(ceiling, |history| {
+                trees.push(SharedTree::simulated(history))
+            })?;
+            if repeat {
+                if let Some(tree) = trees.first().cloned() {
+                    trees.resize(n, tree);
+                } else {
+                    abandoned.extend(1..n);
+                }
+            }
             Ok(PyGeneForest::from_trees(
                 Arc::clone(&self.tree),
                 trees,
