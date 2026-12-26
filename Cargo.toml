@@ -23,7 +23,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pyo3 = { version = "0.30", features = ["abi3-py310"], optional = true }
-numpy = { version = "0.30", optional = true }
 extendr-api = { version = "0.6", optional = true }
 extendr-engine = { version = "0.6", optional = true }
 pest = "2.7.4"
@@ -37,8 +36,6 @@ tempfile = "3.8"
 [features]
 default = []
 python = ["pyo3"]
-# Neural-network training data (src/python/training): not part of published builds.
-training = ["python", "numpy"]
 r = ["extendr-api", "extendr-engine"]
 
 [dev-dependencies]

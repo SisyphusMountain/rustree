@@ -28,8 +28,6 @@ jobs:
             name: "default"
           - features: "--features python"
             name: "python"
-          - features: "--features training"
-            name: "training"
           - features: "--features r"
             name: "r"
     steps:
@@ -57,7 +55,7 @@ jobs:
         run: cargo clippy ${{ matrix.features }} -- -D warnings
 
       - name: Doc check
-        if: matrix.name != 'python' && matrix.name != 'training'
+        if: matrix.name != 'python'
         run: cargo doc --no-deps ${{ matrix.features }}
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -75,7 +73,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install maturin pytest pytest-timeout numpy pandas
+        run: pip install maturin pytest pytest-timeout pandas
 
       - name: Build rustree wheel
         run: maturin build --features python
@@ -85,12 +83,3 @@ jobs:
 
       - name: Run tests
         run: pytest tests/python/
-
-      # The training-data code (docs/TRAINING.md) is not in published builds; test it on its own.
-      - name: Build with the training feature
-        run: maturin build --features training --out wheels-training
-
-      - name: Run training tests
-        run: |
-          pip install --force-reinstall wheels-training/*.whl
-          pytest tests/python_training/

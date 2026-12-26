@@ -23,7 +23,7 @@ To run the Python tests you need the module importable, which `cargo build` does
 not do on its own -- it produces a shared library, not an installed package:
 
 ```bash
-pip install maturin pytest numpy pandas
+pip install maturin pytest pandas
 maturin develop --features python
 pytest tests/python/
 ```
@@ -58,7 +58,6 @@ src/
   induced_transfers.rs# Ghost length / induced transfer analysis
   bindings_common/    # Shared validation for Python + R
   python/             # PyO3 bindings
-    training/         # ML tensor pipeline (extraction, tensors, collation)
   r/                  # extendr bindings
   external/           # External tool integration (ALERax, thirdkind)
 ```

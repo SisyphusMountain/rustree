@@ -69,7 +69,7 @@ feature flags expose the same capabilities to Python and R:
 Build feature & Enabled surface & Role in the feature set \\
 \midrule
 \code{default} & Rust \code{rlib} and \code{cdylib} & Native parsing, simulation, analysis, and I/O. \\
-\code{python} & PyO3 and NumPy extension module & Python workflows, pandas tables, plotting, notebooks, and ML tensor builders. \\
+\code{python} & PyO3 extension module & Python workflows, pandas tables, plotting, and notebooks. \\
 \code{r} & extendr shared-library entrypoints & R simulation, parsing, sampling, ape conversion, and file export workflows. \\
 \bottomrule
 \end{longtable}
@@ -86,8 +86,7 @@ The main feature families are:
   \item reconciliation accuracy evaluation and event confusion matrices;
   \item ghost branch lengths and induced-transfer inference;
   \item rooted subtree-prune-regraft moves;
-  \item external ALERax reconciliation integration;
-  \item graph-learning tensor extraction for Python training pipelines.
+  \item external ALERax reconciliation integration.
 \end{itemize}
 
 Runtime dependencies outside the crate are optional and task-specific.
@@ -277,8 +276,7 @@ distance preference.  With assortative transfer, an optional
 \subsection{Batch Simulation}
 
 Batch simulation reuses species-tree preprocessing across many gene-tree
-replicates.  It is intended for simulation studies, benchmarks, and training
-data generation.  Python and R expose batch functions; Rust provides
+replicates.  Python and R expose batch functions.  Rust provides
 \code{simulate_dtl_batch} and per-species variants.
 
 \subsection{Streaming Simulation}
@@ -497,30 +495,6 @@ Primary implementation: \source{src/external/alerax.rs}.  Python exposes both a
 top-level reconciliation function and a forest-oriented method that returns the
 richer aggregate result.
 
-\section{Training Tensor Pipeline}
-
-The Python training pipeline converts simulated or parsed reconciliation data
-into graph-learning tensors.  It supports two data sources:
-\begin{itemize}[leftmargin=*]
-  \item files: species Newick, pruned gene Newick, and XML annotations;
-  \item in-memory simulated reconciliations.
-\end{itemize}
-
-The feature builds base sample dictionaries containing species names, gene
-names, undirected gene adjacency, species children and parents, true mappings,
-event labels, root labels, and leaf counts.  Tensor construction then produces
-NumPy arrays for species features, gene features, true mappings, event labels,
-event inputs, frontier masks, leaf masks, masked label nodes, last-added nodes,
-species edges, gene edges, directed gene edges, and optional root targets.
-
-Batch collation can simulate data on the fly with per-sample seeds, optional
-event and root tasks, minimum gene-leaf filters, maximum gene-node filters,
-retry limits, and Rayon parallelism.  The pipeline also builds inference
-batches and PyG-compatible GCN normalization.
-
-Primary implementation: \source{src/python/training/}.  This feature is
-available only through the Python build.
-
 \section{Feature Access by Language}
 
 \subsection{Rust}
@@ -533,9 +507,8 @@ surface that exposes every low-level helper directly.
 
 \subsection{Python}
 
-Python groups features into species-tree workflows, reconciled-gene-tree
-workflows, forest workflows, ALERax workflows, comparison workflows, and
-training-data workflows.  Important Python capabilities include:
+Python supports species trees, reconciled gene trees, gene forests,
+ALERax reconciliation, and tree comparison.  Its capabilities include
 \begin{itemize}[leftmargin=*]
   \item species-tree simulation, parsing, sampling, SVG rendering, BD event
   export, LTT plotting, distances, RF, and topology hashing;
@@ -544,7 +517,7 @@ training-data workflows.  Important Python capabilities include:
   \item gene-tree Newick/XML output, event tables, transfer tables, sampling,
   induced-transfer analysis, distances, RF, topology hashing, and comparison;
   \item forest sampling, coordinated pruning, and ALERax reconciliation;
-  \item pandas, matplotlib, notebook display, and NumPy tensor helpers.
+  \item pandas tables, matplotlib plots, and notebook display.
 \end{itemize}
 
 The file \source{rustree.pyi} documents the intended Python type surface.  The

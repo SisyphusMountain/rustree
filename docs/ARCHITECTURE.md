@@ -60,10 +60,6 @@ src/
 │   ├── gene_tree.rs          # GeneTree
 │   ├── compact_forest.rs     # CompactGeneForest
 │   ├── from_reconciliation.rs # GeneTree from Newick trees + per-node annotations
-│   ├── training/             # neural-network training data (feature `training`, not published; docs/TRAINING.md)
-│   │   ├── extraction.rs     # Per-sample feature extraction
-│   │   ├── tensors.rs        # Tensor assembly
-│   │   └── collation.rs      # Batch collation
 │   ├── reconciliation.rs     # Comparison bindings
 │   ├── alerax.rs             # ALERax bindings
 │   ├── forest.rs             # GeneForest bindings
@@ -92,7 +88,7 @@ src/
 | Feature   | Enables           | Crate Type |
 |-----------|-------------------|------------|
 | (default) | Core library only | `rlib`     |
-| `python`  | PyO3 + NumPy      | `cdylib`   |
+| `python`  | PyO3              | `cdylib`   |
 | `r`       | extendr           | `cdylib`   |
 
 ## Data Flow

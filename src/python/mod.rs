@@ -24,8 +24,6 @@ pub mod gene_tree;
 pub mod reconciliation;
 pub mod sim_iter;
 pub mod species_tree;
-#[cfg(feature = "training")]
-pub mod training;
 pub mod types;
 
 // Re-export submodule types for the pymodule registration and cross-module use
@@ -177,20 +175,6 @@ fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
         from_reconciliation::from_reconciliation_with_tree,
         m
     )?)?;
-
-    #[cfg(feature = "training")]
-    {
-        m.add_function(wrap_pyfunction!(training::create_training_sample, m)?)?;
-        m.add_function(wrap_pyfunction!(
-            training::create_training_sample_from_sim,
-            m
-        )?)?;
-        m.add_function(wrap_pyfunction!(training::build_training_tensors, m)?)?;
-        m.add_function(wrap_pyfunction!(training::build_otf_batch, m)?)?;
-        m.add_function(wrap_pyfunction!(training::build_batch_from_samples, m)?)?;
-        m.add_function(wrap_pyfunction!(training::compute_gcn_norm, m)?)?;
-        m.add_function(wrap_pyfunction!(training::build_inference_batch, m)?)?;
-    }
 
     // Reconciliation comparison
     m.add_function(wrap_pyfunction!(

@@ -1,8 +1,7 @@
 """Type stubs for the rustree Python module.
 
 rustree provides Python bindings for birth-death species tree simulation,
-DTL gene tree simulation, gene tree sampling, reconciliation with ALERax,
-and ML/training tensor construction -- all implemented in Rust via PyO3.
+DTL gene tree simulation, gene tree sampling, and reconciliation with ALERax.
 """
 
 from __future__ import annotations
