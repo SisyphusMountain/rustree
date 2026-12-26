@@ -22,9 +22,8 @@ use std::process::Command;
 
 use crate::bd::{generate_events_from_tree, simulate_bd_tree_bwd};
 use crate::dtl::{
-    simulate_dtl, simulate_dtl_batch, simulate_dtl_per_species, simulate_dtl_per_species_batch,
+    simulate_dtl, simulate_dtl_iter, simulate_dtl_per_species, simulate_dtl_per_species_iter,
 };
-use crate::dtl::{simulate_dtl_iter, simulate_dtl_per_species_iter};
 use crate::node::{FlatTree, GeneForest, RecTree};
 use crate::sampling::{extract_extant_subtree, extract_induced_subtree_by_names, MarkedTree};
 

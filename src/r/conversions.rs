@@ -176,7 +176,7 @@ pub(crate) fn flattree_to_ape_phylo(
 
     let edge_order = match order {
         ApeOrder::Cladewise => {
-            let mut edge_order = preorder.clone();
+            let mut edge_order = preorder;
             edge_order.retain(|&idx| idx != tree.root);
             edge_order
         }
@@ -220,9 +220,9 @@ pub(crate) fn flattree_to_ape_phylo(
         .iter()
         .map(|&idx| tree.nodes[idx].length)
         .collect();
-    let tip_labels: Vec<String> = tip_nodes
+    let tip_labels: Vec<&str> = tip_nodes
         .iter()
-        .map(|&idx| tree.nodes[idx].name.clone())
+        .map(|&idx| tree.nodes[idx].name.as_str())
         .collect();
 
     let mut names = vec!["edge", "edge.length", "tip.label", "Nnode"];
@@ -234,9 +234,9 @@ pub(crate) fn flattree_to_ape_phylo(
     ];
 
     if use_node_labels && n_node > 0 {
-        let node_labels: Vec<String> = internal_nodes
+        let node_labels: Vec<&str> = internal_nodes
             .iter()
-            .map(|&idx| tree.nodes[idx].name.clone())
+            .map(|&idx| tree.nodes[idx].name.as_str())
             .collect();
         if node_labels.iter().any(|label| !label.is_empty()) {
             names.push("node.label");
@@ -277,7 +277,7 @@ where
 // ============================================================================
 
 pub(crate) fn flattree_to_rlist(tree: &FlatTree) -> List {
-    let names: Vec<String> = tree.nodes.iter().map(|n| n.name.clone()).collect();
+    let names: Vec<&str> = tree.nodes.iter().map(|n| n.name.as_str()).collect();
     let parents: Vec<Rint> = tree
         .nodes
         .iter()
@@ -360,7 +360,7 @@ fn derive_missing_depth(idx: usize, nodes: &mut [FlatNode], visiting: &mut [bool
 }
 
 pub(crate) fn rlist_to_flattree(list: &List) -> Result<FlatTree> {
-    let names: Vec<String> = list
+    let mut names: Vec<String> = list
         .dollar("name")?
         .as_str_vector()
         .ok_or("Failed to get name column")?
@@ -419,7 +419,7 @@ pub(crate) fn rlist_to_flattree(list: &List) -> Result<FlatTree> {
                 None
             });
             FlatNode {
-                name: names[i].clone(),
+                name: std::mem::take(&mut names[i]),
                 parent: if parents[i].is_na() {
                     None
                 } else {
@@ -465,10 +465,7 @@ pub(crate) fn rlist_to_flattree(list: &List) -> Result<FlatTree> {
 pub(crate) fn bd_events_to_rlist(events: &[TreeEvent]) -> List {
     let times: Vec<f64> = events.iter().map(|e| e.time).collect();
     let node_ids: Vec<i32> = events.iter().map(|e| e.node_id as i32).collect();
-    let event_types: Vec<String> = events
-        .iter()
-        .map(|e| e.event_type.as_str().to_string())
-        .collect();
+    let event_types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
     let child1s: Vec<Rint> = events
         .iter()
         .map(|e| e.child1.map(|c| Rint::from(c as i32)).unwrap_or(Rint::na()))
@@ -548,7 +545,23 @@ pub(crate) fn rectree_to_rlist(
     node_mapping: &[Option<usize>],
     event_mapping: &[Event],
 ) -> Result<List> {
-    let names: Vec<String> = gene_tree.nodes.iter().map(|n| n.name.clone()).collect();
+    rectree_to_rlist_with_species(
+        species_tree,
+        gene_tree,
+        node_mapping,
+        event_mapping,
+        flattree_to_rlist(species_tree),
+    )
+}
+
+pub(crate) fn rectree_to_rlist_with_species(
+    species_tree: &FlatTree,
+    gene_tree: &FlatTree,
+    node_mapping: &[Option<usize>],
+    event_mapping: &[Event],
+    species_tree_list: List,
+) -> Result<List> {
+    let names: Vec<&str> = gene_tree.nodes.iter().map(|n| n.name.as_str()).collect();
     let parents: Vec<Rint> = gene_tree
         .nodes
         .iter()
@@ -591,27 +604,11 @@ pub(crate) fn rectree_to_rlist(
         }
     }
 
-    let species_nodes: Vec<String> = node_mapping
+    let species_nodes: Vec<&str> = node_mapping
         .iter()
-        .map(|opt_idx| match opt_idx {
-            Some(idx) => species_tree.nodes[*idx].name.clone(),
-            None => "NA".to_string(),
-        })
+        .map(|idx| idx.map_or("NA", |i| species_tree.nodes[i].name.as_str()))
         .collect();
-
-    let events: Vec<String> = event_mapping
-        .iter()
-        .map(|e| match e {
-            Event::Speciation => "Speciation".to_string(),
-            Event::Duplication => "Duplication".to_string(),
-            Event::Transfer => "Transfer".to_string(),
-            Event::Loss => "Loss".to_string(),
-            Event::Leaf => "Leaf".to_string(),
-        })
-        .collect();
-
-    // Also store the species tree for later use
-    let species_tree_list = flattree_to_rlist(species_tree);
+    let events: Vec<&str> = event_mapping.iter().map(Event::as_str).collect();
 
     Ok(list!(
         name = names,
@@ -631,7 +628,7 @@ pub(crate) fn rlist_to_genetree(
     list: &List,
 ) -> Result<(FlatTree, FlatTree, Vec<Option<usize>>, Vec<Event>)> {
     // Get gene tree data
-    let names: Vec<String> = list
+    let mut names: Vec<String> = list
         .dollar("name")?
         .as_str_vector()
         .ok_or("Failed to get name column")?
@@ -687,7 +684,7 @@ pub(crate) fn rlist_to_genetree(
     // Build gene tree
     let gene_nodes: Vec<FlatNode> = (0..names.len())
         .map(|i| FlatNode {
-            name: names[i].clone(),
+            name: std::mem::take(&mut names[i]),
             parent: if parents[i].is_na() {
                 None
             } else {
@@ -769,18 +766,18 @@ pub(crate) fn rlist_to_genetree(
 /// Serialize a Vec<DTLEvent> to an R list (data-frame-like columns).
 pub(crate) fn dtl_events_to_rlist(events: &[DTLEvent], species_tree: &FlatTree) -> List {
     let n = events.len();
-    let mut event_types: Vec<String> = Vec::with_capacity(n);
+    let mut event_types: Vec<&str> = Vec::with_capacity(n);
     let mut times: Vec<f64> = Vec::with_capacity(n);
     let mut gene_ids: Vec<i32> = Vec::with_capacity(n);
-    let mut species_names: Vec<String> = Vec::with_capacity(n);
+    let mut species_names: Vec<Rstr> = Vec::with_capacity(n);
     let mut from_species: Vec<Rstr> = Vec::with_capacity(n);
     let mut to_species: Vec<Rstr> = Vec::with_capacity(n);
 
-    let sp_name = |idx: usize| -> String {
+    let sp_name = |idx: usize| -> Rstr {
         if idx < species_tree.nodes.len() {
-            species_tree.nodes[idx].name.clone()
+            Rstr::from(species_tree.nodes[idx].name.as_str())
         } else {
-            format!("node_{}", idx)
+            Rstr::from(format!("node_{}", idx))
         }
     };
 
@@ -792,7 +789,7 @@ pub(crate) fn dtl_events_to_rlist(events: &[DTLEvent], species_tree: &FlatTree) 
                 species_id,
                 ..
             } => {
-                event_types.push("Speciation".to_string());
+                event_types.push("Speciation");
                 times.push(*time);
                 gene_ids.push(*gene_id as i32);
                 species_names.push(sp_name(*species_id));
@@ -805,7 +802,7 @@ pub(crate) fn dtl_events_to_rlist(events: &[DTLEvent], species_tree: &FlatTree) 
                 species_id,
                 ..
             } => {
-                event_types.push("Duplication".to_string());
+                event_types.push("Duplication");
                 times.push(*time);
                 gene_ids.push(*gene_id as i32);
                 species_names.push(sp_name(*species_id));
@@ -820,19 +817,19 @@ pub(crate) fn dtl_events_to_rlist(events: &[DTLEvent], species_tree: &FlatTree) 
                 to_species: to_sp,
                 ..
             } => {
-                event_types.push("Transfer".to_string());
+                event_types.push("Transfer");
                 times.push(*time);
                 gene_ids.push(*gene_id as i32);
                 species_names.push(sp_name(*species_id));
-                from_species.push(Rstr::from(sp_name(*from_sp)));
-                to_species.push(Rstr::from(sp_name(*to_sp)));
+                from_species.push(sp_name(*from_sp));
+                to_species.push(sp_name(*to_sp));
             }
             DTLEvent::Loss {
                 time,
                 gene_id,
                 species_id,
             } => {
-                event_types.push("Loss".to_string());
+                event_types.push("Loss");
                 times.push(*time);
                 gene_ids.push(*gene_id as i32);
                 species_names.push(sp_name(*species_id));
@@ -844,7 +841,7 @@ pub(crate) fn dtl_events_to_rlist(events: &[DTLEvent], species_tree: &FlatTree) 
                 gene_id,
                 species_id,
             } => {
-                event_types.push("Leaf".to_string());
+                event_types.push("Leaf");
                 times.push(*time);
                 gene_ids.push(*gene_id as i32);
                 species_names.push(sp_name(*species_id));

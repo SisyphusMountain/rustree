@@ -1,5 +1,44 @@
 // DTL simulation R binding functions
 
+// Convert one draw at a time so only the R result lives for the full batch.
+// R lists share their species tree until a caller modifies it (copy-on-write).
+fn dtl_batch_to_rlist(
+    iter: crate::dtl::DtlSimIter<'_, StdRng>,
+    species: &FlatTree,
+) -> Result<List> {
+    let shared = flattree_to_rlist(species);
+    let mut families = Vec::with_capacity(iter.size_hint().0);
+    for draw in iter {
+        let (tree, events) = draw.map_err(|e| Error::Other(e.to_string()))?;
+        let family = rectree_to_rlist_with_species(
+            species,
+            &tree.gene_tree,
+            &tree.node_mapping,
+            &tree.event_mapping,
+            shared.clone(),
+        )?;
+        family.set_attrib("dtl_events", dtl_events_to_rlist(&events, species))?;
+        families.push(family);
+    }
+    Ok(List::from_values(families))
+}
+
+fn dtl_batch_to_ape(
+    iter: crate::dtl::DtlSimIter<'_, StdRng>,
+    order: &str,
+    use_node_labels: bool,
+    include_root_edge: bool,
+) -> Result<Robj> {
+    let mut families = Vec::with_capacity(iter.size_hint().0);
+    for draw in iter {
+        let (tree, _) = draw.map_err(|e| Error::Other(e.to_string()))?;
+        families.push(flattree_to_ape_phylo(
+            &tree.gene_tree, order, use_node_labels, include_root_edge,
+        )?);
+    }
+    Robj::from(List::from_values(families)).set_class(["multiPhylo"])
+}
+
 /// Simulate a single DTL gene tree.
 ///
 /// @param species_tree_list Species tree from simulate_species_tree_r
@@ -94,7 +133,7 @@ fn simulate_dtl_batch_r(
     let repl = extract_replacement(&replacement_transfer)?;
 
     let origin_species = species_tree.root;
-    let (rec_trees, all_events) = simulate_dtl_batch(
+    let iter = simulate_dtl_iter(
         &species_tree,
         origin_species,
         lambda_d,
@@ -108,22 +147,7 @@ fn simulate_dtl_batch_r(
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    let gene_tree_lists: Vec<List> = rec_trees
-        .iter()
-        .zip(all_events.iter())
-        .map(|(rec_tree, events)| {
-            let gt_list = rectree_to_rlist(
-                &species_tree,
-                &rec_tree.gene_tree,
-                &rec_tree.node_mapping,
-                &rec_tree.event_mapping,
-            )?;
-            gt_list.set_attrib("dtl_events", dtl_events_to_rlist(events, &species_tree))?;
-            Ok(gt_list)
-        })
-        .collect::<Result<Vec<List>>>()?;
-
-    Ok(List::from_values(gene_tree_lists))
+    dtl_batch_to_rlist(iter, &species_tree)
 }
 
 /// Simulate a single DTL gene tree using the Zombi-style per-species model.
@@ -223,7 +247,7 @@ fn simulate_dtl_per_species_batch_r(
     let repl = extract_replacement(&replacement_transfer)?;
 
     let origin_species = species_tree.root;
-    let (rec_trees, all_events) = simulate_dtl_per_species_batch(
+    let iter = simulate_dtl_per_species_iter(
         &species_tree,
         origin_species,
         lambda_d,
@@ -237,22 +261,7 @@ fn simulate_dtl_per_species_batch_r(
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    let gene_tree_lists: Vec<List> = rec_trees
-        .iter()
-        .zip(all_events.iter())
-        .map(|(rec_tree, events)| {
-            let gt_list = rectree_to_rlist(
-                &species_tree,
-                &rec_tree.gene_tree,
-                &rec_tree.node_mapping,
-                &rec_tree.event_mapping,
-            )?;
-            gt_list.set_attrib("dtl_events", dtl_events_to_rlist(events, &species_tree))?;
-            Ok(gt_list)
-        })
-        .collect::<Result<Vec<List>>>()?;
-
-    Ok(List::from_values(gene_tree_lists))
+    dtl_batch_to_rlist(iter, &species_tree)
 }
 
 /// Simulate a single DTL gene tree and return the gene tree directly as an ape phylo object.
@@ -361,7 +370,7 @@ fn simulate_dtl_batch_ape_r(
     let repl = extract_replacement(&replacement_transfer)?;
 
     let origin_species = species_tree.root;
-    let (rec_trees, _) = simulate_dtl_batch(
+    let iter = simulate_dtl_iter(
         &species_tree,
         origin_species,
         lambda_d,
@@ -375,12 +384,7 @@ fn simulate_dtl_batch_ape_r(
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    flattrees_to_ape_multiphylo(
-        rec_trees.iter().map(|rt| &rt.gene_tree),
-        order,
-        use_node_labels,
-        include_root_edge,
-    )
+    dtl_batch_to_ape(iter, order, use_node_labels, include_root_edge)
 }
 
 /// Simulate a single DTL gene tree using the per-species model and return ape phylo.
@@ -462,7 +466,7 @@ fn simulate_dtl_per_species_batch_ape_r(
     let repl = extract_replacement(&replacement_transfer)?;
 
     let origin_species = species_tree.root;
-    let (rec_trees, _) = simulate_dtl_per_species_batch(
+    let iter = simulate_dtl_per_species_iter(
         &species_tree,
         origin_species,
         lambda_d,
@@ -476,12 +480,7 @@ fn simulate_dtl_per_species_batch_ape_r(
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    flattrees_to_ape_multiphylo(
-        rec_trees.iter().map(|rt| &rt.gene_tree),
-        order,
-        use_node_labels,
-        include_root_edge,
-    )
+    dtl_batch_to_ape(iter, order, use_node_labels, include_root_edge)
 }
 
 /// Simulate a single DTL gene tree using full branch-specific rates.
@@ -565,7 +564,7 @@ fn simulate_dtl_batch_with_branch_rates_r(
         origination_probability,
     )?;
 
-    let (rec_trees, all_events) = crate::dtl::simulate_dtl_batch_with_branch_rates(
+    let iter = crate::dtl::simulate_dtl_iter_with_branch_rates(
         &species_tree,
         branch_rates,
         alpha,
@@ -576,22 +575,7 @@ fn simulate_dtl_batch_with_branch_rates_r(
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    let gene_tree_lists: Vec<List> = rec_trees
-        .iter()
-        .zip(all_events.iter())
-        .map(|(rec_tree, events)| {
-            let gt_list = rectree_to_rlist(
-                &species_tree,
-                &rec_tree.gene_tree,
-                &rec_tree.node_mapping,
-                &rec_tree.event_mapping,
-            )?;
-            gt_list.set_attrib("dtl_events", dtl_events_to_rlist(events, &species_tree))?;
-            Ok(gt_list)
-        })
-        .collect::<Result<Vec<List>>>()?;
-
-    Ok(List::from_values(gene_tree_lists))
+    dtl_batch_to_rlist(iter, &species_tree)
 }
 
 /// Simulate a single per-species DTL gene tree using full branch-specific rates.
@@ -671,34 +655,18 @@ fn simulate_dtl_per_species_batch_with_branch_rates_r(
         origination_probability,
     )?;
 
-    let (rec_trees, all_events) =
-        crate::dtl::simulate_dtl_per_species_batch_with_branch_rates(
-            &species_tree,
-            branch_rates,
-            alpha,
-            repl,
-            n as usize,
-            require_extant,
-            &mut rng,
-        )
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let iter = crate::dtl::simulate_dtl_per_species_iter_with_branch_rates(
+        &species_tree,
+        branch_rates,
+        alpha,
+        repl,
+        n as usize,
+        require_extant,
+        &mut rng,
+    )
+    .map_err(|e| Error::Other(e.to_string()))?;
 
-    let gene_tree_lists: Vec<List> = rec_trees
-        .iter()
-        .zip(all_events.iter())
-        .map(|(rec_tree, events)| {
-            let gt_list = rectree_to_rlist(
-                &species_tree,
-                &rec_tree.gene_tree,
-                &rec_tree.node_mapping,
-                &rec_tree.event_mapping,
-            )?;
-            gt_list.set_attrib("dtl_events", dtl_events_to_rlist(events, &species_tree))?;
-            Ok(gt_list)
-        })
-        .collect::<Result<Vec<List>>>()?;
-
-    Ok(List::from_values(gene_tree_lists))
+    dtl_batch_to_rlist(iter, &species_tree)
 }
 
 /// Simulate a DTL gene tree with full branch-specific rates and return ape phylo.
@@ -782,7 +750,7 @@ fn simulate_dtl_batch_ape_with_branch_rates_r(
         origination_probability,
     )?;
 
-    let (rec_trees, _) = crate::dtl::simulate_dtl_batch_with_branch_rates(
+    let iter = crate::dtl::simulate_dtl_iter_with_branch_rates(
         &species_tree,
         branch_rates,
         alpha,
@@ -793,12 +761,7 @@ fn simulate_dtl_batch_ape_with_branch_rates_r(
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    flattrees_to_ape_multiphylo(
-        rec_trees.iter().map(|rt| &rt.gene_tree),
-        order,
-        use_node_labels,
-        include_root_edge,
-    )
+    dtl_batch_to_ape(iter, order, use_node_labels, include_root_edge)
 }
 
 /// Simulate a per-species DTL gene tree with full branch-specific rates and return ape phylo.
@@ -882,7 +845,7 @@ fn simulate_dtl_per_species_batch_ape_with_branch_rates_r(
         origination_probability,
     )?;
 
-    let (rec_trees, _) = crate::dtl::simulate_dtl_per_species_batch_with_branch_rates(
+    let iter = crate::dtl::simulate_dtl_per_species_iter_with_branch_rates(
         &species_tree,
         branch_rates,
         alpha,
@@ -893,10 +856,5 @@ fn simulate_dtl_per_species_batch_ape_with_branch_rates_r(
     )
     .map_err(|e| Error::Other(e.to_string()))?;
 
-    flattrees_to_ape_multiphylo(
-        rec_trees.iter().map(|rt| &rt.gene_tree),
-        order,
-        use_node_labels,
-        include_root_edge,
-    )
+    dtl_batch_to_ape(iter, order, use_node_labels, include_root_edge)
 }

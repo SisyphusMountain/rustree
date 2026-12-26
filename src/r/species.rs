@@ -19,7 +19,7 @@ fn simulate_species_tree_r(n: i32, lambda: f64, mu: f64, seed: Robj) -> Result<L
         simulate_bd_tree_bwd(n as usize, lambda, mu, &mut rng).map_err(Error::Other)?;
     tree.assign_depths();
 
-    let names: Vec<String> = tree.nodes.iter().map(|n| n.name.clone()).collect();
+    let names: Vec<&str> = tree.nodes.iter().map(|n| n.name.as_str()).collect();
     let parents: Vec<Rint> = tree
         .nodes
         .iter()

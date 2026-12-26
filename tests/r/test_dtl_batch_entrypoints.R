@@ -80,6 +80,19 @@ run_test("simulate_dtl_batch accepts observed-style named arguments", {
   assert_true(all(extant_counts >= 1L), "all require_extant trees should have extant genes")
 })
 
+run_test("modifying a species tree only affects that family", {
+  for (simulate in list(simulate_dtl_batch, simulate_dtl_per_species_batch)) {
+    trees <- simulate(sptr, 3L, d_val, t_val, l_val, seed = seed)
+    original <- sptr$name
+    assert_equal(trees[[1]]$species_tree$name, original)
+    trees[[1]]$species_tree$name[1] <- "changed"
+    assert_equal(trees[[2]]$species_tree$name, original)
+    assert_equal(sptr$name, original)
+    assert_true(!is.null(attr(trees[[1]], "dtl_events")))
+    assert_true(!is.null(attr(trees[[2]], "dtl_events")))
+  }
+})
+
 run_test("simulate_dtl_batch_ape accepts matching named arguments", {
   gene_trees <- simulate_dtl_batch_ape(
     species_tree = sptr,
