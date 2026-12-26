@@ -131,16 +131,24 @@ git archive 1383b71 | tar -x -C "$run/reference"
 maturin build --release --locked --out "$run/after"
 before=$(echo "$run"/before/*.whl)
 after=$(echo "$run"/after/*.whl)
+# With pandas installed, compare seeded outputs before collecting timings.
+python benches/compare_wheels.py "$before" "$after" --verify-only
 python benches/compare_wheels.py "$before" "$after" --clock cpu --threads 0
 python benches/compare_wheels.py "$before" "$after" --threads 0 --seconds .23 \
   --cases birth_death per_gene_batch per_species_batch batch_nodes batch_newick
 python benches/compare_wheels.py "$before" "$after" --threads 4 --seconds .24 --cases parallel_4
-# Optional, with pandas installed
+# The two table workloads also need pandas.
 python benches/compare_wheels.py "$before" "$after" --clock cpu --threads 0 --seconds .16 \
   --cases dataframe transfers
 ```
 
-The driver extracts each wheel into its own temporary directory. It
+The driver extracts each wheel into its own temporary directory. Verification
+compares labelled digests of the same simulations across both versions.
+The release comparison matched 1,714 records covering models, rate settings,
+parallel seeds, abandoned draws, sampled subtrees, tables, Newick and XML.
+Run both versions with the same Python and pandas on one machine.
+
+For timing, the driver
 alternates build order, launches fresh Python processes, warms each case
 and replays the same seed sequence. Default sizes are 100 and 1,000,
 with 100 and 10 families per serial batch respectively. Parallel batches

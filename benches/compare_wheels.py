@@ -17,21 +17,35 @@ import tempfile
 import zipfile
 
 
-def measure(directory, options):
-    script = Path(__file__).with_name("simulation.py")
+def run(directory, script, options):
     result = subprocess.run(
-        [sys.executable, str(script), "--repeats", "1", *options],
+        [sys.executable, str(Path(__file__).with_name(script)), *options],
         env=dict(os.environ, PYTHONPATH=str(directory), OMP_NUM_THREADS="1",
                  OPENBLAS_NUM_THREADS="1"),
         stdout=subprocess.PIPE, text=True, check=True,
     )
+    return result.stdout
+
+
+def verify(paths):
+    before, after = [run(path, "verify_simulations.py", []).splitlines() for path in paths]
+    if not before or len(before) != len(after):
+        raise ValueError(f"Unexpected record counts {len(before)} and {len(after)}")
+    for expected, actual in zip(before, after):
+        if expected != actual:
+            raise ValueError(f"Seeded output differs\nbefore {expected}\nafter  {actual}")
+    print(f"Matched {len(before)} seeded output records")
+
+
+def measure(directory, options):
+    output = run(directory, "simulation.py", ["--repeats", "1", *options])
     return {
         (row["species"], row["case"], row["trees_per_call"]): float(row["median_trees_s"])
-        for row in csv.DictReader(io.StringIO(result.stdout))
+        for row in csv.DictReader(io.StringIO(output))
     }
 
 
-def compare(wheels, repeats, options):
+def compare(wheels, repeats, options, verify_only):
     results = [{}, {}]
     with tempfile.TemporaryDirectory() as tmp:
         paths = [Path(tmp) / name for name in ("before", "after")]
@@ -40,6 +54,10 @@ def compare(wheels, repeats, options):
                 archive.extractall(path)
             if not (path / "rustree" / "__init__.py").is_file():
                 raise ValueError(f"{wheel} does not contain the rustree package")
+
+        if verify_only:
+            verify(paths)
+            return
 
         for i in range(repeats):
             for idx in ((0, 1) if i % 2 == 0 else (1, 0)):
@@ -66,10 +84,14 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--verify-only", action="store_true",
+                        help="compare seeded trees, exports and tables without timing (needs pandas)")
     args, options = parser.parse_known_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
-    compare([args.before, args.after], args.repeats, options)
+    if args.verify_only and options:
+        parser.error("--verify-only runs a fixed workload without timing options")
+    compare([args.before, args.after], args.repeats, options, args.verify_only)
 
 
 if __name__ == "__main__":
