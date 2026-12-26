@@ -3,8 +3,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::fs;
 use std::process::Command;
 use std::sync::Arc;
 
@@ -62,7 +61,6 @@ impl PyGeneTree {
     fn to_newick(&self) -> PyResult<String> {
         let nwk = self
             .rec_tree
-            .gene_tree
             .to_newick()
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(nwk + ";")
@@ -73,20 +71,8 @@ impl PyGeneTree {
     /// # Arguments
     /// * `filepath` - Path to save the Newick file
     fn save_newick(&self, filepath: &str) -> PyResult<()> {
-        let file = File::create(filepath)
-            .map_err(|e| PyValueError::new_err(format!("Failed to write Newick file: {}", e)))?;
-        let mut writer = BufWriter::new(file);
-        self.rec_tree
-            .gene_tree
-            .write_newick(&mut writer)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        writer
-            .write_all(b";")
-            .map_err(|e| PyValueError::new_err(format!("Failed to write Newick file: {}", e)))?;
-        writer
-            .flush()
-            .map_err(|e| PyValueError::new_err(format!("Failed to write Newick file: {}", e)))?;
-        Ok(())
+        fs::write(filepath, self.to_newick()?)
+            .map_err(|e| PyValueError::new_err(format!("Failed to write Newick file: {}", e)))
     }
 
     /// Get the number of nodes in the gene tree.

@@ -78,7 +78,7 @@ def workloads(n, threads, cases=None):
     if cases and not {"sample_extant", "newick", "xml"}.intersection(cases):
         return
     tree = sp.simulate_dtl(*rates, require_extant=True, seed=42)
-    tree.to_newick()
+    tree.extant_gene_names()
     yield "sample_extant", 1, lambda _: tree.sample_extant()
     yield "newick", 1, lambda _: tree.to_newick()
     yield "xml", 1, lambda _: tree.to_xml()

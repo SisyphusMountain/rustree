@@ -165,6 +165,10 @@ fn histories_and_trees_share_the_same_draws_and_family_rates() {
         } else {
             let history = iter.next_history().unwrap().unwrap();
             assert_eq!(history.num_nodes(), reference.gene_tree.nodes.len());
+            assert_eq!(
+                history.to_newick().unwrap(),
+                reference.gene_tree.to_newick().unwrap()
+            );
             assert_eq!(history.num_extant(), count_extant_genes(&reference));
             assert_eq!(history.count_events(), count_events(&reference));
             assert_eq!(history.species_tree().root, sp.root);

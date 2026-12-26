@@ -168,12 +168,11 @@ impl<'a, R: Rng> DtlSimIter<'a, R> {
     ///
     /// Note: Newick format does not preserve reconciliation information
     /// (species mapping, events). Use `save_xml` for full reconciled trees.
-    pub fn save_newick(self, dir: &str) -> Result<(), RustreeError> {
+    pub fn save_newick(mut self, dir: &str) -> Result<(), RustreeError> {
         std::fs::create_dir_all(dir)?;
         let width = digit_width(self.n_simulations);
-        for (i, result) in self.enumerate() {
-            let (rec_tree, _events) = result?;
-            let newick = rec_tree.gene_tree.to_newick()?;
+        for (i, result) in std::iter::from_fn(|| self.next_history()).enumerate() {
+            let newick = result?.to_newick()?;
             let path = format!("{}/gene_{:0>width$}.nwk", dir, i, width = width);
             std::fs::write(&path, &newick)?;
         }

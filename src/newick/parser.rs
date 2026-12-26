@@ -255,7 +255,7 @@ fn write_flat_newick_vec_recursive(
     push_length_fixed6(out, node.length)
 }
 
-fn push_length_fixed6(out: &mut Vec<u8>, length: f64) -> Result<(), RustreeError> {
+pub(crate) fn push_length_fixed6(out: &mut Vec<u8>, length: f64) -> Result<(), RustreeError> {
     if !push_length_fixed6_fast(out, length) {
         write!(out, "{:.6}", length)?;
     }

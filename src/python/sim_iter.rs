@@ -208,11 +208,10 @@ impl PyDtlSimIter {
                 None => break,
                 Some(Ok(rec_tree)) => {
                     let newick = rec_tree
-                        .gene_tree
                         .to_newick()
                         .map_err(|e| PyValueError::new_err(e.to_string()))?;
                     let path = format!("{}/gene_{:0>width$}.nwk", dir, idx, width = width);
-                    fs::write(&path, format!("{};", newick)).map_err(|e| {
+                    fs::write(&path, newick + ";").map_err(|e| {
                         PyValueError::new_err(format!("Failed to write {}: {}", path, e))
                     })?;
                     idx += 1;

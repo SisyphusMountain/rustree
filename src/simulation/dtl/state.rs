@@ -172,6 +172,107 @@ impl DtlHistory {
         )
     }
 
+    /// Serialize the gene tree directly from the log. Like
+    /// [`FlatTree::to_newick`], this returns a fragment without a semicolon.
+    /// No named nodes or reconciliation vectors are allocated.
+    pub fn to_newick(&self) -> Result<String, crate::RustreeError> {
+        // A split creates consecutive children. The root (0) cannot
+        // itself be a child, so it doubles as the leaf sentinel.
+        struct Edge {
+            species: usize,
+            left: usize,
+            end: f64,
+        }
+        fn append(
+            edges: &[Edge],
+            id: usize,
+            start: f64,
+            species: &FlatTree,
+            out: &mut Vec<u8>,
+        ) -> Result<(), crate::RustreeError> {
+            let edge = &edges[id];
+            if edge.left != 0 {
+                out.push(b'(');
+                append(edges, edge.left, edge.end, species, out)?;
+                out.push(b',');
+                append(edges, edge.left + 1, edge.end, species, out)?;
+                out.push(b')');
+            }
+            out.extend_from_slice(species.nodes[edge.species].name.as_bytes());
+            out.push(b'_');
+            out.extend_from_slice(itoa::Buffer::new().format(id).as_bytes());
+            out.push(b':');
+            crate::newick::push_length_fixed6(out, edge.end - start)
+        }
+        let mut edges = Vec::with_capacity(self.nodes);
+        edges.push(Edge {
+            species: self.origin,
+            left: 0,
+            end: self.start,
+        });
+        for event in &self.events {
+            let (id, time, _, children) = Self::step(event, &self.species_tree);
+            edges[id].end = time;
+            if let Some(pair) = children {
+                edges[id].left = edges.len();
+                for species in pair {
+                    edges.push(Edge {
+                        species,
+                        left: 0,
+                        end: time,
+                    });
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(self.nodes.saturating_mul(20));
+        append(&edges, 0, self.start, &self.species_tree, &mut out)?;
+        String::from_utf8(out).map_err(|e| crate::RustreeError::Tree(e.to_string()))
+    }
+
+    /// The finished node, its end time and kind, and the species of
+    /// the two new genes, if this event splits a lineage.
+    #[inline]
+    fn step(event: &DTLEvent, species: &FlatTree) -> (usize, f64, Event, Option<[usize; 2]>) {
+        match *event {
+            DTLEvent::Leaf { gene_id, time, .. } => (gene_id, time, Event::Leaf, None),
+            DTLEvent::Loss { gene_id, time, .. } => (gene_id, time, Event::Loss, None),
+            DTLEvent::Duplication {
+                gene_id,
+                time,
+                species_id,
+                ..
+            } => (
+                gene_id,
+                time,
+                Event::Duplication,
+                Some([species_id, species_id]),
+            ),
+            DTLEvent::Transfer {
+                gene_id,
+                time,
+                species_id,
+                to_species,
+                ..
+            } => (
+                gene_id,
+                time,
+                Event::Transfer,
+                Some([species_id, to_species]),
+            ),
+            DTLEvent::Speciation {
+                gene_id,
+                time,
+                species_id,
+                ..
+            } => {
+                let sp = &species.nodes[species_id];
+                let left = sp.left_child.expect("validated by the speciation event");
+                let right = sp.right_child.expect("validated by the speciation event");
+                (gene_id, time, Event::Speciation, Some([left, right]))
+            }
+        }
+    }
+
     /// Build a reconciled tree with the complete event log and transfer
     /// recipients attached. This consumes no additional random numbers.
     pub fn into_tree(self) -> RecTree {
@@ -197,49 +298,7 @@ impl DtlHistory {
         mapping.push(Some(self.origin));
         kinds.push(Event::Speciation);
         for event in &self.events {
-            let (id, time, kind, children) = match *event {
-                DTLEvent::Leaf { gene_id, time, .. } => (gene_id, time, Event::Leaf, None),
-                DTLEvent::Loss { gene_id, time, .. } => (gene_id, time, Event::Loss, None),
-                DTLEvent::Duplication {
-                    gene_id,
-                    time,
-                    species_id,
-                    ..
-                } => (
-                    gene_id,
-                    time,
-                    Event::Duplication,
-                    Some([species_id, species_id]),
-                ),
-                DTLEvent::Transfer {
-                    gene_id,
-                    time,
-                    species_id,
-                    to_species,
-                    ..
-                } => {
-                    if attach_recipients {
-                        transfer_recipient[gene_id] = Some(to_species);
-                    }
-                    (
-                        gene_id,
-                        time,
-                        Event::Transfer,
-                        Some([species_id, to_species]),
-                    )
-                }
-                DTLEvent::Speciation {
-                    gene_id,
-                    time,
-                    species_id,
-                    ..
-                } => {
-                    let sp = &species.nodes[species_id];
-                    let left = sp.left_child.expect("validated by the speciation event");
-                    let right = sp.right_child.expect("validated by the speciation event");
-                    (gene_id, time, Event::Speciation, Some([left, right]))
-                }
-            };
+            let (id, time, kind, children) = Self::step(event, &species);
             let next = nodes.len();
             let node = &mut nodes[id];
             node.length = time
@@ -249,6 +308,9 @@ impl DtlHistory {
                     .expect("all simulated nodes have depths");
             kinds[id] = kind;
             if let Some(pair) = children {
+                if attach_recipients && kinds[id] == Event::Transfer {
+                    transfer_recipient[id] = Some(pair[1]);
+                }
                 node.left_child = Some(next);
                 node.right_child = Some(next + 1);
                 for sp in pair {

@@ -6,7 +6,7 @@ use crate::dtl::DtlHistory;
 use crate::{FlatTree, RecTree};
 use std::borrow::Borrow;
 use std::ops::Deref;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone)]
 pub(crate) struct SharedTree(Arc<Storage>);
@@ -19,7 +19,8 @@ enum Storage {
         counts: (usize, usize, usize, usize, usize),
         // The entire random process has finished. Only the deterministic
         // conversion from events to named nodes is deferred, at most once.
-        tree: LazyLock<RecTree, Box<dyn FnOnce() -> RecTree + Send + Sync>>,
+        history: Mutex<Option<DtlHistory>>,
+        tree: OnceLock<RecTree>,
     },
 }
 
@@ -35,8 +36,23 @@ impl SharedTree {
             species: Arc::clone(history.species_tree()),
             nodes: history.num_nodes(),
             counts: history.count_events(),
-            tree: LazyLock::new(Box::new(move || history.into_tree())),
+            history: Mutex::new(Some(history)),
+            tree: OnceLock::new(),
         }))
+    }
+
+    /// Serialize directly while the history is available. If another
+    /// thread has already taken it, wait for the full tree via Deref.
+    pub fn to_newick(&self) -> Result<String, crate::RustreeError> {
+        if let Storage::Simulated { history, tree, .. } = self.0.as_ref() {
+            if tree.get().is_none() {
+                let guard = history.lock().expect("history lock poisoned");
+                if let Some(draw) = guard.as_ref() {
+                    return draw.to_newick();
+                }
+            }
+        }
+        self.gene_tree.to_newick()
     }
 
     pub fn species(&self) -> &Arc<FlatTree> {
@@ -102,7 +118,14 @@ impl Deref for SharedTree {
     fn deref(&self) -> &Self::Target {
         match self.0.as_ref() {
             Storage::Ready(tree) => tree,
-            Storage::Simulated { tree, .. } => tree,
+            Storage::Simulated { history, tree, .. } => tree.get_or_init(|| {
+                let draw = history
+                    .lock()
+                    .expect("history lock poisoned")
+                    .take()
+                    .expect("only the tree initializer consumes the history");
+                draw.into_tree()
+            }),
         }
     }
 }
@@ -110,5 +133,60 @@ impl Deref for SharedTree {
 impl Borrow<RecTree> for SharedTree {
     fn borrow(&self) -> &RecTree {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{bd::simulate_bd_tree, dtl::simulate_dtl_iter};
+    use rand::{rngs::StdRng, SeedableRng};
+    use std::sync::Barrier;
+
+    #[test]
+    fn newick_export_and_materialization_can_share_a_draw() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut sp = simulate_bd_tree(100, 1., 0.3, &mut rng).unwrap();
+        sp.nodes[0].name = "a_long_label_Δ".into();
+        let mut iter = simulate_dtl_iter(
+            &sp,
+            sp.root,
+            0.2,
+            0.3,
+            0.2,
+            Some(2.),
+            Some(0.5),
+            1,
+            true,
+            &mut rng,
+        )
+        .unwrap();
+        let draw = iter.next_history().unwrap().unwrap();
+        let counts = draw.count_events();
+        let shared = SharedTree::simulated(draw);
+        let Storage::Simulated { tree, history, .. } = shared.0.as_ref() else {
+            panic!()
+        };
+        let expected = shared.to_newick().unwrap();
+        assert_eq!(shared.count_events(), counts);
+        assert!(tree.get().is_none());
+        let barrier = Barrier::new(4);
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let (handle, start, reference) = (shared.clone(), &barrier, &expected);
+                scope.spawn(move || {
+                    start.wait();
+                    if i % 2 == 0 {
+                        assert_eq!(handle.to_newick().unwrap(), *reference);
+                    } else {
+                        assert_eq!(handle.gene_tree.to_newick().unwrap(), *reference);
+                        assert_eq!(crate::dtl::count_events(&handle), counts);
+                    }
+                });
+            }
+        });
+        assert!(history.lock().unwrap().is_none());
+        assert!(std::ptr::eq(tree.get().unwrap(), &*shared));
+        assert_eq!(shared.to_newick().unwrap(), expected);
     }
 }
