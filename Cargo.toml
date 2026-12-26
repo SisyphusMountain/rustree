@@ -32,6 +32,8 @@ rayon = "1.10"
 log = "0.4"
 quick-xml = "0.31"
 tempfile = "3.8"
+itoa = "1"
+smallvec = { version = "1.13", features = ["union"] }
 
 [features]
 default = []

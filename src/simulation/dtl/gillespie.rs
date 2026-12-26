@@ -37,13 +37,7 @@ fn total_event_rate(
     runtime: &PreparedDtlRuntime,
 ) -> f64 {
     match mode {
-        DTLMode::PerGene => {
-            if let Some(branch_total_rates) = runtime.branch_total_rates.as_ref() {
-                state.total_gene_weighted_rate(|species| branch_total_rates[species])
-            } else {
-                state.total_gene_copies() as f64 * config.branch_total_rate(0)
-            }
-        }
+        DTLMode::PerGene => state.copies.total_rate(config.branch_total_rate(0)),
         DTLMode::PerSpecies => {
             let time_idx = find_time_index(depths, current_time);
             if let Some(interval_rates) = runtime.per_species_interval_total_rates.as_ref() {
@@ -65,13 +59,7 @@ fn select_affected_gene<R: Rng>(
     rng: &mut R,
 ) -> Option<(usize, usize)> {
     match mode {
-        DTLMode::PerGene => {
-            if let Some(branch_total_rates) = runtime.branch_total_rates.as_ref() {
-                state.random_gene_copy_weighted(|species| branch_total_rates[species], rng)
-            } else {
-                state.random_gene_copy(rng)
-            }
-        }
+        DTLMode::PerGene => state.copies.draw(rng),
         DTLMode::PerSpecies => {
             let time_idx = find_time_index(depths, current_time);
             let alive_species = &contemporaneity[time_idx];
@@ -114,13 +102,10 @@ fn select_affected_gene<R: Rng>(
                 alive_species[rng.gen_range(0..alive_species.len())]
             };
 
-            match state.genes_per_species.get(&species) {
-                Some(genes) if !genes.is_empty() => {
-                    let gene = genes[rng.gen_range(0..genes.len())];
-                    Some((species, gene))
-                }
-                _ => None,
-            }
+            state
+                .copies
+                .random_slot(species, rng)
+                .map(|slot| (species, slot))
         }
     }
 }
@@ -145,7 +130,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
     let origin_species = config.sample_origin(prepared.origin_species, rng);
     let origin_start_time = runtime.origin_start_time(origin_species);
     let mut state = SimulationState::with_branch_total_rates(
-        species_tree.nodes.len(),
+        mode,
         species_tree,
         runtime.branch_total_rates.as_deref(),
     );
@@ -157,7 +142,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
     // on the origination species.
     let initial_gene_idx =
         state.create_gene_node(None, origin_species, Event::Speciation, origin_start_time);
-    state.add_gene_to_species(origin_species, initial_gene_idx);
+    state.copies.push(origin_species, initial_gene_idx);
 
     // Nudge past origin so the rate computation sees the stem interval
     // (same half-open boundary issue as speciations).
@@ -170,10 +155,10 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
             .map_or(f64::INFINITY, |e| e.time);
 
         // Check if all genes are lost
-        if state.total_gene_copies() == 0 {
+        if state.copies.total == 0 {
             break;
         }
-        if max_alive_copies.is_some_and(|ceiling| state.total_gene_copies() > ceiling) {
+        if max_alive_copies.is_some_and(|ceiling| state.copies.total > ceiling) {
             return Ok(None);
         }
 
@@ -214,30 +199,24 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                             sp_event.node_id
                         ))
                     })?;
-                    if let Some(genes) = state.take_genes_for_species(sp_event.node_id) {
-                        for gene_idx in genes {
-                            state.handle_speciation(
-                                gene_idx,
-                                sp_event.node_id,
-                                child1,
-                                child2,
-                                current_time,
-                            );
-                        }
+                    for gene_idx in state.copies.take(sp_event.node_id) {
+                        state.handle_speciation(
+                            gene_idx,
+                            sp_event.node_id,
+                            child1,
+                            child2,
+                            current_time,
+                        );
                     }
                 }
                 BDEvent::Extinction => {
-                    if let Some(genes) = state.take_genes_for_species(sp_event.node_id) {
-                        for gene_idx in genes {
-                            state.handle_loss(gene_idx, sp_event.node_id, current_time);
-                        }
+                    for gene_idx in state.copies.take(sp_event.node_id) {
+                        state.handle_loss(gene_idx, sp_event.node_id, current_time);
                     }
                 }
                 BDEvent::Leaf => {
-                    if let Some(genes) = state.take_genes_for_species(sp_event.node_id) {
-                        for gene_idx in genes {
-                            state.handle_leaf(gene_idx, sp_event.node_id, current_time);
-                        }
+                    for gene_idx in state.copies.take(sp_event.node_id) {
+                        state.handle_leaf(gene_idx, sp_event.node_id, current_time);
                     }
                 }
             }
@@ -262,7 +241,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                 rng,
             );
 
-            let (affected_species, affected_gene) = match selection {
+            let (affected_species, slot) = match selection {
                 Some(s) => s,
                 None => continue, // Event failed, time still advances. This can happen in PerSpecies mode if we select a species with no genes, or if there are no alive species at this time.
             };
@@ -278,6 +257,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
             let event_draw = rng.gen::<f64>() * branch_total_rate;
             if event_draw < lambda_d {
                 // Duplication
+                let affected_gene = state.copies.remove(affected_species, slot);
                 state.handle_duplication(affected_gene, affected_species, current_time);
             } else if event_draw < lambda_d + lambda_t + near_rate {
                 // Transfer: of the second kind from lambda_d + lambda_t on
@@ -311,7 +291,10 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                     let is_replacement =
                         replacement_transfer.is_some_and(|p| p > 0.0 && rng.gen::<f64>() < p);
                     let vertical_recipient_parent = if is_replacement {
-                        let victim = state.random_gene_in_species(recipient_species, rng);
+                        let victim = state
+                            .copies
+                            .random_slot(recipient_species, rng)
+                            .map(|i| state.copies.remove(recipient_species, i));
                         if let Some(victim) = victim {
                             state.handle_loss(victim, recipient_species, current_time);
                         }
@@ -319,6 +302,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                     } else {
                         None
                     };
+                    let affected_gene = state.copies.remove(affected_species, slot);
                     state.handle_transfer(
                         affected_gene,
                         affected_species,
@@ -329,6 +313,7 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                 }
             } else if lambda_l > 0.0 {
                 // Loss
+                let affected_gene = state.copies.remove(affected_species, slot);
                 state.handle_loss(affected_gene, affected_species, current_time);
             }
         }

@@ -1,0 +1,241 @@
+//! Live copies in species-index order. This order, including swap removal
+//! within a species, is part of how a seed maps to a simulated history.
+
+use super::gillespie::DTLMode;
+use rand::Rng;
+use smallvec::SmallVec;
+
+// Most species carry only one or two copies. Keep those indices inline.
+pub(super) type Genes = SmallVec<[usize; 2]>;
+
+pub(super) struct Copies<'a> {
+    genes: Vec<Genes>,
+    pub total: usize,
+    index: Index<'a>,
+}
+
+enum Index<'a> {
+    /// Per-species draws choose a species before consulting its copies.
+    Species,
+    /// Uniform per-copy draws select by rank among all living copies.
+    Uniform(Ranks),
+    /// Preserve the order of floating-point operations for branch rates.
+    /// Only visit occupied species when walking the weights.
+    Weighted {
+        occupied: Vec<u64>,
+        rates: &'a [f64],
+        total_rate: f64,
+    },
+}
+
+impl<'a> Copies<'a> {
+    pub fn new(mode: DTLMode, species: usize, rates: Option<&'a [f64]>) -> Self {
+        let index = match (mode, rates) {
+            (DTLMode::PerSpecies, _) => Index::Species,
+            (DTLMode::PerGene, None) => Index::Uniform(Ranks::new(species)),
+            (DTLMode::PerGene, Some(rates)) => Index::Weighted {
+                occupied: vec![0; species.div_ceil(64)],
+                rates,
+                total_rate: 0.0,
+            },
+        };
+        Self {
+            genes: vec![Genes::new(); species],
+            total: 0,
+            index,
+        }
+    }
+
+    pub fn push(&mut self, species: usize, gene: usize) {
+        self.genes[species].push(gene);
+        self.total += 1;
+        match &mut self.index {
+            Index::Species => {}
+            Index::Uniform(ranks) => ranks.add(species, 1),
+            Index::Weighted {
+                occupied,
+                rates,
+                total_rate,
+            } => {
+                occupied[species / 64] |= 1 << (species % 64);
+                *total_rate += rates[species];
+            }
+        }
+    }
+
+    fn subtract(&mut self, species: usize, count: usize) {
+        self.total -= count;
+        match &mut self.index {
+            Index::Species => {}
+            Index::Uniform(ranks) => ranks.subtract(species, count),
+            Index::Weighted {
+                occupied,
+                rates,
+                total_rate,
+            } => {
+                if self.genes[species].is_empty() {
+                    occupied[species / 64] &= !(1 << (species % 64));
+                }
+                if self.total == 0 {
+                    *total_rate = 0.0;
+                } else {
+                    *total_rate -= rates[species] * count as f64;
+                }
+            }
+        }
+    }
+
+    pub fn remove(&mut self, species: usize, slot: usize) -> usize {
+        let gene = self.genes[species].swap_remove(slot);
+        self.subtract(species, 1);
+        gene
+    }
+
+    pub fn take(&mut self, species: usize) -> Genes {
+        let genes = std::mem::take(&mut self.genes[species]);
+        if !genes.is_empty() {
+            self.subtract(species, genes.len());
+        }
+        genes
+    }
+
+    pub fn random_slot(&self, species: usize, rng: &mut impl Rng) -> Option<usize> {
+        let len = self.genes[species].len();
+        (len != 0).then(|| rng.gen_range(0..len))
+    }
+
+    pub fn total_rate(&self, default_rate: f64) -> f64 {
+        match self.index {
+            Index::Weighted { total_rate, .. } => total_rate,
+            _ => self.total as f64 * default_rate,
+        }
+    }
+
+    /// Return the species and slot, so removal never needs a second search.
+    pub fn draw(&self, rng: &mut impl Rng) -> Option<(usize, usize)> {
+        match &self.index {
+            Index::Species => unreachable!("per-species draws use random_slot"),
+            Index::Uniform(ranks) => Some(ranks.select(rng.gen_range(0..self.total))),
+            Index::Weighted {
+                occupied,
+                rates,
+                total_rate,
+            } => {
+                if *total_rate <= 0.0 {
+                    return None;
+                }
+                let mut threshold = rng.gen::<f64>() * *total_rate;
+                let mut last = None;
+                for (i, &word) in occupied.iter().enumerate() {
+                    let mut bits = word;
+                    while bits != 0 {
+                        let species = i * 64 + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let rate = rates[species];
+                        if rate <= 0.0 {
+                            continue;
+                        }
+                        let n = self.genes[species].len();
+                        let weight = rate * n as f64;
+                        if threshold < weight {
+                            return Some((species, ((threshold / rate) as usize).min(n - 1)));
+                        }
+                        threshold -= weight;
+                        last = Some((species, n - 1));
+                    }
+                }
+                last
+            }
+        }
+    }
+}
+
+/// A Fenwick tree over the copy counts. Updates and rank lookup take
+/// O(log species) time, without changing the order of a linear scan.
+struct Ranks {
+    sums: Vec<usize>,
+    top: usize,
+}
+
+impl Ranks {
+    fn new(n: usize) -> Self {
+        Self {
+            sums: vec![0; n + 1],
+            top: 1 << n.ilog2(),
+        }
+    }
+
+    fn add(&mut self, species: usize, count: usize) {
+        let mut i = species + 1;
+        while i < self.sums.len() {
+            self.sums[i] += count;
+            i += i & i.wrapping_neg();
+        }
+    }
+
+    fn subtract(&mut self, species: usize, count: usize) {
+        let mut i = species + 1;
+        while i < self.sums.len() {
+            self.sums[i] -= count;
+            i += i & i.wrapping_neg();
+        }
+    }
+
+    fn select(&self, mut rank: usize) -> (usize, usize) {
+        // Skip the longest prefix with at most 'rank' copies. The remainder
+        // is the slot within the first species outside that prefix.
+        let mut i = 0;
+        let mut step = self.top;
+        while step > 0 {
+            let next = i + step;
+            if next < self.sums.len() && self.sums[next] <= rank {
+                rank -= self.sums[next];
+                i = next;
+            }
+            step >>= 1;
+        }
+        (i, rank)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{rngs::StdRng, SeedableRng};
+
+    #[test]
+    fn every_rank_matches_species_order_after_insertions_and_removals() {
+        let mut rng = StdRng::seed_from_u64(42);
+        for n in [1, 2, 15, 16, 17, 63, 64, 65, 257] {
+            let mut copies = Copies::new(DTLMode::PerGene, n, None);
+            let mut reference = vec![Vec::new(); n];
+            for gene in 0..500 {
+                let sp = rng.gen_range(0..n);
+                let genes = &mut reference[sp];
+                match rng.gen_range(0..5) {
+                    0 => assert_eq!(copies.take(sp).as_slice(), std::mem::take(genes)),
+                    1 if !genes.is_empty() => {
+                        let slot = rng.gen_range(0..genes.len());
+                        assert_eq!(copies.remove(sp, slot), genes.swap_remove(slot));
+                    }
+                    _ => {
+                        copies.push(sp, gene);
+                        genes.push(gene);
+                    }
+                }
+                let Index::Uniform(ranks) = &copies.index else {
+                    unreachable!()
+                };
+                let mut rank = 0;
+                for (species, genes) in reference.iter().enumerate() {
+                    for (slot, &gene) in genes.iter().enumerate() {
+                        assert_eq!(ranks.select(rank), (species, slot));
+                        assert_eq!(copies.genes[species][slot], gene);
+                        rank += 1;
+                    }
+                }
+                assert_eq!(rank, copies.total);
+            }
+        }
+    }
+}

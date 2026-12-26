@@ -3,6 +3,7 @@
 //! This module simulates gene tree evolution within a species tree using the DTL model.
 //! Events: Speciation (S), Duplication (D), Transfer (T), Loss (L)
 
+mod copies;
 mod event;
 pub(crate) mod gillespie;
 mod parallel;

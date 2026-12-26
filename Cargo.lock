@@ -707,6 +707,7 @@ dependencies = [
  "criterion",
  "extendr-api",
  "extendr-engine",
+ "itoa",
  "log",
  "pest",
  "pest_derive",
@@ -714,6 +715,7 @@ dependencies = [
  "quick-xml",
  "rand",
  "rayon",
+ "smallvec",
  "tempfile",
 ]
 
@@ -785,6 +787,12 @@ dependencies = [
  "cpufeatures",
  "digest",
 ]
+
+[[package]]
+name = "smallvec"
+version = "1.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba467056f1b547ed52077911161fc86985becbc60e8e1857c8a144dab0def891"
 
 [[package]]
 name = "syn"
