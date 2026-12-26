@@ -4,7 +4,7 @@ Run the same script against both wheels. Each repeat replays the same seeds.
 Timings include Python calls and destruction of all returned objects. Single
 calls and batches use the same species tree but different random streams.
 On wheels with lazy node construction, simulation alone produces complete
-event histories. The *_newick and *_xml workloads also build every node.
+event histories. The *_newick and *_xml workloads serialize every node.
 Standalone exports and sampling use an already materialized tree.
 """
 
@@ -32,6 +32,7 @@ def workloads(n, threads, cases=None):
     yield "per_species", 1, lambda i: sp.simulate_dtl_per_species(*rates, seed=i)
     yield "per_gene_newick", 1, lambda i: sp.simulate_dtl(*rates, seed=i).to_newick()
     yield "per_gene_xml", 1, lambda i: sp.simulate_dtl(*rates, seed=i).to_xml()
+    yield "per_gene_names", 1, lambda i: sp.simulate_dtl(*rates, seed=i).extant_gene_names()
     yield "per_gene_batch", batch, lambda i: sp.simulate_dtl_batch(batch, *rates, None, seed=i)
     yield "per_species_batch", batch, lambda i: sp.simulate_dtl_per_species_batch(batch, *rates, seed=i)
     yield "batch_counts", batch, lambda i: [
@@ -64,6 +65,13 @@ def workloads(n, threads, cases=None):
     yield "species_branch_batch", batch, lambda i: sp.simulate_dtl_per_species_batch_with_branch_rates(
         batch, *branch, origin, seed=i
     )
+    varying = [0.1 + (i % 5) * 0.05 for i in range(size)]
+    yield "varying_branch_batch", batch, lambda i: sp.simulate_dtl_batch_with_branch_rates(
+        batch, varying, branch[1], branch[2], origin, seed=i
+    )
+    yield "species_varying_branch_batch", batch, lambda i: sp.simulate_dtl_per_species_batch_with_branch_rates(
+        batch, varying, branch[1], branch[2], origin, seed=i
+    )
     yield "stream", batch, lambda i: sum(
         t.num_nodes() for t in sp.simulate_dtl_iter(*rates, n=batch, seed=i)
     )
@@ -78,7 +86,7 @@ def workloads(n, threads, cases=None):
     if cases and not {"sample_extant", "newick", "xml", "dataframe", "transfers"}.intersection(cases):
         return
     tree = sp.simulate_dtl(*rates, require_extant=True, seed=42)
-    tree.extant_gene_names()
+    tree.find_node_index(tree.extant_gene_names()[0])
     yield "sample_extant", 1, lambda _: tree.sample_extant()
     yield "newick", 1, lambda _: tree.to_newick()
     yield "xml", 1, lambda _: tree.to_xml()
@@ -88,14 +96,14 @@ def workloads(n, threads, cases=None):
         yield "transfers", 1, lambda _: tree.transfers()
 
 
-def measure(run, calls, seconds):
+def measure(run, calls, seconds, clock):
     cycles = 0
-    start = time.perf_counter()
+    start = clock()
     while True:
         for i in range(calls):
             run(i)
         cycles += 1
-        elapsed = time.perf_counter() - start
+        elapsed = clock() - start
         if elapsed >= seconds:
             return cycles * calls / elapsed
 
@@ -104,12 +112,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", nargs="+", type=int, default=[100, 1000])
     parser.add_argument("--threads", type=int, default=1, help="0 skips parallel batches")
+    parser.add_argument("--clock", choices=["wall", "cpu"], default="wall",
+                        help="elapsed time or process CPU time for single-threaded cases")
     parser.add_argument("--cases", nargs="+", help="only run these workloads, including optional dataframe and transfers")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--seconds", type=float, default=0.2, help="minimum seconds per repeat")
     args = parser.parse_args()
     if min(args.sizes) < 1 or args.repeats < 1 or args.seconds < 0 or args.threads < 0:
         parser.error("sizes and repeats must be positive, seconds and threads nonnegative")
+    if args.clock == "cpu" and args.threads > 1:
+        parser.error("use the wall clock for multithreaded batches")
+    clock = time.process_time if args.clock == "cpu" else time.perf_counter
     missing = set(args.cases or [])
     writer = csv.writer(sys.stdout)
     writer.writerow(["species", "case", "trees_per_call", "median_trees_s", "min_trees_s", "max_trees_s"])
@@ -119,8 +132,8 @@ def main():
                 continue
             missing.discard(name)
             calls = max(4, 10000 // (n * count))
-            measure(run, calls, 0)
-            rates = [measure(run, calls, args.seconds) * count for _ in range(args.repeats)]
+            measure(run, calls, 0, clock)
+            rates = [measure(run, calls, args.seconds, clock) * count for _ in range(args.repeats)]
             writer.writerow([n, name, count, round(statistics.median(rates), 2),
                              round(min(rates), 2), round(max(rates), 2)])
             sys.stdout.flush()
