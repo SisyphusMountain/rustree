@@ -5,6 +5,7 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::arrays::{Format, Source};
 use super::shared_tree::SharedTree;
 use crate::node::{FlatTree, GeneForest};
 
@@ -130,6 +131,30 @@ impl PyGeneForest {
     #[getter]
     fn species_tree(&self) -> PySpeciesTree {
         PySpeciesTree::from_arc(Arc::clone(&self.forest.species_tree))
+    }
+
+    /// Export all trees as a dict of NumPy arrays. Node IDs and links are
+    /// local to each family. Select columns by name or omit for numeric defaults.
+    /// Use level="family" for one row per retained family with offsets and counts.
+    #[pyo3(signature = (columns=None, *, level="node"))]
+    fn to_numpy(
+        &self,
+        py: Python<'_>,
+        columns: Option<Vec<String>>,
+        level: &str,
+    ) -> PyResult<Py<PyAny>> {
+        Source::forest(self, level)?.export(py, columns, Format::Numpy)
+    }
+
+    /// Export the same columns and levels as `to_numpy` as a PyArrow Table with native nulls.
+    #[pyo3(signature = (columns=None, *, level="node"))]
+    fn to_arrow(
+        &self,
+        py: Python<'_>,
+        columns: Option<Vec<String>>,
+        level: &str,
+    ) -> PyResult<Py<PyAny>> {
+        Source::forest(self, level)?.export(py, columns, Format::Arrow)
     }
 
     /// Get all gene trees.

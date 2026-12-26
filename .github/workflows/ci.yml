@@ -73,7 +73,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install maturin pytest pytest-timeout pandas
+        run: pip install maturin pytest pytest-timeout pandas numpy pyarrow
 
       - name: Build rustree wheel
         run: maturin build --features python

@@ -44,7 +44,7 @@ impl SharedTree {
 
     /// If another thread has already taken the history, the caller
     /// falls back to the full tree via Deref after dropping the guard.
-    fn with_history<T>(&self, read: impl FnOnce(&DtlHistory) -> T) -> Option<T> {
+    pub(super) fn with_history<T>(&self, read: impl FnOnce(&DtlHistory) -> T) -> Option<T> {
         if let Storage::Simulated { history, tree, .. } = self.0.as_ref() {
             if tree.get().is_none() {
                 let guard = history.lock().expect("history lock poisoned");

@@ -1,6 +1,6 @@
 //! DTL Event type definition, and functions to export to CSV
 
-use crate::node::FlatTree;
+use crate::node::{Event, FlatTree};
 use std::borrow::Cow;
 
 /// Represents a DTL event during gene tree simulation
@@ -48,6 +48,49 @@ pub enum DTLEvent {
 }
 
 impl DTLEvent {
+    /// Finished gene node, end time, event and species. Reading these
+    /// annotations doesn't require following a split into the species tree.
+    #[inline]
+    pub(crate) fn node(&self) -> (usize, f64, Event, usize) {
+        let kind = match self {
+            Self::Speciation { .. } => Event::Speciation,
+            Self::Duplication { .. } => Event::Duplication,
+            Self::Transfer { .. } => Event::Transfer,
+            Self::Leaf { .. } => Event::Leaf,
+            Self::Loss { .. } => Event::Loss,
+        };
+        match *self {
+            Self::Speciation {
+                gene_id,
+                time,
+                species_id,
+                ..
+            }
+            | Self::Duplication {
+                gene_id,
+                time,
+                species_id,
+                ..
+            }
+            | Self::Transfer {
+                gene_id,
+                time,
+                species_id,
+                ..
+            }
+            | Self::Leaf {
+                gene_id,
+                time,
+                species_id,
+            }
+            | Self::Loss {
+                gene_id,
+                time,
+                species_id,
+            } => (gene_id, time, kind, species_id),
+        }
+    }
+
     /// Convert event to CSV row format, resolving names from trees
     ///
     /// # Arguments

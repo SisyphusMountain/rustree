@@ -14,8 +14,13 @@ Rustree is a high-performance Rust library for phylogenetic tree simulation and 
 ```bash
 # From the rustree directory, with a Python virtualenv active:
 pip install maturin
-maturin develop --features python
+maturin develop --release
 ```
+
+The base package can simulate trees without any Python dependencies.
+Install `rustree-phylo[numpy]` for array exports, `rustree-phylo[arrow]` for
+NumPy and PyArrow, or `rustree-phylo[all]` to include pandas and plotting.
+For a local development build, use `maturin develop --release --extras all`.
 
 ## Quick Start
 
@@ -38,6 +43,107 @@ species_tree.save_newick("species.nwk")
 gene_tree.save_newick("gene.nwk")
 gene_tree.save_xml("reconciled.recphyloxml")
 df = gene_tree.to_csv("gene_tree.csv")
+```
+
+## Bulk exports
+
+`to_numpy()` returns a dictionary with one contiguous, writable, one-dimensional
+array per column. `to_arrow()` returns a `pyarrow.Table`. Both methods build
+only the requested columns, in the order you specify. Omit `columns` to get
+all numeric columns. Use a nonempty sequence of distinct names to select
+columns, including optional labels.
+
+| Object | Methods | Rows |
+|---|---|---|
+| `SpeciesTree`, `GeneTree` | `to_numpy(columns=None)`, `to_arrow(columns=None)` | One per node, ordered by node ID |
+| `GeneForest` | Same methods with keyword `level="node"` or `level="family"` | All retained families in order |
+| `DtlSimIter` | Same as `GeneForest` with keyword `limit=None` | Consumes the next `limit` families, or all remaining families |
+
+Rust fills the numeric buffers while the Python GIL is released. NumPy
+takes ownership of the buffers and Arrow can reuse them. The results are
+independent of the source tree. You can release the tree or change a NumPy
+array without affecting other exports. For a simulated tree, the exporter
+can read the history directly and skip building named nodes. Neither method
+requires pandas.
+
+### Node columns
+
+| Column | NumPy dtype | Meaning |
+|---|---|---|
+| `node_id` | `int64` | Zero-based node index within this tree |
+| `parent`, `left_child`, `right_child` | `int64` | Local node indices, with `-1` for missing links |
+| `length`, `depth` | `float64` | Incoming branch length and node time. Unknown depths are `NaN` |
+| `event` | `int8` | Event code, with `-1` for an unannotated species node |
+| `species_node`, `recipient` | `int64` | Gene trees only. Species node indices of the mapped species and transfer destination, with `-1` for missing values |
+| `family_id`, `draw_id` | `int64` | Forests and streams only. Family position in this result and original draw position |
+| `name` | `object` | Optional node label |
+| `family_name` | `object` | Optional family label for forests and streams |
+
+Arrow uses the same numeric types, native nulls for missing values, and
+`large_string` for labels. In NumPy, mask missing indices before indexing
+an array. Python interprets `-1` as its last element.
+
+Use `rustree.EVENT_NAMES[code]` for a nonnegative event code. The gene
+codes match `from_reconciliation`. A species tree uses codes 0, 3 and 5.
+
+| Code | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| Event | Speciation | Duplication | Transfer | Leaf | Loss | Extinction |
+
+The `species_tree` property on a gene or forest gives the tree indexed by
+`species_node` and `recipient`, including after sampling. A transfer's
+recipient may differ from the species of its surviving right child.
+
+```python
+import rustree
+
+sp = rustree.simulate_species_tree(100, 1.0, 0.3, seed=123)
+forest = sp.simulate_dtl_batch(100, 0.2, 0.2, 0.1, max_alive_copies=None, seed=7)
+gene = forest[0]
+species_names = gene.species_tree.to_numpy(["name"])["name"]
+recipient = gene.to_numpy(["recipient"])["recipient"]
+destinations = species_names[recipient[recipient >= 0]]
+```
+
+### Family summaries and offsets
+
+`level="family"` returns one row per retained family. The numeric columns
+are all `int64`. `family_id` and `draw_id` are zero-based. In a capped
+batch, `draw_id` skips `forest.abandoned_draws`. A new forest created by
+sampling, pruning or manual construction has its own numbering. Request
+`family_name` explicitly to keep labels across pruning.
+
+- `node_offset` is the first row for this family in the corresponding node
+  export. `num_nodes` is the number of rows for the family.
+- `num_extant` matches `GeneTree.num_extant()`.
+- `speciations`, `duplications`, `transfers`, `losses` and `leaves` match
+  `GeneTree.count_events()`. Simulated families already store these counts.
+
+Node links remain local to each family. Add the family's offset to a
+valid link to index the combined columns.
+
+```python
+summary = forest.to_numpy(level="family")
+nodes = forest.to_numpy(["family_id", "parent", "depth"])
+has_parent = nodes["parent"] >= 0
+base = summary["node_offset"][nodes["family_id"][has_parent]]
+parent_rows = base + nodes["parent"][has_parent]
+parent_depths = nodes["depth"][parent_rows]
+```
+
+### Streaming in chunks
+
+An iterator releases each history after appending its selected values.
+`limit` counts families and must be positive when supplied. Each returned
+chunk starts its `family_id` and `node_offset` at zero. `draw_id` keeps
+counting across chunks and calls to `next()`, and names follow `family_{draw_id}`.
+Exhausted iterators and empty forests return typed, empty columns.
+
+```python
+stream = sp.simulate_dtl_iter(0.2, 0.2, 0.1, n=1000, seed=7)
+while stream.remaining:
+    chunk = stream.to_arrow(["draw_id", "transfers"], level="family", limit=100)
+    print(chunk.num_rows)
 ```
 
 ---
@@ -363,7 +469,7 @@ Export gene tree node data as a pandas DataFrame. Optionally saves to CSV file.
 |-----------|------|-------------|
 | `filepath` | `str`, optional | Path to save CSV file |
 
-**Returns:** pandas DataFrame with 13 columns:
+The returned pandas DataFrame includes the following 14 columns.
 
 | Column | Description |
 |--------|-------------|
@@ -380,6 +486,7 @@ Export gene tree node data as a pandas DataFrame. Optionally saves to CSV file.
 | `species_node_left` | Species node of the left child |
 | `species_node_right` | Species node of the right child |
 | `event` | Event type: `Speciation`, `Duplication`, `Transfer`, `Loss`, or `Leaf` |
+| `recipient` | Transfer destination species name, empty if absent or unknown |
 
 ```python
 df = gene.to_csv("gene_tree_data.csv")
@@ -560,7 +667,8 @@ When `replacement_transfer` is set (0.0 to 1.0), each transfer has a probability
 
 ### Gene Tree CSV (`to_csv`)
 
-13 columns: `node_id`, `name`, `parent`, `left_child`, `left_child_name`, `right_child`, `right_child_name`, `length`, `depth`, `species_node`, `species_node_left`, `species_node_right`, `event`
+The [gene tree export](#to_csvfilepathnone---pddataframe) includes 14 columns.
+For numeric node IDs and event codes see [bulk exports](#bulk-exports).
 
 ### BD Events CSV (`save_bd_events_csv`)
 
@@ -579,6 +687,8 @@ When `replacement_transfer` is set (0.0 to 1.0), each transfer has a probability
 | `thirdkind` | SVG tree visualization | `cargo install thirdkind` |
 | `ALERax` | Phylogenetic reconciliation | See [ALERax GitHub](https://github.com/BenoitMorel/AleRax) |
 | `pandas` | DataFrame creation | `pip install pandas` |
+| `numpy` | Bulk numeric columns | `pip install numpy` |
+| `pyarrow` and `numpy` | Arrow tables | `pip install numpy pyarrow` |
 | `matplotlib` | LTT plotting | `pip install matplotlib` |
 | `IPython` | Jupyter notebook display | `pip install ipython` |
 

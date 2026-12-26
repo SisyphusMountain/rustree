@@ -23,8 +23,8 @@ To run the Python tests you need the module importable, which `cargo build` does
 not do on its own -- it produces a shared library, not an installed package:
 
 ```bash
-pip install maturin pytest pandas
-maturin develop --features python
+pip install maturin pytest pytest-timeout pandas numpy pyarrow
+maturin develop --release
 pytest tests/python/
 ```
 

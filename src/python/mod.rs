@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 // Submodules
 pub mod alerax;
+mod arrays;
 pub mod compact_forest;
 pub mod forest;
 pub mod from_reconciliation;
@@ -158,6 +159,10 @@ fn parse_recphyloxml(filepath: &str) -> PyResult<PyGeneTree> {
 /// Python module for rustree.
 #[pymodule]
 fn rustree(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add(
+        "EVENT_NAMES",
+        pyo3::types::PyTuple::new(m.py(), arrays::EVENT_NAMES)?,
+    )?;
     // Core functions
     m.add_function(wrap_pyfunction!(simulate_species_tree, m)?)?;
     m.add_function(wrap_pyfunction!(parse_species_tree, m)?)?;

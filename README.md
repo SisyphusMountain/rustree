@@ -25,7 +25,7 @@ reconciliations against one another, and runs the external
   or to a random fraction, and carry the reconciliation along with it.
 - **Comparison** — Robinson–Foulds distances, topology hashes, and
   node-by-node scoring of an inferred reconciliation against the true one.
-- **Formats** — Newick, RecPhyloXML, CSV event tables.
+- **Formats** — Newick, RecPhyloXML, CSV event tables, NumPy arrays and Arrow tables.
 - **Ghost lineages and induced transfers** — work out what a transfer looks like
   after the species that carried it have been dropped from the tree.
 
@@ -38,7 +38,9 @@ For a release available on your package index, use
 
 ```bash
 pip install rustree-phylo
-pip install "rustree-phylo[all]"          # also pandas (tables) and matplotlib (plots)
+pip install "rustree-phylo[numpy]"        # numeric arrays
+pip install "rustree-phylo[arrow]"        # NumPy and PyArrow
+pip install "rustree-phylo[all]"          # also pandas and matplotlib
 ```
 
 ```python
@@ -127,6 +129,16 @@ print(forest[0].count_events())
 
 stream = sp.simulate_dtl_iter(0.2, 0.2, 0.1, n=100, seed=7)
 print(sum(tree.num_extant() for tree in stream))
+```
+
+For [bulk analysis](docs/PYTHON_API.md#bulk-exports), select columns once
+for the whole forest. NumPy returns a dictionary of contiguous arrays.
+Arrow uses the same IDs and represents missing values as nulls.
+
+```python
+counts = forest.to_numpy(["duplications", "transfers", "losses"], level="family")
+print(counts["transfers"].mean())
+nodes = forest.to_arrow(["family_id", "node_id", "parent", "event", "depth"])
 ```
 
 ### R

@@ -6,6 +6,7 @@ use rand::rngs::StdRng;
 use std::fs;
 use std::sync::Arc;
 
+use super::arrays::{Format, Source};
 use super::shared_tree::SharedTree;
 use crate::dtl::{DTLConfig, PreparedDtlSimulation};
 use crate::error::RustreeError;
@@ -65,7 +66,7 @@ impl PyDtlSimIter {
     ///
     /// Retries if `require_extant` is true and the tree has no extant genes.
     /// Returns `None` when all requested simulations have been completed.
-    fn next_simulation(&mut self) -> Option<Result<SharedTree, RustreeError>> {
+    pub(super) fn next_simulation(&mut self) -> Option<Result<SharedTree, RustreeError>> {
         if self.completed >= self.n_simulations {
             return None;
         }
@@ -135,6 +136,32 @@ impl PyDtlSimIter {
             Some(Ok(rec_tree)) => Ok(PyGeneTree { rec_tree }),
             Some(Err(e)) => Err(PyValueError::new_err(e.to_string())),
         }
+    }
+
+    /// Consume up to `limit` families (default all remaining) into NumPy columns.
+    /// Use level="family" for counts. draw_id continues across successive calls.
+    #[pyo3(name = "to_numpy", signature = (columns=None, *, level="node", limit=None))]
+    fn collect_numpy(
+        &mut self,
+        py: Python<'_>,
+        columns: Option<Vec<String>>,
+        level: &str,
+        limit: Option<usize>,
+    ) -> PyResult<Py<PyAny>> {
+        Source::stream(self, level, limit)?.export(py, columns, Format::Numpy)
+    }
+
+    /// Consume up to `limit` families into a PyArrow Table. Columns, levels
+    /// and draw IDs are the same as for `to_numpy`.
+    #[pyo3(name = "to_arrow", signature = (columns=None, *, level="node", limit=None))]
+    fn collect_arrow(
+        &mut self,
+        py: Python<'_>,
+        columns: Option<Vec<String>>,
+        level: &str,
+        limit: Option<usize>,
+    ) -> PyResult<Py<PyAny>> {
+        Source::stream(self, level, limit)?.export(py, columns, Format::Arrow)
     }
 
     /// Collect all remaining simulations into a GeneForest.

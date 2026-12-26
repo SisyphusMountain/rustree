@@ -6,9 +6,13 @@ DTL gene tree simulation, gene tree sampling, and reconciliation with ALERax.
 
 from __future__ import annotations
 
-from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple, Union
+from typing import Any, Dict, FrozenSet, Iterator, List, Literal, Optional, Sequence, Tuple, Union
 
+import numpy as np
 import pandas as pd
+import pyarrow as pa
+
+EVENT_NAMES: Tuple[str, ...]
 
 # =============================================================================
 # Module-level functions
@@ -188,6 +192,14 @@ def from_reconciliation(
 
 class SpeciesTree:
     """A species tree simulated under the birth-death process."""
+
+    def to_numpy(self, columns: Optional[Sequence[str]] = None) -> Dict[str, np.ndarray]:
+        """One array per selected column in node-index order. Request 'name' for labels."""
+        ...
+
+    def to_arrow(self, columns: Optional[Sequence[str]] = None) -> pa.Table:
+        """One table in node-index order, with missing links and annotations as nulls."""
+        ...
 
     def to_newick(self) -> str:
         """Convert the species tree to Newick format.
@@ -943,6 +955,19 @@ class GeneTree:
     construct it once, on demand.
     """
 
+    @property
+    def species_tree(self) -> SpeciesTree:
+        """Species tree indexed by the species_node and recipient columns."""
+        ...
+
+    def to_numpy(self, columns: Optional[Sequence[str]] = None) -> Dict[str, np.ndarray]:
+        """Numeric node columns by default. Request 'name' for gene labels."""
+        ...
+
+    def to_arrow(self, columns: Optional[Sequence[str]] = None) -> pa.Table:
+        """The same node columns as to_numpy, using Arrow nulls."""
+        ...
+
     def to_newick(self) -> str:
         """Convert the gene tree to Newick format.
 
@@ -1378,6 +1403,26 @@ class DtlSimIter:
         """
         ...
 
+    def to_numpy(
+        self,
+        columns: Optional[Sequence[str]] = None,
+        *,
+        level: Literal["node", "family"] = "node",
+        limit: Optional[int] = None,
+    ) -> Dict[str, np.ndarray]:
+        """Consume up to limit families, or all remaining draws, into NumPy columns."""
+        ...
+
+    def to_arrow(
+        self,
+        columns: Optional[Sequence[str]] = None,
+        *,
+        level: Literal["node", "family"] = "node",
+        limit: Optional[int] = None,
+    ) -> pa.Table:
+        """Consume up to limit families, or all remaining draws, into a PyArrow Table."""
+        ...
+
     def collect_all(self) -> GeneForest:
         """Collect all remaining simulations into a GeneForest.
 
@@ -1442,6 +1487,29 @@ class GeneForest:
     @property
     def species_tree(self) -> SpeciesTree:
         """Get the species tree."""
+        ...
+
+    @property
+    def family_names(self) -> List[str]:
+        """Family names in retained tree order."""
+        ...
+
+    def to_numpy(
+        self,
+        columns: Optional[Sequence[str]] = None,
+        *,
+        level: Literal["node", "family"] = "node",
+    ) -> Dict[str, np.ndarray]:
+        """One array per selected column, with one row per node or per family."""
+        ...
+
+    def to_arrow(
+        self,
+        columns: Optional[Sequence[str]] = None,
+        *,
+        level: Literal["node", "family"] = "node",
+    ) -> pa.Table:
+        """The same node or family columns as to_numpy, using Arrow nulls."""
         ...
 
     @property

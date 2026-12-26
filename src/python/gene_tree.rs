@@ -13,6 +13,7 @@ use crate::sampling::{
     extract_extant_subtree, find_leaf_indices_by_names, mark_nodes_postorder, MarkedTree, NodeMark,
 };
 
+use super::arrays::{Format, Source};
 use super::reconciliation::{PyMultiSampleComparison, PyReconciliationComparison};
 use super::{extract_extant_gene_tree, parse_distance_type};
 
@@ -55,6 +56,26 @@ impl PyGeneTree {
             "GeneTree(leaves={}, events={{S:{}, D:{}, T:{}, L:{}}})",
             n_leaves, s, d, t, l
         )
+    }
+
+    /// Species tree indexed by the species_node and recipient columns.
+    #[getter]
+    fn species_tree(&self) -> super::PySpeciesTree {
+        super::PySpeciesTree::from_arc(Arc::clone(self.rec_tree.species()))
+    }
+
+    /// Export numeric node columns in node-index order as a dict of NumPy arrays.
+    /// Select columns by name, e.g. `["name", "event", "species_node"]`. Missing
+    /// indices are -1 and missing depths are NaN. See `rustree.EVENT_NAMES`.
+    #[pyo3(signature = (columns=None))]
+    fn to_numpy(&self, py: Python<'_>, columns: Option<Vec<String>>) -> PyResult<Py<PyAny>> {
+        Source::Gene(&self.rec_tree).export(py, columns, Format::Numpy)
+    }
+
+    /// Export the same columns as `to_numpy` as a PyArrow Table with native nulls.
+    #[pyo3(signature = (columns=None))]
+    fn to_arrow(&self, py: Python<'_>, columns: Option<Vec<String>>) -> PyResult<Py<PyAny>> {
+        Source::Gene(&self.rec_tree).export(py, columns, Format::Arrow)
     }
 
     /// Convert the gene tree to Newick format.

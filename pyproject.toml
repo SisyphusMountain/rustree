@@ -29,7 +29,9 @@ Issues = "https://github.com/SisyphusMountain/rustree/issues"
 [project.optional-dependencies]
 viz = ["matplotlib"]
 dataframe = ["pandas"]
-all = ["matplotlib", "pandas"]
+numpy = ["numpy"]
+arrow = ["numpy", "pyarrow"]
+all = ["matplotlib", "pandas", "numpy", "pyarrow"]
 
 [tool.maturin]
 module-name = "rustree"

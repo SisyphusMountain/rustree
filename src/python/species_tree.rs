@@ -17,6 +17,7 @@ use crate::sampling::{
 };
 use crate::simulation::dtl::gillespie::DTLMode;
 
+use super::arrays::{Format, Source};
 use super::forest::PyGeneForest;
 use super::gene_tree::PyGeneTree;
 use super::sim_iter::PyDtlSimIter;
@@ -56,6 +57,20 @@ impl PySpeciesTree {
             self.tree.nodes.len(),
             height
         )
+    }
+
+    /// Export numeric node columns in node-index order as a dict of NumPy arrays.
+    /// Select columns by name, e.g. `["name", "parent", "length"]`. Missing
+    /// indices and events are -1. Missing depths are NaN. See `rustree.EVENT_NAMES`.
+    #[pyo3(signature = (columns=None))]
+    fn to_numpy(&self, py: Python<'_>, columns: Option<Vec<String>>) -> PyResult<Py<PyAny>> {
+        Source::Species(&self.tree).export(py, columns, Format::Numpy)
+    }
+
+    /// Export the same columns as `to_numpy` as a PyArrow Table with native nulls.
+    #[pyo3(signature = (columns=None))]
+    fn to_arrow(&self, py: Python<'_>, columns: Option<Vec<String>>) -> PyResult<Py<PyAny>> {
+        Source::Species(&self.tree).export(py, columns, Format::Arrow)
     }
 
     /// Convert the species tree to Newick format.

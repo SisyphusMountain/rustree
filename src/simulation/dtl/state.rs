@@ -158,6 +158,12 @@ impl DtlHistory {
         &self.events
     }
 
+    /// Species and initial time of the root edge, including non-root origins.
+    #[cfg(feature = "python")]
+    pub(crate) fn root_edge(&self) -> (usize, f64) {
+        (self.origin, self.start)
+    }
+
     /// The species tree referenced by the event log.
     pub fn species_tree(&self) -> &Arc<FlatTree> {
         &self.species_tree
@@ -192,45 +198,23 @@ impl DtlHistory {
     /// The finished node, its end time and kind, and the species of
     /// the two new genes, if this event splits a lineage.
     #[inline]
-    fn step(event: &DTLEvent, species: &FlatTree) -> (usize, f64, Event, Option<[usize; 2]>) {
-        match *event {
-            DTLEvent::Leaf { gene_id, time, .. } => (gene_id, time, Event::Leaf, None),
-            DTLEvent::Loss { gene_id, time, .. } => (gene_id, time, Event::Loss, None),
-            DTLEvent::Duplication {
-                gene_id,
-                time,
-                species_id,
-                ..
-            } => (
-                gene_id,
-                time,
-                Event::Duplication,
-                Some([species_id, species_id]),
-            ),
-            DTLEvent::Transfer {
-                gene_id,
-                time,
-                species_id,
-                to_species,
-                ..
-            } => (
-                gene_id,
-                time,
-                Event::Transfer,
-                Some([species_id, to_species]),
-            ),
-            DTLEvent::Speciation {
-                gene_id,
-                time,
-                species_id,
-                ..
-            } => {
+    pub(crate) fn step(
+        event: &DTLEvent,
+        species: &FlatTree,
+    ) -> (usize, f64, Event, Option<[usize; 2]>) {
+        let (id, time, kind, species_id) = event.node();
+        let children = match *event {
+            DTLEvent::Leaf { .. } | DTLEvent::Loss { .. } => None,
+            DTLEvent::Duplication { .. } => Some([species_id, species_id]),
+            DTLEvent::Transfer { to_species, .. } => Some([species_id, to_species]),
+            DTLEvent::Speciation { .. } => {
                 let sp = &species.nodes[species_id];
                 let left = sp.left_child.expect("validated by the speciation event");
                 let right = sp.right_child.expect("validated by the speciation event");
-                (gene_id, time, Event::Speciation, Some([left, right]))
+                Some([left, right])
             }
-        }
+        };
+        (id, time, kind, children)
     }
 
     /// Build a reconciled tree with the complete event log and transfer
