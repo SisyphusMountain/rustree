@@ -4,7 +4,8 @@ Run the same script against both wheels. Each repeat replays the same seeds.
 Timings include Python calls and destruction of all returned objects. Single
 calls and batches use the same species tree but different random streams.
 On wheels with lazy node construction, simulation alone produces complete
-event histories. The *_newick and *_xml workloads serialize every node.
+event histories. The batch_nodes workload forces every named node into memory.
+The *_newick and *_xml workloads serialize every node.
 Standalone exports and sampling use an already materialized tree.
 """
 
@@ -38,6 +39,12 @@ def workloads(n, threads, cases=None):
     yield "batch_counts", batch, lambda i: [
         t.count_events() for t in sp.simulate_dtl_batch(batch, *rates, None, seed=i)
     ]
+    # Backward birth-death labels the root with the last species index.
+    # Looking up its initial copy requires the fully materialized tree.
+    root = f"{sp.num_nodes() - 1}_0"
+    yield "batch_nodes", batch, lambda i: [
+        t.find_node_index(root) for t in sp.simulate_dtl_batch(batch, *rates, None, seed=i)
+    ]
     yield "batch_newick", batch, lambda i: sum(
         len(t.to_newick()) for t in sp.simulate_dtl_batch(batch, *rates, None, seed=i)
     )
@@ -47,6 +54,12 @@ def workloads(n, threads, cases=None):
     # Throughput counts all attempted histories, including abandoned ones.
     yield "ceiling", batch, lambda i: sp.simulate_dtl_batch(batch, *rates, n, seed=i)
     yield "zero_rates", 1, lambda i: sp.simulate_dtl(0.0, 0.0, 0.0, seed=i)
+    yield "early_loss", batch, lambda i: sp.simulate_dtl_batch(
+        batch, 0.0, 0.0, 20.0, None, seed=i
+    )
+    yield "retry", batch, lambda i: sp.simulate_dtl_batch(
+        batch, 0.05, 0.05, 0.9, None, require_extant=True, seed=i
+    )
     yield "distance", 1, lambda i: sp.simulate_dtl(*rates, transfer_alpha=2.0, seed=i)
     yield "distance_batch", batch, lambda i: sp.simulate_dtl_batch(
         batch, *rates, None, transfer_alpha=2.0, replacement_transfer=0.5, seed=i
