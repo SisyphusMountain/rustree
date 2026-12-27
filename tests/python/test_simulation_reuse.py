@@ -10,6 +10,36 @@ def species():
     return rustree.simulate_species_tree(25, 1.0, 0.3, seed=7)
 
 
+def test_branch_calendar_keeps_draw_rates_and_origins_independent():
+    sp = species()
+    size = sp.num_nodes()
+    varying = [0.05 * (i % 5 + 1) for i in range(size)]
+    fixed = [0.2] * size
+
+    def stream(tree, per_species, duplication, transfer, origin):
+        method = (tree.simulate_dtl_per_species_iter_with_branch_rates if per_species
+                  else tree.simulate_dtl_iter_with_branch_rates)
+        p = [0.0] * size
+        p[origin] = 1.0
+        return method(duplication, transfer, [0.1] * size, p, n=3, seed=41)
+
+    pending = stream(sp, True, varying, fixed, -1)
+    for model in (True, False, True):
+        # Swapping the two rates keeps each total identical. Changing one
+        # vector then invalidates the per-species interval sums.
+        for args in [(fixed, varying, -1), (fixed, varying, 0), (fixed, fixed, -1)]:
+            actual = stream(sp, model, *args)
+            expected = stream(species(), model, *args)
+            assert [g.to_xml() for g in actual] == [g.to_xml() for g in expected]
+        method = (sp.simulate_dtl_per_species_iter_with_branch_rates if model
+                  else sp.simulate_dtl_iter_with_branch_rates)
+        with pytest.raises(ValueError, match="one value per species-tree"):
+            method([0.1], [0.2], [0.1], [1.0], seed=123)
+    assert [g.to_xml() for g in pending] == [
+        g.to_xml() for g in stream(species(), True, varying, fixed, -1)
+    ]
+
+
 def test_switch_models_and_rates_between_draws():
     sp = species()
     args = (0.25, 0.15, 0.2)

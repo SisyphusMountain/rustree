@@ -34,6 +34,7 @@ use simulation::{make_branch_rates, make_config, BatchRate};
 pub struct PySpeciesTree {
     pub(crate) tree: Arc<FlatTree>,
     prepared: OnceLock<Arc<PreparedDtlSimulation>>,
+    branch_cache: OnceLock<simulation::BranchCache>,
 }
 
 #[pymethods]

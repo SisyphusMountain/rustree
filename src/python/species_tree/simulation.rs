@@ -10,7 +10,27 @@ use crate::python::{init_rng, PyDtlSimIter, PyGeneForest, PyGeneTree};
 use crate::{FlatTree, RustreeError};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+/// Keep only the last branch calendar. The per-gene calendar depends on
+/// the tree alone. Per-species interval sums also depend on branch totals.
+/// The current configuration still supplies the origin and event draws.
+#[derive(Clone, Default)]
+pub(super) struct BranchCache(Arc<Mutex<Option<BranchCalendar>>>);
+
+struct BranchCalendar {
+    totals: Option<Vec<f64>>,
+    prepared: Arc<PreparedDtlSimulation>,
+}
+
+impl BranchCache {
+    fn entry(&self) -> MutexGuard<'_, Option<BranchCalendar>> {
+        // The entry is always replaced in one step with an immutable calendar.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 pub(super) fn make_branch_rates(
     lambda_d: Vec<f64>,
@@ -76,6 +96,7 @@ impl PySpeciesTree {
         Self {
             tree,
             prepared: OnceLock::new(),
+            branch_cache: OnceLock::new(),
         }
     }
 
@@ -87,17 +108,42 @@ impl PySpeciesTree {
         mode: DTLMode,
         config: &DTLConfig,
     ) -> PyResult<Arc<PreparedDtlSimulation>> {
-        if !config.uses_branch_rates() {
-            if let Some(prepared) = self.prepared.get() {
-                return Ok(Arc::clone(prepared));
+        let build = || {
+            prepare_shared(mode, Arc::clone(&self.tree), self.tree.root, config)
+                .map_err(|e| PyValueError::new_err(e.to_string()))
+        };
+        if let Some(rates) = &config.branch_rates {
+            let totals = match mode {
+                DTLMode::PerGene => None,
+                DTLMode::PerSpecies => Some(rates.lambda_total.as_slice()),
+            };
+            let cache = self.branch_cache.get_or_init(BranchCache::default);
+            let cached = cache
+                .entry()
+                .as_ref()
+                .filter(|entry| entry.totals.as_deref() == totals)
+                .map(|entry| Arc::clone(&entry.prepared));
+            if let Some(prepared) = cached {
+                // In particular, even a per-gene hit must check table size.
+                config
+                    .validate_for_tree(self.tree.nodes.len())
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+                return Ok(prepared);
             }
+            // No lock during preparation. Concurrent callers can safely
+            // replace the cache while an iterator owns the previous Arc.
+            let prepared = build()?;
+            *cache.entry() = Some(BranchCalendar {
+                totals: totals.map(<[f64]>::to_vec),
+                prepared: Arc::clone(&prepared),
+            });
+            return Ok(prepared);
         }
-        let prepared = prepare_shared(mode, Arc::clone(&self.tree), self.tree.root, config)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        if !config.uses_branch_rates() {
-            // Racing initializers compute the same calendar.
-            let _ = self.prepared.set(Arc::clone(&prepared));
+        if let Some(prepared) = self.prepared.get() {
+            return Ok(Arc::clone(prepared));
         }
+        let prepared = build()?;
+        let _ = self.prepared.set(Arc::clone(&prepared));
         Ok(prepared)
     }
 
