@@ -13,12 +13,16 @@ fn pairwise_distances_r(tree_list: List, distance_type: &str, leaves_only: bool)
 
     let dist_type = crate::bindings_common::parse_distance_type(distance_type)?;
 
-    let distances = tree.pairwise_distances(dist_type, leaves_only)
+    let rows = tree.distance_rows(dist_type, leaves_only)
         .map_err(|e| format!("Failed to compute pairwise distances: {}", e))?;
-
-    let node1: Vec<String> = distances.iter().map(|d| d.node1.to_string()).collect();
-    let node2: Vec<String> = distances.iter().map(|d| d.node2.to_string()).collect();
-    let dist: Vec<f64> = distances.iter().map(|d| d.distance).collect();
+    let mut node1 = Vec::with_capacity(rows.len());
+    let mut node2 = Vec::with_capacity(rows.len());
+    let mut dist = Vec::with_capacity(rows.len());
+    for (i, j, d) in rows {
+        node1.push(tree.nodes[i].name.as_str());
+        node2.push(tree.nodes[j].name.as_str());
+        dist.push(d);
+    }
 
     Ok(list!(
         node1 = node1,
@@ -36,26 +40,10 @@ fn pairwise_distances_r(tree_list: List, distance_type: &str, leaves_only: bool)
 /// @export
 #[extendr]
 fn save_pairwise_distances_csv_r(tree_list: List, filepath: &str, distance_type: &str, leaves_only: bool) -> Result<()> {
-    use crate::metric_functions::PairwiseDistance;
-
     let tree = rlist_to_flattree(&tree_list)?;
-
     let dist_type = crate::bindings_common::parse_distance_type(distance_type)?;
-
-    let distances = tree.pairwise_distances(dist_type, leaves_only)
-        .map_err(|e| format!("Failed to compute pairwise distances: {}", e))?;
-
-    // Write to CSV
-    let mut csv = String::from(PairwiseDistance::csv_header());
-    csv.push('\n');
-    for d in &distances {
-        csv.push_str(&d.to_csv_row());
-        csv.push('\n');
-    }
-
-    fs::write(filepath, csv)
-        .map_err(|e| format!("Failed to write CSV file: {}", e))?;
-
+    tree.save_pairwise_distances_csv(filepath, dist_type, leaves_only)
+        .map_err(|e| format!("Failed to write CSV file: {e}"))?;
     Ok(())
 }
 

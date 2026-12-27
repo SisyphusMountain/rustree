@@ -42,7 +42,13 @@ pub struct PairwiseDistance<'a> {
 impl<'a> PairwiseDistance<'a> {
     /// Convert to CSV row format
     pub fn to_csv_row(&self) -> String {
-        format!("{},{},{}", self.node1, self.node2, self.distance)
+        use crate::io::csv::csv_field;
+        format!(
+            "{},{},{}",
+            csv_field(self.node1),
+            csv_field(self.node2),
+            self.distance
+        )
     }
 
     /// CSV header for pairwise distance data
@@ -50,6 +56,51 @@ impl<'a> PairwiseDistance<'a> {
         "node1,node2,distance"
     }
 }
+
+/// Row-major upper triangle. Keeping the cursor here also makes skipping
+/// rows with Iterator::nth advance the two node indices together.
+struct DistanceRows<'a> {
+    tree: &'a FlatTree,
+    ids: Vec<usize>,
+    levels: Vec<usize>,
+    ancestors: Option<LcaTable>,
+    kind: DistanceType,
+    row: usize,
+    column: usize,
+    remaining: usize,
+}
+
+impl Iterator for DistanceRows<'_> {
+    type Item = (usize, usize, f64);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            return None;
+        }
+        let (i, j) = (self.ids[self.row], self.ids[self.column]);
+        let lca = self.ancestors.as_ref()?.lca(i, j);
+        let distance = match self.kind {
+            DistanceType::Topological => {
+                (self.levels[i] + self.levels[j] - 2 * self.levels[lca]) as f64
+            }
+            DistanceType::Metric => self.tree.metric_via(i, j, lca),
+        };
+        self.remaining -= 1;
+        self.column += 1;
+        if self.column == self.ids.len() {
+            self.row += 1;
+            self.column = self.row + 1;
+        }
+        Some((i, j, distance))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for DistanceRows<'_> {}
 
 /// Precomputed structure for O(1) Lowest Common Ancestor (LCA) queries.
 ///
@@ -542,27 +593,79 @@ impl FlatTree {
                 // Total edges = (nodes_a - 1) + (nodes_b - 1)
                 Ok(((path_a.len() - 1) + (path_b.len() - 1)) as f64)
             }
-            DistanceType::Metric => {
-                // Sum branch lengths from node_a to LCA and from node_b to LCA
-                let mut distance = 0.0;
+            DistanceType::Metric => Ok(self.metric_via(node_a, node_b, lca)),
+        }
+    }
 
-                // Path from node_a to LCA (don't include LCA's branch)
-                let mut current = node_a;
-                while current != lca {
-                    distance += self.nodes[current].length;
-                    current = self.nodes[current].parent.expect("Node should have parent");
-                }
-
-                // Path from node_b to LCA (don't include LCA's branch)
-                current = node_b;
-                while current != lca {
-                    distance += self.nodes[current].length;
-                    current = self.nodes[current].parent.expect("Node should have parent");
-                }
-
-                Ok(distance)
+    /// Keep the original addition order. Subtracting root distances can
+    /// lose precision on short branches below a long stem.
+    #[inline]
+    fn metric_via(&self, a: usize, b: usize, ancestor: usize) -> f64 {
+        let mut distance = 0.0;
+        for mut node in [a, b] {
+            while node != ancestor {
+                distance += self.nodes[node].length;
+                node = self.nodes[node]
+                    .parent
+                    .expect("ancestor lies on the parent chain");
             }
         }
+        distance
+    }
+
+    /// One LCA index per call, then visit the upper triangle in node order.
+    /// The iterator owns the lookup tables, never all pairs.
+    pub(crate) fn distance_rows(
+        &self,
+        kind: DistanceType,
+        leaves_only: bool,
+    ) -> Result<impl ExactSizeIterator<Item = (usize, usize, f64)> + '_, String> {
+        let ids: Vec<_> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| {
+                !leaves_only || (node.left_child.is_none() && node.right_child.is_none())
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let n = ids.len();
+        let pairs = n.checked_mul(n.saturating_sub(1)).ok_or("too many pairs")? / 2;
+        let mut levels = vec![usize::MAX; self.nodes.len()];
+        // The index follows children and metric summation follows parents.
+        // Confirm both traversals describe one tree before combining them.
+        if pairs > 0 {
+            *levels.get_mut(self.root).ok_or("invalid root")? = 0;
+            if self.nodes[self.root].parent.is_some() {
+                return Err("root has a parent".into());
+            }
+            let mut stack = vec![self.root];
+            while let Some(i) = stack.pop() {
+                let node = &self.nodes[i];
+                for child in [node.left_child, node.right_child].into_iter().flatten() {
+                    if self.nodes.get(child).and_then(|n| n.parent) != Some(i)
+                        || levels[child] != usize::MAX
+                    {
+                        return Err("invalid parent or child link".into());
+                    }
+                    levels[child] = levels[i] + 1;
+                    stack.push(child);
+                }
+            }
+            if levels.contains(&usize::MAX) {
+                return Err("disconnected tree".into());
+            }
+        }
+        Ok(DistanceRows {
+            tree: self,
+            ids,
+            levels,
+            ancestors: (pairs != 0).then(|| LcaTable::new(self)),
+            kind,
+            row: 0,
+            column: 1,
+            remaining: pairs,
+        })
     }
 
     /// Computes all pairwise distances between nodes in the tree.
@@ -571,13 +674,14 @@ impl FlatTree {
     /// * `distance_type` - Type of distance to compute (Topological or Metric)
     /// * `leaves_only` - If true, only compute distances between leaf nodes
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if the tree has a broken parent chain (see [`distance_between`](Self::distance_between)).
+    /// Returns an error if the requested pairs cannot be counted or the
+    /// parent and child links fail to describe a single tree.
     ///
     /// # Returns
-    /// A vector of PairwiseDistance entries containing all pairs (including symmetric
-    /// pairs only, excluding self-distances).
+    /// One entry for each pair of distinct nodes in increasing index order.
+    /// Use [Self::save_pairwise_distances_csv] to stream these rows to disk.
     ///
     /// # Example
     /// ```ignore
@@ -590,34 +694,14 @@ impl FlatTree {
         distance_type: DistanceType,
         leaves_only: bool,
     ) -> Result<Vec<PairwiseDistance<'_>>, String> {
-        let indices: Vec<usize> = if leaves_only {
-            // Get only leaf node indices
-            self.nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, node)| node.left_child.is_none() && node.right_child.is_none())
-                .map(|(idx, _)| idx)
-                .collect()
-        } else {
-            // All node indices
-            (0..self.nodes.len()).collect()
-        };
-
-        let n = indices.len();
-        let mut distances = Vec::with_capacity(n * (n - 1) / 2);
-
-        for (pos_i, &i) in indices.iter().enumerate() {
-            for &j in &indices[pos_i + 1..] {
-                let dist = self.distance_between(i, j, distance_type)?;
-                distances.push(PairwiseDistance {
-                    node1: &self.nodes[i].name,
-                    node2: &self.nodes[j].name,
-                    distance: dist,
-                });
-            }
-        }
-
-        Ok(distances)
+        Ok(self
+            .distance_rows(distance_type, leaves_only)?
+            .map(|(i, j, distance)| PairwiseDistance {
+                node1: &self.nodes[i].name,
+                node2: &self.nodes[j].name,
+                distance,
+            })
+            .collect())
     }
 }
 
@@ -632,6 +716,75 @@ mod tests {
         let mut tree = nodes.pop().unwrap().to_flat_tree();
         tree.assign_depths();
         tree
+    }
+
+    #[test]
+    fn pairwise_rows_preserve_order_and_path_length_rounding() {
+        use super::DistanceType::{Metric, Topological};
+        for input in [
+            "A:0;",
+            "((A:1,B:2)X:100000000000000000,C:3)R:0;",
+            "((A:0.1,B:0.2)Y:0.3,(C:0.4,D:0.5)X:0.6)R:0;",
+        ] {
+            let tree = make_tree(input);
+            for kind in [Metric, Topological] {
+                for leaves in [false, true] {
+                    let mut rows = tree.distance_rows(kind, leaves).unwrap();
+                    for (i, a) in tree.nodes.iter().enumerate() {
+                        for (j, b) in tree.nodes.iter().enumerate().skip(i + 1) {
+                            if leaves
+                                && [a, b]
+                                    .iter()
+                                    .any(|n| n.left_child.is_some() || n.right_child.is_some())
+                            {
+                                continue;
+                            }
+                            let d = tree.distance_between(i, j, kind).unwrap();
+                            assert_eq!(rows.next(), Some((i, j, d)));
+                        }
+                    }
+                    assert_eq!(rows.next(), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pairwise_rows_support_skipping_and_check_links_before_writing() {
+        use super::DistanceType::Topological;
+        let mut tree = make_tree("((A:1,B:1)Y:1,Z:2)X:0;");
+        let mut rows = tree.distance_rows(Topological, true).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.nth(1), Some((2, 4, 3.0)));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.next(), Some((3, 4, 3.0)));
+        drop(rows);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("distances.csv");
+        std::fs::write(&path, "original").unwrap();
+        tree.nodes[1].parent = None;
+        assert!(tree
+            .save_pairwise_distances_csv(&path, Topological, true)
+            .is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+        tree.nodes[tree.root].left_child = Some(usize::MAX);
+        assert!(tree.distance_rows(Topological, true).is_err());
+    }
+
+    #[test]
+    fn streamed_distances_escape_each_label() {
+        use super::DistanceType::Metric;
+        let tree = make_tree("('x,y':1,'a\"b':2)R:0;");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pairs.csv");
+        tree.save_pairwise_distances_csv(&path, Metric, true)
+            .unwrap();
+        let bytes = std::fs::read_to_string(path).unwrap();
+        let row = tree.pairwise_distances(Metric, true).unwrap()[0].to_csv_row();
+        assert_eq!(bytes, format!("node1,node2,distance\n{row}\n"));
+        assert!(bytes.contains("\"x,y\""));
+        assert!(bytes.contains("\"a\"\"b\""));
     }
 
     // ----------------------------------------------------------------

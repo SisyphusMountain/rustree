@@ -685,71 +685,30 @@ impl PyGeneTree {
         distance_type: &str,
         leaves_only: bool,
     ) -> PyResult<Py<PyAny>> {
-        let dist_type = parse_distance_type(distance_type)?;
-
-        let distances = self
-            .rec_tree
-            .gene_tree
-            .pairwise_distances(dist_type, leaves_only)
-            .map_err(|e| {
-                PyValueError::new_err(format!("Failed to compute pairwise distances: {}", e))
-            })?;
-
-        let node1: Vec<&str> = distances.iter().map(|d| d.node1).collect();
-        let node2: Vec<&str> = distances.iter().map(|d| d.node2).collect();
-        let dist: Vec<f64> = distances.iter().map(|d| d.distance).collect();
-
-        let pandas = super::import_pymodule(py, "pandas")?;
-        let dict = pyo3::types::PyDict::new(py);
-
-        dict.set_item("node1", node1)?;
-        dict.set_item("node2", node2)?;
-        dict.set_item("distance", dist)?;
-
-        let df = pandas.call_method1("DataFrame", (dict,))?;
-        Ok(df.into())
+        super::distances::table(
+            py,
+            &self.rec_tree.gene_tree,
+            parse_distance_type(distance_type)?,
+            leaves_only,
+        )
     }
 
     /// Save pairwise distances between nodes in the gene tree to a CSV file.
     #[pyo3(signature = (filepath, distance_type, leaves_only=true))]
     fn save_pairwise_distances_csv(
         &self,
+        py: Python<'_>,
         filepath: &str,
         distance_type: &str,
         leaves_only: bool,
     ) -> PyResult<()> {
-        use crate::metric_functions::{DistanceType, PairwiseDistance};
-
-        let dist_type = match distance_type.to_lowercase().as_str() {
-            "topological" | "topo" => DistanceType::Topological,
-            "metric" | "branch" | "patristic" => DistanceType::Metric,
-            _ => {
-                return Err(PyValueError::new_err(format!(
-                    "Invalid distance_type '{}'. Use 'topological' or 'metric'.",
-                    distance_type
-                )))
-            }
-        };
-
-        let distances = self
-            .rec_tree
-            .gene_tree
-            .pairwise_distances(dist_type, leaves_only)
-            .map_err(|e| {
-                PyValueError::new_err(format!("Failed to compute pairwise distances: {}", e))
-            })?;
-
-        let mut csv = String::from(PairwiseDistance::csv_header());
-        csv.push('\n');
-        for d in &distances {
-            csv.push_str(&d.to_csv_row());
-            csv.push('\n');
-        }
-
-        fs::write(filepath, csv)
-            .map_err(|e| PyValueError::new_err(format!("Failed to write CSV file: {}", e)))?;
-
-        Ok(())
+        super::distances::save(
+            py,
+            &self.rec_tree.gene_tree,
+            filepath,
+            parse_distance_type(distance_type)?,
+            leaves_only,
+        )
     }
 
     /// Compute induced transfers on a sampled species tree.

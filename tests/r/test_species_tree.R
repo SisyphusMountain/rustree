@@ -568,6 +568,21 @@ run_test("edge case: depths assigned correctly", {
   assert_true(all(non_na_depths), "All nodes should have depths assigned")
 })
 
+run_test("pairwise CSV preserves label punctuation and table order", {
+  tree <- parse_newick("(('a,b':1,'B\"2':2)X:0.25,C:3)R:0;")
+  file <- tempfile(fileext = ".csv")
+  for (kind in c("metric", "topological")) {
+    for (leaves in c(TRUE, FALSE)) {
+      expected <- pairwise_distances(tree, kind, leaves)
+      save_pairwise_distances_csv(tree, file, kind, leaves)
+      actual <- read.csv(file, colClasses = c("character", "character", "numeric"))
+      assert_equal(actual, expected)
+      assert_equal(nrow(actual), if (leaves) 3L else 10L)
+    }
+  }
+  unlink(file)
+})
+
 # ============================================================================
 # Summary
 # ============================================================================

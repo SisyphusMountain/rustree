@@ -19,6 +19,7 @@ use std::sync::Arc;
 pub mod alerax;
 mod arrays;
 pub mod compact_forest;
+mod distances;
 pub mod forest;
 pub mod from_reconciliation;
 pub mod gene_tree;

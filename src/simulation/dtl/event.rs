@@ -1,7 +1,7 @@
 //! DTL Event type definition, and functions to export to CSV
 
+use crate::io::csv::csv_field;
 use crate::node::{Event, FlatTree};
-use std::borrow::Cow;
 
 /// Represents a DTL event during gene tree simulation
 #[derive(Clone, Debug)]
@@ -194,26 +194,5 @@ impl DTLEvent {
     // vertical_recipient_parent_name: for replacement Transfer events, the replaced recipient lineage
     pub fn csv_header() -> &'static str {
         "time,gene_node_name,event_type,species_node,donor_species,recipient_species,child1_name,child2_name,vertical_recipient_parent_name"
-    }
-}
-
-fn csv_field(value: &str) -> Cow<'_, str> {
-    if value.contains([',', '"', '\n', '\r']) {
-        Cow::Owned(format!("\"{}\"", value.replace('"', "\"\"")))
-    } else {
-        Cow::Borrowed(value)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::csv_field;
-
-    #[test]
-    fn csv_field_escapes_special_characters() {
-        assert_eq!(csv_field("plain"), "plain");
-        assert_eq!(csv_field("A,B"), "\"A,B\"");
-        assert_eq!(csv_field("A\"B"), "\"A\"\"B\"");
-        assert_eq!(csv_field("A\nB"), "\"A\nB\"");
     }
 }
