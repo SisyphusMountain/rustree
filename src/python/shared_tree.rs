@@ -2,7 +2,7 @@
 //! trees to another binding can share each tree independently. Holding one
 //! tree never keeps the rest of the batch alive.
 
-use crate::dtl::{DTLEvent, DtlHistory};
+use crate::dtl::DtlHistory;
 use crate::sampling::MarkedTree;
 use crate::{FlatTree, RecTree};
 use std::borrow::Borrow;
@@ -21,7 +21,8 @@ enum Storage {
         // The entire random process has finished. Only the deterministic
         // conversion from events to named nodes is deferred, at most once.
         history: Mutex<Option<DtlHistory>>,
-        tree: OnceLock<RecTree>,
+        // Allocate space for the named tree only when it is requested.
+        tree: OnceLock<Box<RecTree>>,
     },
 }
 
@@ -30,7 +31,7 @@ impl SharedTree {
         // A degenerate calendar (e.g. simultaneous zero-length branches)
         // can leave nodes without a terminal event. In that case consult
         // the actual node annotations, just as for parsed trees.
-        if history.events().len() != history.num_nodes() {
+        if !history.complete() {
             return history.into_tree().into();
         }
         Self(Arc::new(Storage::Simulated {
@@ -114,17 +115,11 @@ impl SharedTree {
     pub(super) fn transfer_locations(&self) -> Vec<[Option<usize>; 3]> {
         if let Some(mut events) = self.with_history(|history| {
             let mut events = Vec::with_capacity(history.count_events().2);
-            for event in history.events() {
-                if let DTLEvent::Transfer {
-                    gene_id,
-                    species_id,
-                    to_species,
-                    ..
-                } = *event
-                {
-                    events.push((gene_id, species_id, to_species));
+            history.visit_events(|event| {
+                if let Some(to_species) = event.recipient {
+                    events.push((event.gene_id, event.species_id, to_species));
                 }
-            }
+            });
             events
         }) {
             events.sort_unstable_by_key(|event| event.0);
@@ -220,7 +215,7 @@ impl Deref for SharedTree {
                     .expect("history lock poisoned")
                     .take()
                     .expect("only the tree initializer consumes the history");
-                draw.into_tree()
+                Box::new(draw.into_tree())
             }),
         }
     }
@@ -285,7 +280,7 @@ mod tests {
             }
         });
         assert!(history.lock().unwrap().is_none());
-        assert!(std::ptr::eq(tree.get().unwrap(), &*shared));
+        assert!(std::ptr::eq(tree.get().unwrap().as_ref(), &*shared));
         assert_eq!(shared.to_newick().unwrap(), expected);
         assert_eq!(shared.to_xml(), xml);
         assert_eq!(shared.extant_gene_names(), names);

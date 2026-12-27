@@ -3,12 +3,14 @@
 //! histories never allocate nodes or names.
 
 use super::copies::{Copies, CopyBuffers, Genes, Population};
-use super::event::DTLEvent;
+use super::event::{DTLEvent, NodeEvent};
 use super::gillespie::DTLMode;
 use super::DTLConfig;
 use crate::node::view::Label;
 use crate::node::{Event, FlatNode, FlatTree, RecTree};
+mod log;
 mod view;
+use log::EventLog;
 use std::sync::Arc;
 
 pub(super) struct SimulationState<'a, G: Population> {
@@ -22,8 +24,10 @@ pub(super) struct SimulationState<'a, G: Population> {
 #[derive(Debug)]
 pub struct DtlHistory {
     species_tree: Arc<FlatTree>,
-    events: Vec<DTLEvent>,
+    events: EventLog,
     nodes: usize,
+    // At a tied calendar boundary some nodes can lack a terminal event.
+    unfinished: usize,
     extant: usize,
     duplications: usize,
     transfers: usize,
@@ -63,41 +67,33 @@ impl<'a, G: Population> SimulationState<'a, G> {
             history: DtlHistory {
                 species_tree: Arc::clone(species_tree),
                 nodes: 1,
+                unfinished: 0,
                 extant: 0,
                 duplications: 0,
                 transfers: 0,
-                events: Vec::with_capacity(capacity),
+                events: EventLog::with_capacity(capacity),
                 origin,
                 start,
             },
         }
     }
 
-    fn split_copy(&mut self, species: usize, slot: usize, target: usize) -> (usize, usize, usize) {
+    fn split_copy(&mut self, species: usize, slot: usize, target: usize) -> usize {
         let first = self.history.nodes;
         self.history.nodes += 2;
         let parent = self.copies.replace(species, slot, first);
         self.copies.push(target, first + 1);
-        (parent, first, first + 1)
-    }
-
-    #[inline]
-    fn record(&mut self, event: DTLEvent) {
-        if G::RECORD {
-            self.history.events.push(event);
-        }
+        parent
     }
 
     pub fn handle_duplication(&mut self, slot: usize, species_id: usize, time: f64) {
-        let (gene_id, child1, child2) = self.split_copy(species_id, slot, species_id);
+        let gene_id = self.split_copy(species_id, slot, species_id);
         self.history.duplications += 1;
-        self.record(DTLEvent::Duplication {
-            time,
-            gene_id,
-            species_id,
-            child1,
-            child2,
-        });
+        if G::RECORD {
+            self.history
+                .events
+                .push(gene_id, time, species_id, Event::Duplication);
+        }
     }
 
     pub fn handle_transfer(
@@ -108,26 +104,25 @@ impl<'a, G: Population> SimulationState<'a, G> {
         time: f64,
         vertical_recipient_parent: Option<usize>,
     ) {
-        let (gene_id, donor_child, recipient_child) = self.split_copy(species_id, slot, to_species);
+        let gene_id = self.split_copy(species_id, slot, to_species);
         self.history.transfers += 1;
-        self.record(DTLEvent::Transfer {
-            time,
-            gene_id,
-            species_id,
-            from_species: species_id,
-            to_species,
-            donor_child,
-            recipient_child,
-            vertical_recipient_parent,
-        });
+        if G::RECORD {
+            self.history.events.transfer(
+                gene_id,
+                time,
+                species_id,
+                to_species,
+                vertical_recipient_parent,
+            );
+        }
     }
 
     pub fn handle_loss(&mut self, gene_id: usize, species_id: usize, time: f64) {
-        self.record(DTLEvent::Loss {
-            time,
-            gene_id,
-            species_id,
-        });
+        if G::RECORD {
+            self.history
+                .events
+                .push(gene_id, time, species_id, Event::Loss);
+        }
     }
 
     pub fn finish_species(&mut self, species_id: usize, time: f64, extant: bool) {
@@ -135,17 +130,11 @@ impl<'a, G: Population> SimulationState<'a, G> {
         if extant {
             self.history.extant += copies.size();
         }
-        self.history.events.reserve(copies.ids().len());
-        for &gene_id in copies.ids() {
-            if extant {
-                self.record(DTLEvent::Leaf {
-                    time,
-                    gene_id,
-                    species_id,
-                });
-            } else {
-                self.handle_loss(gene_id, species_id, time);
-            }
+        if G::RECORD {
+            let kind = if extant { Event::Leaf } else { Event::Loss };
+            self.history
+                .events
+                .extend(copies.ids(), time, species_id, kind);
         }
     }
 
@@ -156,23 +145,22 @@ impl<'a, G: Population> SimulationState<'a, G> {
         }
         let first = self.history.nodes;
         self.history.nodes += 2 * parents.size();
-        self.history.events.reserve(parents.ids().len());
-        for (i, &gene_id) in parents.ids().iter().enumerate() {
-            let left_child = first + i * 2;
-            self.history.events.push(DTLEvent::Speciation {
-                time,
-                gene_id,
-                species_id,
-                left_child,
-                right_child: left_child + 1,
-            });
+        if G::RECORD {
+            self.history
+                .events
+                .extend(parents.ids(), time, species_id, Event::Speciation);
         }
         self.copies.inherit(left, right, first, parents);
     }
 }
 
 impl SimulationState<'_, Genes> {
-    pub fn finish(self, buffers: &mut CopyBuffers) -> DtlHistory {
+    pub fn finish(mut self, buffers: &mut CopyBuffers) -> DtlHistory {
+        self.history.unfinished = self.copies.total;
+        debug_assert_eq!(
+            self.history.events.len() + self.history.unfinished,
+            self.history.nodes
+        );
         self.copies.recycle(buffers);
         self.history
     }
@@ -187,22 +175,32 @@ impl SimulationState<'_, super::copies::Count> {
             return None;
         }
         self.copies.recycle(buffers);
-        let h = self.history;
-        let splits = h.nodes / 2;
-        Some([
-            splits - h.duplications - h.transfers,
-            h.duplications,
-            h.transfers,
-            splits + 1 - h.extant,
-            h.extant,
-        ])
+        let (s, d, t, l, leaves) = self.history.count_events();
+        Some([s, d, t, l, leaves])
     }
 }
 
 impl DtlHistory {
     /// Events in simulation order, with gene and species node indices.
+    /// The first call expands the compact log and releases its storage.
+    /// Later calls borrow the same slice.
     pub fn events(&self) -> &[DTLEvent] {
-        &self.events
+        self.events.as_slice()
+    }
+
+    pub(crate) fn complete(&self) -> bool {
+        self.unfinished == 0
+    }
+
+    /// Walk a history without retaining an expanded events array.
+    pub(crate) fn visit_events(&self, emit: impl FnMut(NodeEvent)) {
+        self.events.visit(emit)
+    }
+
+    /// Scatter only the event codes, skipping recipient and species lookups.
+    #[cfg(feature = "python")]
+    pub(crate) fn write_event_codes(&self, out: &mut [i8]) {
+        self.events.write_event_codes(out)
     }
 
     /// Species and initial time of the root edge, including non-root origins.
@@ -232,7 +230,7 @@ impl DtlHistory {
         // Each split creates two nodes. All other events terminate a copy.
         let splits = self.nodes / 2;
         let speciations = splits - self.duplications - self.transfers;
-        let losses = self.events.len() - splits - self.extant;
+        let losses = self.nodes - self.unfinished - splits - self.extant;
         (
             speciations,
             self.duplications,
@@ -240,28 +238,6 @@ impl DtlHistory {
             losses,
             self.extant,
         )
-    }
-
-    /// The finished node, its end time and kind, and the species of
-    /// the two new genes, if this event splits a lineage.
-    #[inline]
-    pub(crate) fn step(
-        event: &DTLEvent,
-        species: &FlatTree,
-    ) -> (usize, f64, Event, Option<[usize; 2]>) {
-        let (id, time, kind, species_id) = event.node();
-        let children = match *event {
-            DTLEvent::Leaf { .. } | DTLEvent::Loss { .. } => None,
-            DTLEvent::Duplication { .. } => Some([species_id, species_id]),
-            DTLEvent::Transfer { to_species, .. } => Some([species_id, to_species]),
-            DTLEvent::Speciation { .. } => {
-                let sp = &species.nodes[species_id];
-                let left = sp.left_child.expect("validated by the speciation event");
-                let right = sp.right_child.expect("validated by the speciation event");
-                Some([left, right])
-            }
-        };
-        (id, time, kind, children)
     }
 
     /// Build a reconciled tree with the complete event log and transfer
@@ -281,6 +257,7 @@ impl DtlHistory {
         // Events are chronological. Each split appends its two children in
         // order, fixing node IDs, names and the initial depth of each edge.
         let species = self.species_tree;
+        let events = self.events.into_vec();
         let mut nodes = Vec::with_capacity(self.nodes);
         let mut mapping = Vec::with_capacity(self.nodes);
         let mut kinds = Vec::with_capacity(self.nodes);
@@ -288,8 +265,15 @@ impl DtlHistory {
         nodes.push(new_node(&species, self.origin, 0, None, self.start));
         mapping.push(Some(self.origin));
         kinds.push(Event::Speciation);
-        for event in &self.events {
-            let (id, time, kind, children) = Self::step(event, &species);
+        for event in &events {
+            let event = event.node();
+            let children = event.children(&species);
+            let NodeEvent {
+                gene_id: id,
+                time,
+                kind,
+                ..
+            } = event;
             let next = nodes.len();
             let node = &mut nodes[id];
             node.length = time
@@ -324,7 +308,7 @@ impl DtlHistory {
             dtl_events: None,
             transfer_recipient,
         };
-        (tree, self.events)
+        (tree, events)
     }
 }
 

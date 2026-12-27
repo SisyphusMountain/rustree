@@ -21,6 +21,26 @@ pub enum Event {
 }
 
 impl Event {
+    /// Codes shared by compact event records and numeric exports.
+    #[inline]
+    pub(crate) fn code(&self) -> u8 {
+        match self {
+            Self::Speciation => 0,
+            Self::Duplication => 1,
+            Self::Transfer => 2,
+            Self::Leaf => 3,
+            Self::Loss => 4,
+        }
+    }
+
+    pub(crate) const BY_CODE: [Self; 5] = [
+        Self::Speciation,
+        Self::Duplication,
+        Self::Transfer,
+        Self::Leaf,
+        Self::Loss,
+    ];
+
     /// Event label used by the tabular exporters and language bindings.
     pub fn as_str(&self) -> &'static str {
         match self {

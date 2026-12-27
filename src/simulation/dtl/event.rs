@@ -47,17 +47,45 @@ pub enum DTLEvent {
     },
 }
 
+/// Fields used by tree and table exporters. Child IDs and information
+/// about replaced copies are needed only by the public chronological log.
+#[derive(Debug, PartialEq)]
+pub(crate) struct NodeEvent {
+    pub gene_id: usize,
+    pub time: f64,
+    pub kind: Event,
+    pub species_id: usize,
+    pub recipient: Option<usize>,
+}
+
+impl NodeEvent {
+    /// Species of both children, if this event splits a lineage.
+    #[inline]
+    pub(crate) fn children(&self, species: &FlatTree) -> Option<[usize; 2]> {
+        let id = self.species_id;
+        match self.kind {
+            Event::Leaf | Event::Loss => None,
+            Event::Duplication => Some([id, id]),
+            Event::Transfer => Some([id, self.recipient?]),
+            Event::Speciation => {
+                let sp = &species.nodes[id];
+                Some([sp.left_child?, sp.right_child?])
+            }
+        }
+    }
+}
+
 impl DTLEvent {
     /// Finished gene node, end time, event and species. Reading these
     /// annotations doesn't require following a split into the species tree.
     #[inline]
-    pub(crate) fn node(&self) -> (usize, f64, Event, usize) {
-        let kind = match self {
-            Self::Speciation { .. } => Event::Speciation,
-            Self::Duplication { .. } => Event::Duplication,
-            Self::Transfer { .. } => Event::Transfer,
-            Self::Leaf { .. } => Event::Leaf,
-            Self::Loss { .. } => Event::Loss,
+    pub(crate) fn node(&self) -> NodeEvent {
+        let (kind, recipient) = match *self {
+            Self::Speciation { .. } => (Event::Speciation, None),
+            Self::Duplication { .. } => (Event::Duplication, None),
+            Self::Transfer { to_species, .. } => (Event::Transfer, Some(to_species)),
+            Self::Leaf { .. } => (Event::Leaf, None),
+            Self::Loss { .. } => (Event::Loss, None),
         };
         match *self {
             Self::Speciation {
@@ -87,7 +115,13 @@ impl DTLEvent {
                 gene_id,
                 time,
                 species_id,
-            } => (gene_id, time, kind, species_id),
+            } => NodeEvent {
+                gene_id,
+                time,
+                kind,
+                species_id,
+                recipient,
+            },
         }
     }
 

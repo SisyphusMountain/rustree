@@ -1,7 +1,7 @@
 //! Temporary topology for operations that visit a history in tree order.
 //! The reconciliation and names can be read without constructing a RecTree.
 
-use super::{DTLEvent, DtlHistory};
+use super::{DtlHistory, NodeEvent};
 use crate::io::rectree_csv::TableView;
 use crate::node::view::{GeneView, Label, TreeView};
 use crate::node::{Event, FlatTree, RecTree};
@@ -50,8 +50,14 @@ impl DtlHistory {
             coordinates.reserve(self.nodes);
             coordinates.push((0, self.start));
         }
-        for event in &self.events {
-            let (id, time, kind, children) = Self::step(event, &self.species_tree);
+        self.visit_events(|event| {
+            let children = event.children(&self.species_tree);
+            let NodeEvent {
+                gene_id: id,
+                time,
+                kind,
+                ..
+            } = event;
             let next = edges.len();
             let edge = &mut edges[id];
             edge.length = time - edge.length;
@@ -69,14 +75,14 @@ impl DtlHistory {
                     coordinates.extend([(id, time); 2]);
                 }
             }
-        }
+        });
         // Simultaneous zero-length branches can leave a node without
         // a terminal event. It retains zero length and its parent's kind.
-        if self.events.len() != self.nodes {
+        if !self.complete() {
             let mut finished = vec![false; self.nodes];
-            for event in &self.events {
-                finished[Self::step(event, &self.species_tree).0] = true;
-            }
+            self.visit_events(|event| {
+                finished[event.gene_id] = true;
+            });
             for (id, edge) in edges.iter_mut().enumerate() {
                 if !finished[id] {
                     edge.length = 0.0;
@@ -136,16 +142,11 @@ impl DtlHistory {
         // Leaf events arrive in time order. Scatter their species by gene ID
         // so we can reproduce node order without sorting or naming losses.
         let mut extant = vec![usize::MAX; self.nodes];
-        for event in &self.events {
-            if let DTLEvent::Leaf {
-                gene_id,
-                species_id,
-                ..
-            } = *event
-            {
-                extant[gene_id] = species_id;
+        self.visit_events(|event| {
+            if event.kind == Event::Leaf {
+                extant[event.gene_id] = event.species_id;
             }
-        }
+        });
         for (i, sp) in extant.into_iter().enumerate() {
             if sp != usize::MAX {
                 names.push(Label::Simulated(&self.species_tree.nodes[sp].name, i).into_string());

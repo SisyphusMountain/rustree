@@ -1,6 +1,6 @@
 use super::{Column, SharedTree, Table, Text};
 use crate::bd::BDEvent;
-use crate::dtl::{DTLEvent, DtlHistory};
+use crate::dtl::DtlHistory;
 use crate::node::view::Label;
 use crate::{Event, FlatTree, RecTree, RustreeError};
 use std::mem::take;
@@ -11,13 +11,7 @@ fn index(id: Option<usize>) -> i64 {
 }
 
 pub(super) fn event_code(event: &Event) -> i8 {
-    match event {
-        Event::Speciation => 0,
-        Event::Duplication => 1,
-        Event::Transfer => 2,
-        Event::Leaf => 3,
-        Event::Loss => 4,
-    }
+    event.code() as i8
 }
 
 fn species_event(event: Option<BDEvent>) -> i8 {
@@ -178,85 +172,94 @@ impl Nodes {
         }
     }
 
-    #[inline]
-    fn location(&mut self, offset: usize, id: usize, sp: usize, species: &FlatTree) {
-        if let Some(slot) = self.species_node.get_mut(offset + id) {
-            *slot = sp as i64;
-        }
-        if let Some(text) = &mut self.name {
-            text.push(&Label::Simulated(&species.nodes[sp].name, id));
-        }
-    }
-
     fn history(&mut self, history: &DtlHistory, offset: usize) {
         self.ids(history.num_nodes());
         if self.annotations_only {
-            for event in history.events() {
-                let (id, time, kind, sp) = event.node();
-                let i = offset + id;
-                if let Some(slot) = self.event.get_mut(i) {
-                    *slot = event_code(&kind);
-                }
-                if let Some(slot) = self.depth.get_mut(i) {
-                    *slot = time;
-                }
-                if let Some(slot) = self.species_node.get_mut(i) {
-                    *slot = sp as i64;
-                }
-                if let Some(slot) = self.recipient.get_mut(i) {
-                    if let DTLEvent::Transfer { to_species, .. } = *event {
-                        *slot = to_species as i64;
-                    }
-                }
+            if !self.event.is_empty()
+                && self.depth.is_empty()
+                && self.species_node.is_empty()
+                && self.recipient.is_empty()
+            {
+                history.write_event_codes(&mut self.event[offset..offset + history.num_nodes()]);
+            } else {
+                self.fill_history::<false, false>(history, offset);
             }
-            return;
+        } else if self.name.is_some() {
+            self.fill_history::<true, true>(history, offset);
+        } else {
+            self.fill_history::<true, false>(history, offset);
         }
+    }
+
+    // Only labels need child species IDs in allocation order. All numeric
+    // columns can be filled from the finished genes in chronological order.
+    fn fill_history<const LINKS: bool, const NAMES: bool>(
+        &mut self,
+        history: &DtlHistory,
+        offset: usize,
+    ) {
         let species = history.species_tree();
         let (origin, start) = history.root_edge();
-        self.location(offset, 0, origin, species);
+        if NAMES {
+            if let Some(text) = &mut self.name {
+                text.push(&Label::Simulated(&species.nodes[origin].name, 0));
+            }
+        }
         // The length column stores each edge's start until the edge ends.
         // Use the simulator's end time for depth to avoid rounding changes.
-        if let Some(slot) = self.length.get_mut(offset) {
-            *slot = start;
+        if LINKS {
+            if let Some(slot) = self.length.get_mut(offset) {
+                *slot = start;
+            }
         }
         let mut next = 1;
-        for event in history.events() {
-            let (id, time, kind, children) = DtlHistory::step(event, species);
-            let i = offset + id;
-            if let Some(slot) = self.length.get_mut(i) {
-                *slot = time - *slot;
+        history.visit_events(|event| {
+            let i = offset + event.gene_id;
+            if let Some(slot) = self.event.get_mut(i) {
+                *slot = event_code(&event.kind);
             }
             if let Some(slot) = self.depth.get_mut(i) {
-                *slot = time;
+                *slot = event.time;
             }
-            if let Some(slot) = self.event.get_mut(i) {
-                *slot = event_code(&kind);
+            if let Some(slot) = self.species_node.get_mut(i) {
+                *slot = event.species_id as i64;
             }
-            if let Some(pair) = children {
-                if kind == Event::Transfer {
-                    if let Some(slot) = self.recipient.get_mut(i) {
-                        *slot = pair[1] as i64;
-                    }
-                }
-                if let Some(slot) = self.left_child.get_mut(i) {
-                    *slot = next as i64;
-                }
-                if let Some(slot) = self.right_child.get_mut(i) {
-                    *slot = (next + 1) as i64;
-                }
-                for sp in pair {
-                    self.location(offset, next, sp, species);
-                    if let Some(slot) = self.parent.get_mut(offset + next) {
-                        *slot = id as i64;
-                    }
-                    if let Some(slot) = self.length.get_mut(offset + next) {
-                        *slot = time;
-                    }
-                    next += 1;
+            if let Some(recipient) = event.recipient {
+                if let Some(slot) = self.recipient.get_mut(i) {
+                    *slot = recipient as i64;
                 }
             }
-        }
-        debug_assert_eq!(next, history.num_nodes());
+            if !LINKS {
+                return;
+            }
+            if let Some(slot) = self.length.get_mut(i) {
+                *slot = event.time - *slot;
+            }
+            if matches!(event.kind, Event::Loss | Event::Leaf) {
+                return;
+            }
+            if let Some(slot) = self.left_child.get_mut(i) {
+                *slot = next as i64;
+            }
+            if let Some(slot) = self.right_child.get_mut(i) {
+                *slot = (next + 1) as i64;
+            }
+            let rows = offset + next..offset + next + 2;
+            if let Some(parents) = self.parent.get_mut(rows.clone()) {
+                parents.fill(event.gene_id as i64);
+            }
+            if let Some(lengths) = self.length.get_mut(rows) {
+                lengths.fill(event.time);
+            }
+            if NAMES {
+                if let (Some(text), Some([a, b])) = (&mut self.name, event.children(species)) {
+                    text.push(&Label::Simulated(&species.nodes[a].name, next));
+                    text.push(&Label::Simulated(&species.nodes[b].name, next + 1));
+                }
+            }
+            next += 2;
+        });
+        debug_assert!(!LINKS || next == history.num_nodes());
     }
 
     pub fn finish(mut self, fields: &[&'static str]) -> Result<Table, RustreeError> {
