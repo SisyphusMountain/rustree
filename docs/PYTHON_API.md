@@ -149,7 +149,15 @@ parent_depths = nodes["depth"][parent_rows]
 
 ### Streaming in chunks
 
-An iterator releases each history after appending its selected values.
+For node tables, an iterator releases each history after appending its
+selected values. With `level="family"`, it tracks the number of live copies
+in each species and skips building the event log. If simultaneous branch
+endings leave a node unresolved, the iterator replays that draw with its
+full history. Both paths use the same seeded stream as `next()`.
+
+Each summary consumes its draw. To inspect the corresponding trees later,
+keep a `GeneForest` and request the summary from the forest.
+
 `limit` counts families and must be positive when supplied. Each returned
 chunk starts its `family_id` and `node_offset` at zero. `draw_id` keeps
 counting across chunks and calls to `next()`, and names follow `family_{draw_id}`.
@@ -324,7 +332,10 @@ Compute pairwise distances between nodes.
 **Returns:** pandas DataFrame with columns `node1`, `node2`, `distance`.
 
 #### `save_pairwise_distances_csv(filepath, distance_type, leaves_only=True)`
-Save pairwise distances directly to CSV (same columns as above).
+Save pairwise distances directly to CSV with the same columns and order.
+The writer quotes labels containing commas, quotes or line breaks and
+streams the rows without building a DataFrame. For `n` selected nodes the
+file contains `n * (n - 1) / 2` data rows.
 
 ```python
 df = tree.pairwise_distances("metric", leaves_only=True)
@@ -405,6 +416,12 @@ Results stay in seed order for any positive `n_threads`. Set `per_species`
 to select the rate model. The serial batch and the parallel batch both
 release the Python GIL during simulation.
 
+For repeated calls, each calling thread retains one pool of workers.
+The pool size is `min(n_threads, len(seeds))`. A different parallel size
+replaces the pool. Single-thread and single-seed calls run inline.
+When using Python multiprocessing, prefer the `spawn` start method so
+each process starts with its own workers.
+
 ```python
 forest = tree.simulate_dtl_batch_parallel(
     list(range(100)), 0.2, 0.2, 0.1, None, None, None, False, 4
@@ -434,7 +451,10 @@ Batch version of `simulate_dtl_per_species`. Same parameters plus `n`.
 At return time, simulation has completed every random draw for this family.
 Counts, extant names, extant sampling, Newick and XML can use the event
 history directly. Operations such as `find_node_index` construct the full
-named tree on first use. Multiple references share that immutable tree.
+named tree on first use. For simulated genes, subsequent lookups use the
+node ID suffix and check the whole label. Parsed and sampled trees retain
+first-match lookup for arbitrary or repeated labels. Multiple references
+share the immutable tree.
 Keeping one family from a forest lets the others be freed.
 
 Represents a reconciled gene tree with its mapping to a species tree and event annotations.
@@ -746,3 +766,10 @@ gene_tree = species_tree.simulate_dtl_with_branch_rates(
 Each vector must contain exactly one value per species-tree node. Node indices identify branches; the root node index represents the root stem branch. `origination_probability` is a categorical distribution and must sum to `1.0`, so each simulated family has one sampled origin branch.
 
 Batch, iterator, and per-species variants are also available as `simulate_dtl_batch_with_branch_rates`, `simulate_dtl_iter_with_branch_rates`, `simulate_dtl_per_species_with_branch_rates`, `simulate_dtl_per_species_batch_with_branch_rates`, and `simulate_dtl_per_species_iter_with_branch_rates`.
+
+Reuse the same `SpeciesTree` for repeated calls. It keeps the last branch
+calendar, separate from the calendar for scalar rates. Per-gene calls
+can reuse the calendar across rate changes. Per-species calls also need
+the same total rate on each branch. Every call uses its own event rates,
+origin probabilities and seed. Changing the calendar leaves existing
+iterators unchanged.

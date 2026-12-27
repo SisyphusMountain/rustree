@@ -7,12 +7,17 @@ On wheels with lazy node construction, simulation alone produces complete
 event histories. The batch_nodes workload forces every named node into memory.
 The *_newick and *_xml workloads serialize every node.
 Standalone exports and sampling use an already materialized tree.
+Select stream_summary and distance_summary explicitly to include NumPy.
+For pairs_*_csv a call writes the complete upper triangle for the sampled
+species tree. lookup_100 does 100 queries on one named gene tree per call.
 """
 
 import argparse
 import csv
+from pathlib import Path
 import statistics
 import sys
+import tempfile
 import time
 
 import rustree
@@ -85,9 +90,39 @@ def workloads(n, threads, cases=None):
     yield "species_varying_branch_batch", batch, lambda i: sp.simulate_dtl_per_species_batch_with_branch_rates(
         batch, varying, branch[1], branch[2], origin, seed=i
     )
+    if cases and "changing_branch_setup" in cases:
+        # Alternate one branch total on every call, including after warm-up.
+        other = varying.copy()
+        other[0] += 0.125
+        changed = False
+
+        def setup(i):
+            nonlocal changed
+            changed = not changed
+            return sp.simulate_dtl_per_species_iter_with_branch_rates(
+                other if changed else varying, branch[1], branch[2], origin, seed=i
+            )
+
+        yield "changing_branch_setup", 1, setup
     yield "stream", batch, lambda i: sum(
         t.num_nodes() for t in sp.simulate_dtl_iter(*rates, n=batch, seed=i)
     )
+    if cases:
+        for name, alpha in (("stream", None), ("distance", 2.0)):
+            def draw(i, alpha=alpha):
+                return sp.simulate_dtl_iter(*rates, n=batch, seed=i, transfer_alpha=alpha)
+
+            if alpha is not None:
+                yield "distance_stream", batch, lambda i, draw=draw: sum(t.num_nodes() for t in draw(i))
+            yield f"{name}_summary", batch, lambda i, draw=draw: draw(i).to_numpy(level="family")
+    if cases and {"pairs_metric_csv", "pairs_topological_csv"}.intersection(cases):
+        sampled = sp.sample_extant()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "distances.csv")
+            for kind in ("metric", "topological"):
+                yield f"pairs_{kind}_csv", 1, lambda _, kind=kind: (
+                    sampled.save_pairwise_distances_csv(path, kind)
+                )
     if threads:
         seeds = list(range(4 * batch))
         yield f"parallel_{threads}", len(seeds), lambda i: sp.simulate_dtl_batch_parallel(
@@ -96,7 +131,8 @@ def workloads(n, threads, cases=None):
     if cases is None or "parse_newick" in cases:
         newick = sp.to_newick()
         yield "parse_newick", 1, lambda _: rustree.parse_species_tree(newick)
-    if cases and not {"sample_extant", "newick", "xml", "dataframe", "transfers"}.intersection(cases):
+    standalone = {"sample_extant", "newick", "xml", "dataframe", "transfers", "lookup_100"}
+    if cases and not standalone.intersection(cases):
         return
     tree = sp.simulate_dtl(*rates, require_extant=True, seed=42)
     tree.find_node_index(tree.extant_gene_names()[0])
@@ -107,6 +143,10 @@ def workloads(n, threads, cases=None):
     if cases:
         yield "dataframe", 1, lambda _: tree.to_csv()
         yield "transfers", 1, lambda _: tree.transfers()
+        if "lookup_100" in cases:
+            names = tree.to_numpy(["name"])["name"]
+            queries = [names[i * (len(names) - 1) // 99] for i in range(100)]
+            yield "lookup_100", 1, lambda _: [tree.find_node_index(q) for q in queries]
 
 
 def measure(run, calls, seconds, clock):
@@ -127,7 +167,7 @@ def main():
     parser.add_argument("--threads", type=int, default=1, help="0 skips parallel batches")
     parser.add_argument("--clock", choices=["wall", "cpu"], default="wall",
                         help="elapsed time or process CPU time for single-threaded cases")
-    parser.add_argument("--cases", nargs="+", help="only run these workloads, including optional dataframe and transfers")
+    parser.add_argument("--cases", nargs="+", help="run only the named workloads, including optional exports")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--seconds", type=float, default=0.2, help="minimum seconds per repeat")
     args = parser.parse_args()
@@ -144,7 +184,7 @@ def main():
             if args.cases and name not in args.cases:
                 continue
             missing.discard(name)
-            calls = max(4, 10000 // (n * count))
+            calls = 1 if name.startswith("pairs_") else max(4, 10000 // (n * count))
             measure(run, calls, 0, clock)
             rates = [measure(run, calls, args.seconds, clock) * count for _ in range(args.repeats)]
             writer.writerow([n, name, count, round(statistics.median(rates), 2),

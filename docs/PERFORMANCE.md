@@ -7,34 +7,107 @@
   backward event record. Python's `simulate_species_tree` uses the tree-only
   path and retains the annotations needed by `sample_extant()`.
 * **Many families on one species tree.** Keep the same Python `SpeciesTree`.
-  Scalar-rate calls reuse its species calendar. A serial batch returns a
-  `GeneForest` in draw order and releases the GIL during simulation. A batch
+  Scalar-rate calls share a species calendar. Calls with branch-specific
+  rates share the most recent compatible [branch calendar](PYTHON_API.md#branch-specific-dtl-rates).
+  A serial batch returns a `GeneForest` in draw order and releases the GIL
+  during simulation. A batch
   with fixed origin and all rates zero shares one immutable result across
   families. Branch-specific rates and family-specific rates keep their own
   draws.
 * **Bounded memory.** Consume `simulate_dtl_iter` or
   `simulate_dtl_per_species_iter` one family at a time. In Rust, use
   `next_history()` for counts, sampling, Newick, CSV or XML. The ordinary
-  iterator yields a named `RecTree` and the separate event log. Python can
-  calculate counts and export histories before constructing named nodes.
+  iterator yields a named `RecTree` and the separate event log. The first
+  call to `DtlHistory::events()` expands the chronological log, releases the
+  compact records and returns a slice. Further calls borrow that slice.
+  Python can calculate counts and export histories before constructing named nodes.
   Node lookup constructs the full tree once. R batches convert one family
   at a time into their final representation, including direct `ape` output.
 * **Independent seeds.** Parallel batches take one seed per family and
-  preserve seed order across thread counts. A serial batch and an iterator
-  with identical settings share the same single-stream semantics. A list of
+  preserve seed order across thread counts. Each calling thread keeps
+  its most recent worker pool and reuses it for the same worker count.
+  A serial batch and an iterator with identical settings share the same
+  single-stream semantics. A list of
   consecutive seeds gives a different stream.
 * **Python analysis.** Use [bulk exports](PYTHON_API.md#bulk-exports) to
   read only the fields you need. For counts, `level="family"` skips the
-  node table. On an iterator, `limit` controls the number of families
-  consumed by one call.
+  node table. On an iterator, it also skips logging individual events
+  for complete histories. `limit` controls the number of families consumed
+  by one call. Use a forest if you also need those trees later.
 * **Labeled output.** `gene.to_csv()` returns all 14 columns as a pandas
   DataFrame. `gene.to_csv(path)` also writes a file. If you only need the
   file, `gene.save_csv(path)` skips pandas and writes in 64 KiB chunks.
+* **Pairwise distances.** `save_pairwise_distances_csv` streams the rows
+  using one ancestor index for the tree. Each pair takes constant time
+  for topological distance. Metric distance adds the branch lengths on
+  both paths to their common ancestor in the original order. This avoids
+  losing short branches when the shared path is long. Both formats still
+  produce a quadratic number of rows.
 * **Large populations.** `max_alive_copies` abandons a draw once its live
   copy count exceeds the limit. Inspect `abandoned_draws` when using it.
   A ceiling changes the sample and can change later serial draws. Leave it
   at `None` for an unrestricted run. `require_extant=True` retries until
   success or the attempt limit and can be costly at high loss rates.
+
+## Simulation and analysis benchmarks
+
+The [throughput measurements](benchmarks/history_throughput.csv) compare
+release wheels at `93ba00e` and `ff02731`. These are medians from nine
+alternating runs on a shared Linux x86-64 Intel Core i9-13900K using
+CPython 3.12.12, Rust 1.94.1 and NumPy 2.5.5. Each row uses one logical CPU
+and includes result destruction. The table reports families per CPU
+second for simulation and complete files per CPU second for CSV.
+
+| Workload | Extant species | Before | After | Speedup |
+|---|---:|---:|---:|---:|
+| Per-gene batch, 10 histories | 1,000 | 563 | 1,080 | 1.92× |
+| Same batch, materialize every named node | 1,000 | 213 | 218 | 1.03× |
+| Per-gene iterator, family summaries | 1,000 | 1,014 | 1,508 | 1.49× |
+| Distance-weighted histories | 1,000 | 146 | 199 | 1.37× |
+| Distance-weighted summaries | 1,000 | 148 | 217 | 1.47× |
+| Per-species, repeated branch rates, one family | 10,000 | 12.96 | 166.60 | 12.85× |
+| Metric CSV, 499,500 pairs | 1,000 | 2.73 | 26.17 | 9.59× |
+| Topological CSV, 499,500 pairs | 1,000 | 2.46 | 118.85 | 48.31× |
+
+The per-species benchmark reuses the same tree and rate table after a
+warm-up. Alternating the total on one branch forces fresh interval sums.
+Setup alone then improved from 14.33 to 54.10 calls per CPU second at
+10,000 species. The new implementation adds rates for 32 time intervals
+at once in the original species order. Distance-weighted transfers compute
+weights once per donor ancestor and preserve the original candidate order.
+
+**Memory and tradeoffs.** On this 64-bit build a chronological record uses
+24 bytes, plus 24 more for a transfer. An expanded Rust `DTLEvent` uses
+72 bytes. When a Rust caller requests the full slice, the two forms briefly
+coexist. For small trees this conversion can make the first request slower.
+The [memory results](benchmarks/history_memory.csv) give peak resident
+memory for five fresh Python processes per case, including imports.
+For 50 families with 2,107,814 nodes, median peak memory fell from
+176.6 to 84.6 MiB when retaining the forest and from 44.6 to 31.5 MiB
+when streaming family summaries. Materializing all nodes for the smaller
+10-family workload used about 109 MiB in both builds.
+
+Results depend on tree shape and output. At 100 species some small batches
+were slightly slower, including the per-species batch at 0.96×. The
+`lookup_100` case measures 100 queries after the first named access.
+The CSV files were written to memory-backed temporary storage.
+
+To repeat these measurements, set `BEFORE` and `AFTER` to the two wheel
+paths. Use an available CPU in place of each example CPU number. Run
+`benches/memory.py` once per fresh process and installed wheel.
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+compare=(python benches/compare_wheels.py "$BEFORE" "$AFTER" --threads 0 --clock cpu --repeats 9 --seconds .07)
+taskset -c 14 "${compare[@]}" --sizes 100 1000 --cases birth_death per_gene per_species \
+  per_gene_batch per_species_batch batch_nodes batch_counts batch_newick batch_sample \
+  stream distance_batch near_batch ceiling early_loss retry zero_rates
+taskset -c 14 "${compare[@]}" --sizes 100 1000 --cases stream_summary distance_stream \
+  distance_summary pairs_metric_csv pairs_topological_csv lookup_100
+taskset -c 10 "${compare[@]}" --sizes 1000 10000 --cases species_varying_branch_batch changing_branch_setup
+python benches/memory.py batch_summary
+python benches/memory.py stream_summary
+```
 
 ## Labeled gene tables and CSV files
 
