@@ -902,10 +902,7 @@ impl PyGeneTree {
     /// Find the index of a gene node by its name.
     fn find_node_index(&self, name: &str) -> PyResult<usize> {
         self.rec_tree
-            .gene_tree
-            .nodes
-            .iter()
-            .position(|n| n.name == name)
+            .find_node_index(name)
             .ok_or_else(|| PyValueError::new_err(format!("Gene node '{}' not found", name)))
     }
 }

@@ -171,6 +171,19 @@ impl SharedTree {
         }
     }
 
+    pub(super) fn find_node_index(&self, name: &str) -> Option<usize> {
+        let nodes = &self.gene_tree.nodes;
+        if matches!(self.0.as_ref(), Storage::Simulated { .. }) {
+            // Only untouched simulations guarantee a canonical _<node ID>
+            // suffix. Verify the entire name, including the species prefix.
+            let (_, suffix) = name.rsplit_once('_')?;
+            let i = suffix.parse::<usize>().ok()?;
+            return (nodes.get(i)?.name == name).then_some(i);
+        }
+        // Parsed or sampled trees can have arbitrary or duplicate names.
+        nodes.iter().position(|node| node.name == name)
+    }
+
     pub fn num_extant(&self) -> usize {
         match self.0.as_ref() {
             Storage::Ready(tree) => tree

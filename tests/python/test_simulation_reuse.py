@@ -122,6 +122,17 @@ def test_forest_views_survive_independently_and_preserve_counts():
     assert len(first.extant_gene_names()) == first.num_extant()
 
 
+def test_node_lookup_checks_the_prefix_and_respects_sampled_indices():
+    sp = rustree.parse_species_tree("((A_one:1,B_two:1)Y:1,Z:2)X:0.5;")
+    gene = sp.simulate_dtl(0.0, 0.0, 0.0, seed=41)
+    assert gene.find_node_index("A_one_3") == 3
+    for name in ("X_3", "A_one_03", "A_one_-1", "missing", "A_one_18446744073709551616"):
+        with pytest.raises(ValueError, match="not found"):
+            gene.find_node_index(name)
+    sampled = gene.sample_by_names(["A_one_3", "B_two_4"])
+    assert sampled.find_node_index("A_one_3") == 1
+
+
 def test_tree_summaries_and_concurrent_exports_agree():
     sp = species()
     rates = (0.25, 0.3, 0.2)

@@ -1005,6 +1005,10 @@ class GeneTree:
         """Get names of extant genes (genes that survived to present)."""
         ...
 
+    def find_node_index(self, name: str) -> int:
+        """Return the first gene node with this exact name, or raise ValueError."""
+        ...
+
     def sample_extant(self) -> GeneTree:
         """Sample the gene tree by keeping only genes from extant species.
 
