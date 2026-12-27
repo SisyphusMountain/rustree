@@ -575,7 +575,9 @@ class SpeciesTree:
                 the forest's ``abandoned_draws``.
             per_species: False: rates per gene copy (as ``simulate_dtl``). True: rates per
                 living species (as ``simulate_dtl_per_species``).
-            n_threads: Number of threads (at least 1).
+            n_threads: Number of threads (at least 1). The caller reuses its last worker
+                pool when the effective size matches. Single-seed and one-thread calls
+                run inline.
 
         Raises:
             ValueError: If rates are invalid, n_threads is 0, or a simulation fails.
