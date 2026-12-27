@@ -9,16 +9,101 @@ use smallvec::SmallVec;
 // Most species carry only one or two copies. Keep those indices inline.
 pub(super) type Genes = SmallVec<[usize; 2]>;
 
+/// A history needs gene identities, a summary needs only a count. Keep
+/// selection, replacement and floating-point updates in the same code.
+pub(super) trait Population: Default {
+    const RECORD: bool;
+    fn storage(buffers: &mut CopyBuffers) -> &mut Vec<Self>;
+    fn size(&self) -> usize;
+    fn ids(&self) -> &[usize];
+    fn insert_copy(&mut self, gene: usize);
+    fn remove_copy(&mut self, slot: usize) -> usize;
+    fn replace_copy(&mut self, slot: usize, new_gene: usize) -> usize;
+    fn distribute(self, slots: &mut [Self], left: usize, right: usize, first: usize);
+}
+
+impl Population for Genes {
+    const RECORD: bool = true;
+    fn storage(buffers: &mut CopyBuffers) -> &mut Vec<Self> {
+        &mut buffers.genes
+    }
+    fn size(&self) -> usize {
+        self.len()
+    }
+    fn ids(&self) -> &[usize] {
+        self.as_slice()
+    }
+    fn insert_copy(&mut self, gene: usize) {
+        self.push(gene);
+    }
+    fn remove_copy(&mut self, slot: usize) -> usize {
+        self.swap_remove(slot)
+    }
+    fn replace_copy(&mut self, slot: usize, new_gene: usize) -> usize {
+        let last = self.len() - 1;
+        let old = self[slot];
+        self[slot] = self[last];
+        self[last] = new_gene;
+        old
+    }
+    fn distribute(mut self, slots: &mut [Self], left: usize, right: usize, first: usize) {
+        let count = self.len();
+        if self.spilled() && slots[left].is_empty() {
+            self.clear();
+            slots[left] = self;
+        }
+        for (species, start) in [(left, first), (right, first + 1)] {
+            slots[species].extend((0..count).map(|i| start + 2 * i));
+        }
+    }
+}
+
+#[cfg(feature = "python")]
+#[derive(Default)]
+pub(super) struct Count(usize);
+
+#[cfg(feature = "python")]
+impl Population for Count {
+    const RECORD: bool = false;
+    fn storage(buffers: &mut CopyBuffers) -> &mut Vec<Self> {
+        &mut buffers.counts
+    }
+    fn size(&self) -> usize {
+        self.0
+    }
+    fn ids(&self) -> &[usize] {
+        &[]
+    }
+    fn insert_copy(&mut self, _: usize) {
+        self.0 += 1;
+    }
+    // Gene IDs are never read when logging is disabled. Slot draws are
+    // still consumed, in the same order as for a complete history.
+    fn remove_copy(&mut self, _: usize) -> usize {
+        self.0 -= 1;
+        0
+    }
+    fn replace_copy(&mut self, _: usize, _: usize) -> usize {
+        0
+    }
+    fn distribute(self, slots: &mut [Self], left: usize, right: usize, _: usize) {
+        slots[left].0 += self.0;
+        slots[right].0 += self.0;
+    }
+}
+
 /// Allocation retained by one iterator or parallel worker. Only complete,
 /// empty populations can be reused. Aborted draws drop their live copies.
 #[derive(Default)]
 pub(crate) struct CopyBuffers {
     genes: Vec<Genes>,
+    #[cfg(feature = "python")]
+    counts: Vec<Count>,
     ranks: Option<Ranks>,
 }
 
-pub(super) struct Copies<'a> {
-    genes: Vec<Genes>,
+pub(super) struct Copies<'a, G: Population> {
+    genes: Vec<G>,
     pub total: usize,
     index: Index<'a>,
 }
@@ -33,16 +118,16 @@ enum Index<'a> {
     Weighted(BranchIndex<'a>),
 }
 
-impl<'a> Copies<'a> {
+impl<'a, G: Population> Copies<'a, G> {
     pub fn new(
         mode: DTLMode,
         species: usize,
         rates: Option<&'a [f64]>,
         buffers: &mut CopyBuffers,
     ) -> Self {
-        let mut genes = std::mem::take(&mut buffers.genes);
+        let mut genes = std::mem::take(G::storage(buffers));
         if genes.len() != species {
-            genes.resize_with(species, Genes::new);
+            genes.resize_with(species, G::default);
             buffers.ranks = None;
         }
         let index = match (mode, rates) {
@@ -61,8 +146,8 @@ impl<'a> Copies<'a> {
 
     pub fn recycle(self, buffers: &mut CopyBuffers) {
         if self.total == 0 {
-            debug_assert!(self.genes.iter().all(Genes::is_empty));
-            buffers.genes = self.genes;
+            debug_assert!(self.genes.iter().all(|s| s.size() == 0));
+            *G::storage(buffers) = self.genes;
             if let Index::Uniform(ranks) = self.index {
                 debug_assert!(ranks.sums.iter().all(|&x| x == 0));
                 buffers.ranks = Some(ranks);
@@ -71,13 +156,13 @@ impl<'a> Copies<'a> {
     }
 
     pub fn push(&mut self, species: usize, gene: usize) {
-        self.genes[species].push(gene);
+        self.genes[species].insert_copy(gene);
         self.total += 1;
         match &mut self.index {
             Index::Species => {}
             Index::Uniform(ranks) => ranks.add(species, 1),
             Index::Weighted(index) => {
-                index.set(species, self.genes[species].len());
+                index.set(species, self.genes[species].size());
                 index.total_rate += index.rates[species];
             }
         }
@@ -89,7 +174,7 @@ impl<'a> Copies<'a> {
             Index::Species => {}
             Index::Uniform(ranks) => ranks.subtract(species, count),
             Index::Weighted(index) => {
-                index.set(species, self.genes[species].len());
+                index.set(species, self.genes[species].size());
                 if self.total == 0 {
                     index.total_rate = 0.0;
                 } else {
@@ -100,7 +185,7 @@ impl<'a> Copies<'a> {
     }
 
     pub fn remove(&mut self, species: usize, slot: usize) -> usize {
-        let gene = self.genes[species].swap_remove(slot);
+        let gene = self.genes[species].remove_copy(slot);
         self.subtract(species, 1);
         gene
     }
@@ -117,29 +202,19 @@ impl<'a> Copies<'a> {
             }
             index.total_rate += index.rates[species];
         }
-        let genes = &mut self.genes[species];
-        let last = genes.len() - 1;
-        let old = genes[slot];
-        genes[slot] = genes[last];
-        genes[last] = new_gene;
-        old
+        self.genes[species].replace_copy(slot, new_gene)
     }
 
     /// A speciation creates two consecutive child IDs for each parent.
     /// Update integer ranks once per species, even with many parents.
-    pub fn inherit(&mut self, left: usize, right: usize, first: usize, mut parents: Genes) {
-        let count = parents.len();
+    pub fn inherit(&mut self, left: usize, right: usize, first: usize, parents: G) {
+        let count = parents.size();
         if count == 1 {
             self.push(left, first);
             self.push(right, first + 1);
             return;
         }
-        // A child needs room for as many copies as the parent just held.
-        // Reuse that allocation once the parent's events have been logged.
-        if parents.spilled() && self.genes[left].is_empty() {
-            parents.clear();
-            self.genes[left] = parents;
-        }
+        parents.distribute(&mut self.genes, left, right, first);
         self.total += 2 * count;
         if let Index::Weighted(index) = &mut self.index {
             // Alternating additions are significant for seeded reproducibility.
@@ -148,26 +223,25 @@ impl<'a> Copies<'a> {
                 index.total_rate += index.rates[right];
             }
         }
-        for (species, start) in [(left, first), (right, first + 1)] {
-            self.genes[species].extend((0..count).map(|i| start + 2 * i));
+        for species in [left, right] {
             match &mut self.index {
                 Index::Species => {}
                 Index::Uniform(ranks) => ranks.add(species, count),
-                Index::Weighted(index) => index.set(species, self.genes[species].len()),
+                Index::Weighted(index) => index.set(species, self.genes[species].size()),
             }
         }
     }
 
-    pub fn take(&mut self, species: usize) -> Genes {
+    pub fn take(&mut self, species: usize) -> G {
         let genes = std::mem::take(&mut self.genes[species]);
-        if !genes.is_empty() {
-            self.subtract(species, genes.len());
+        if genes.size() != 0 {
+            self.subtract(species, genes.size());
         }
         genes
     }
 
     pub fn random_slot(&self, species: usize, rng: &mut impl Rng) -> Option<usize> {
-        let len = self.genes[species].len();
+        let len = self.genes[species].size();
         (len != 0).then(|| rng.gen_range(0..len))
     }
 
@@ -255,13 +329,13 @@ mod tests {
     fn bulk_inheritance_and_replacement_match_individual_updates() {
         let rates = [0.1, 0.3, 0.7, 0.11];
         for branch_rates in [None, Some(rates.as_slice())] {
-            let mut actual = Copies::new(
+            let mut actual = Copies::<Genes>::new(
                 DTLMode::PerGene,
                 rates.len(),
                 branch_rates,
                 &mut CopyBuffers::default(),
             );
-            let mut reference = Copies::new(
+            let mut reference = Copies::<Genes>::new(
                 DTLMode::PerGene,
                 rates.len(),
                 branch_rates,
@@ -292,7 +366,8 @@ mod tests {
     fn every_rank_matches_species_order_after_insertions_and_removals() {
         let mut rng = StdRng::seed_from_u64(42);
         for n in [1, 2, 15, 16, 17, 63, 64, 65, 257] {
-            let mut copies = Copies::new(DTLMode::PerGene, n, None, &mut CopyBuffers::default());
+            let mut copies =
+                Copies::<Genes>::new(DTLMode::PerGene, n, None, &mut CopyBuffers::default());
             let mut reference = vec![Vec::new(); n];
             for gene in 0..500 {
                 let sp = rng.gen_range(0..n);

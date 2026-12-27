@@ -309,6 +309,29 @@ def test_streaming_exports_match_individual_draws(per_species):
     check_schema(it.to_numpy(), [*FAMILY, *GENE], 0)
 
 
+@pytest.mark.parametrize("per_species", [False, True])
+@pytest.mark.parametrize("tied", [False, True])
+def test_family_counts_and_next_history_match_branch_draws(per_species, tied):
+    sp = rt.parse_species_tree("((A:0,B:0)Y:0,Z:0)X:0;") if tied else species()
+    size = sp.num_nodes()
+    simulate = (sp.simulate_dtl_per_species_iter_with_branch_rates if per_species
+                else sp.simulate_dtl_iter_with_branch_rates)
+    rates = ([0.05 * (i % 5) for i in range(size)], [0.2] * size,
+             [0.3] * size, [0.0] * (size - 1) + [1.0])
+    kwargs = dict(n=9, seed=13, transfer_alpha=2.0, replacement_transfer=0.8)
+    it = simulate(*rates, **kwargs)
+    reference = simulate(*rates, **kwargs)
+    for limit in (2, 5):
+        start = it.completed
+        trees = [next(reference) for _ in range(limit)]
+        expected = rt.GeneForest(sp, trees).to_numpy(level="family")
+        expected["draw_id"] += start
+        same_columns(it.to_numpy(level="family", limit=limit), expected)
+        assert it.completed == start + limit
+        assert next(it).to_xml() == next(reference).to_xml()
+    assert it.remaining == 0
+
+
 def test_streaming_arrow_and_validation_do_not_skip_draws(monkeypatch):
     pytest.importorskip("pyarrow")
     sp = species()

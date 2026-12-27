@@ -41,6 +41,35 @@ pub(crate) fn draw_history<R: Rng>(
             return Ok(result);
         }
     }
+    Err(no_survivors(config))
+}
+
+#[cfg(feature = "python")]
+pub(crate) fn draw_summary<R: Rng + Clone>(
+    mode: DTLMode,
+    prepared: &PreparedDtlSimulation,
+    config: &DTLConfig,
+    require_extant: bool,
+    buffers: &mut CopyBuffers,
+    rng: &mut R,
+) -> Result<Option<[usize; 5]>, RustreeError> {
+    let before = rng.clone();
+    for _ in 0..MAX_EXTANT_ATTEMPTS {
+        let Some(counts) = super::gillespie::simulate_counts(mode, prepared, config, buffers, rng)?
+        else {
+            // Replay the whole draw, including retries, if a tied boundary
+            // left unfinished copies whose annotations require the tree.
+            *rng = before;
+            return Ok(None);
+        };
+        if !require_extant || counts[4] > 0 {
+            return Ok(Some(counts));
+        }
+    }
+    Err(no_survivors(config))
+}
+
+fn no_survivors(config: &DTLConfig) -> RustreeError {
     let rate_hint = if config.uses_branch_rates() {
         "The branch-specific DTL rates may make extant genes extremely unlikely.".to_string()
     } else {
@@ -49,9 +78,9 @@ pub(crate) fn draw_history<R: Rng>(
             config.lambda_d, config.lambda_t, config.lambda_l
         )
     };
-    Err(RustreeError::Simulation(format!(
+    RustreeError::Simulation(format!(
         "Failed to generate a gene tree with extant genes after {MAX_EXTANT_ATTEMPTS} attempts. {rate_hint}"
-    )))
+    ))
 }
 
 /// Lazy iterator that generates DTL-simulated gene trees one at a time.

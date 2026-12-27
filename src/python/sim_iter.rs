@@ -11,7 +11,7 @@ use super::shared_tree::SharedTree;
 use crate::dtl::{DTLConfig, PreparedDtlSimulation};
 use crate::error::RustreeError;
 use crate::simulation::dtl::gillespie::DTLMode;
-use crate::simulation::dtl::stream::draw_history;
+use crate::simulation::dtl::stream::{draw_history, draw_summary};
 use crate::simulation::utils::digit_width;
 
 use super::forest::PyGeneForest;
@@ -61,7 +61,46 @@ pub struct PyDtlSimIter {
     pub(crate) completed: usize,
 }
 
+pub(super) struct FamilySummary {
+    pub nodes: usize,
+    pub extant: usize,
+    pub events: [usize; 5],
+}
+
 impl PyDtlSimIter {
+    /// Advance exactly one draw, including retries, on the same RNG as next().
+    pub(super) fn next_summary(&mut self) -> Result<Option<FamilySummary>, RustreeError> {
+        if self.completed >= self.n_simulations {
+            return Ok(None);
+        }
+        if let Some(events) = draw_summary(
+            self.mode,
+            &self.prepared,
+            &self.config,
+            self.require_extant,
+            &mut self.buffers,
+            &mut self.rng,
+        )? {
+            self.completed += 1;
+            return Ok(Some(FamilySummary {
+                nodes: events.iter().sum(),
+                extant: events[4],
+                events,
+            }));
+        }
+
+        // A tied boundary left unfinished nodes. draw_summary rewound the
+        // RNG so the full path can resolve their actual annotations.
+        Ok(self.next_simulation().transpose()?.map(|tree| {
+            let (s, d, t, l, leaves) = tree.count_events();
+            FamilySummary {
+                nodes: tree.num_nodes(),
+                extant: tree.num_extant(),
+                events: [s, d, t, l, leaves],
+            }
+        }))
+    }
+
     /// Run one Gillespie simulation and return the result.
     ///
     /// Retries if `require_extant` is true and the tree has no extant genes.

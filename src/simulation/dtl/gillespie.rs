@@ -8,7 +8,7 @@ use crate::bd::BDEvent;
 use crate::error::RustreeError;
 use rand::Rng;
 
-use super::copies::CopyBuffers;
+use super::copies::{CopyBuffers, Genes, Population};
 use super::state::{DtlHistory, SimulationState};
 use super::timeline::{Cursor, TransferWeights};
 use super::utils::{PreparedDtlRuntime, PreparedDtlSimulation};
@@ -53,6 +53,45 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
     buffers: &mut CopyBuffers,
     rng: &mut R,
 ) -> Result<Option<DtlHistory>, RustreeError> {
+    run::<Genes, _, _>(
+        mode,
+        prepared,
+        config,
+        max_alive_copies,
+        buffers,
+        rng,
+        |state, buffers| Some(state.finish(buffers)),
+    )
+}
+
+#[cfg(feature = "python")]
+pub(crate) fn simulate_counts<R: Rng>(
+    mode: DTLMode,
+    prepared: &PreparedDtlSimulation,
+    config: &DTLConfig,
+    buffers: &mut CopyBuffers,
+    rng: &mut R,
+) -> Result<Option<[usize; 5]>, RustreeError> {
+    run::<super::copies::Count, _, _>(
+        mode,
+        prepared,
+        config,
+        None,
+        buffers,
+        rng,
+        SimulationState::finish_counts,
+    )
+}
+
+fn run<'a, G: Population, R: Rng, T>(
+    mode: DTLMode,
+    prepared: &PreparedDtlSimulation,
+    config: &'a DTLConfig,
+    max_alive_copies: Option<usize>,
+    buffers: &mut CopyBuffers,
+    rng: &mut R,
+    finish: impl FnOnce(SimulationState<'a, G>, &mut CopyBuffers) -> Option<T>,
+) -> Result<Option<T>, RustreeError> {
     let species_tree = &prepared.species_tree;
     let species_events = &prepared.species_events;
     let mut alive = prepared.timeline.cursor();
@@ -144,16 +183,8 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
                     })?;
                     state.handle_speciation(sp_event.node_id, child1, child2, current_time);
                 }
-                BDEvent::Extinction => {
-                    for gene_idx in state.copies.take(sp_event.node_id) {
-                        state.handle_loss(gene_idx, sp_event.node_id, current_time);
-                    }
-                }
-                BDEvent::Leaf => {
-                    for gene_idx in state.copies.take(sp_event.node_id) {
-                        state.handle_leaf(gene_idx, sp_event.node_id, current_time);
-                    }
-                }
+                BDEvent::Extinction => state.finish_species(sp_event.node_id, current_time, false),
+                BDEvent::Leaf => state.finish_species(sp_event.node_id, current_time, true),
             }
 
             species_event_idx += 1;
@@ -248,6 +279,5 @@ pub(crate) fn simulate_dtl_gillespie_until<R: Rng>(
         }
     }
 
-    state.copies.recycle(buffers);
-    Ok(Some(state.history))
+    Ok(finish(state, buffers))
 }

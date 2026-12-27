@@ -240,25 +240,52 @@ impl Batch<'_> {
         let extant = fields.contains(&"num_extant");
         let counts = fields.iter().any(|field| SUMMARY[5..].contains(field));
         let mut offset = 0;
-        self.visit(|id, draw, name, tree| {
-            // Parsed trees need a scan to count events. Do it at most once
-            // and skip it for projections such as family_name + node_offset.
-            let (s, d, t, l, leaves) = if counts {
-                tree.count_events()
-            } else {
-                Default::default()
+        let mut append =
+            |id, draw, name: Label<'_>, nodes, survivors, [s, d, t, l, leaves]: [usize; 5]| {
+                let row = [id, draw, offset, nodes, survivors, s, d, t, l, leaves];
+                for (index, values) in &mut columns {
+                    values.push(row[*index] as i64);
+                }
+                if let Some((_, labels)) = &mut names {
+                    labels.push(&name);
+                }
+                offset += nodes;
             };
-            let survivors = if extant { tree.num_extant() } else { 0 };
-            let nodes = tree.num_nodes();
-            let row = [id, draw, offset, nodes, survivors, s, d, t, l, leaves];
-            for (index, values) in &mut columns {
-                values.push(row[*index] as i64);
+        match self {
+            Self::Stream(stream, limit) => {
+                for id in 0..limit {
+                    let draw = stream.completed;
+                    let Some(summary) = stream.next_summary()? else {
+                        break;
+                    };
+                    append(
+                        id,
+                        draw,
+                        Label::Simulated("family", draw),
+                        summary.nodes,
+                        summary.extant,
+                        summary.events,
+                    );
+                }
             }
-            if let Some((_, labels)) = &mut names {
-                labels.push(&name);
-            }
-            offset += nodes;
-        })?;
+            Self::Retained(_) => self.visit(|id, draw, name, tree| {
+                // Scan parsed trees only for projections that need counts.
+                let (s, d, t, l, leaves) = if counts {
+                    tree.count_events()
+                } else {
+                    Default::default()
+                };
+                let survivors = if extant { tree.num_extant() } else { 0 };
+                append(
+                    id,
+                    draw,
+                    name,
+                    tree.num_nodes(),
+                    survivors,
+                    [s, d, t, l, leaves],
+                );
+            })?,
+        }
         let mut table: Table = columns
             .into_iter()
             .map(|(index, values)| (SUMMARY[index], Column::Int(values)))

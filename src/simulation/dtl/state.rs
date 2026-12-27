@@ -2,7 +2,7 @@
 //! reconciled tree after the draw, when we know its exact size. Abandoned
 //! histories never allocate nodes or names.
 
-use super::copies::{Copies, CopyBuffers};
+use super::copies::{Copies, CopyBuffers, Genes, Population};
 use super::event::DTLEvent;
 use super::gillespie::DTLMode;
 use super::DTLConfig;
@@ -11,9 +11,9 @@ use crate::node::{Event, FlatNode, FlatTree, RecTree};
 mod view;
 use std::sync::Arc;
 
-pub(super) struct SimulationState<'a> {
-    pub copies: Copies<'a>,
-    pub history: DtlHistory,
+pub(super) struct SimulationState<'a, G: Population> {
+    pub copies: Copies<'a, G>,
+    history: DtlHistory,
 }
 
 /// One complete DTL draw in chronological order. The log describes the tree
@@ -31,7 +31,7 @@ pub struct DtlHistory {
     start: f64,
 }
 
-impl<'a> SimulationState<'a> {
+impl<'a, G: Population> SimulationState<'a, G> {
     pub fn new(
         mode: DTLMode,
         species_tree: &Arc<FlatTree>,
@@ -48,7 +48,9 @@ impl<'a> SimulationState<'a> {
         let mut copies = Copies::new(mode, species, rates, buffers);
         // Under net loss most families die out early. A full species-sized
         // buffer per attempt would keep mostly empty pages in a large batch.
-        let capacity = if rates.is_none()
+        let capacity = if !G::RECORD {
+            0
+        } else if rates.is_none()
             && config.lambda_l > config.lambda_d + config.lambda_t + config.near_rate()
         {
             species.min(16)
@@ -79,10 +81,17 @@ impl<'a> SimulationState<'a> {
         (parent, first, first + 1)
     }
 
+    #[inline]
+    fn record(&mut self, event: DTLEvent) {
+        if G::RECORD {
+            self.history.events.push(event);
+        }
+    }
+
     pub fn handle_duplication(&mut self, slot: usize, species_id: usize, time: f64) {
         let (gene_id, child1, child2) = self.split_copy(species_id, slot, species_id);
         self.history.duplications += 1;
-        self.history.events.push(DTLEvent::Duplication {
+        self.record(DTLEvent::Duplication {
             time,
             gene_id,
             species_id,
@@ -101,7 +110,7 @@ impl<'a> SimulationState<'a> {
     ) {
         let (gene_id, donor_child, recipient_child) = self.split_copy(species_id, slot, to_species);
         self.history.transfers += 1;
-        self.history.events.push(DTLEvent::Transfer {
+        self.record(DTLEvent::Transfer {
             time,
             gene_id,
             species_id,
@@ -114,32 +123,42 @@ impl<'a> SimulationState<'a> {
     }
 
     pub fn handle_loss(&mut self, gene_id: usize, species_id: usize, time: f64) {
-        self.history.events.push(DTLEvent::Loss {
+        self.record(DTLEvent::Loss {
             time,
             gene_id,
             species_id,
         });
     }
 
-    pub fn handle_leaf(&mut self, gene_id: usize, species_id: usize, time: f64) {
-        self.history.extant += 1;
-        self.history.events.push(DTLEvent::Leaf {
-            time,
-            gene_id,
-            species_id,
-        });
+    pub fn finish_species(&mut self, species_id: usize, time: f64, extant: bool) {
+        let copies = self.copies.take(species_id);
+        if extant {
+            self.history.extant += copies.size();
+        }
+        self.history.events.reserve(copies.ids().len());
+        for &gene_id in copies.ids() {
+            if extant {
+                self.record(DTLEvent::Leaf {
+                    time,
+                    gene_id,
+                    species_id,
+                });
+            } else {
+                self.handle_loss(gene_id, species_id, time);
+            }
+        }
     }
 
     pub fn handle_speciation(&mut self, species_id: usize, left: usize, right: usize, time: f64) {
         let parents = self.copies.take(species_id);
-        if parents.is_empty() {
+        if parents.size() == 0 {
             return;
         }
         let first = self.history.nodes;
-        self.history.events.reserve(parents.len());
-        for &gene_id in &parents {
-            let left_child = self.history.nodes;
-            self.history.nodes += 2;
+        self.history.nodes += 2 * parents.size();
+        self.history.events.reserve(parents.ids().len());
+        for (i, &gene_id) in parents.ids().iter().enumerate() {
+            let left_child = first + i * 2;
             self.history.events.push(DTLEvent::Speciation {
                 time,
                 gene_id,
@@ -149,6 +168,34 @@ impl<'a> SimulationState<'a> {
             });
         }
         self.copies.inherit(left, right, first, parents);
+    }
+}
+
+impl SimulationState<'_, Genes> {
+    pub fn finish(self, buffers: &mut CopyBuffers) -> DtlHistory {
+        self.copies.recycle(buffers);
+        self.history
+    }
+}
+
+#[cfg(feature = "python")]
+impl SimulationState<'_, super::copies::Count> {
+    /// Only a complete binary tree has exactly one more terminal event
+    /// than split events. Leave unresolved zero-time edges to the full path.
+    pub fn finish_counts(self, buffers: &mut CopyBuffers) -> Option<[usize; 5]> {
+        if self.copies.total != 0 {
+            return None;
+        }
+        self.copies.recycle(buffers);
+        let h = self.history;
+        let splits = h.nodes / 2;
+        Some([
+            splits - h.duplications - h.transfers,
+            h.duplications,
+            h.transfers,
+            splits + 1 - h.extant,
+            h.extant,
+        ])
     }
 }
 

@@ -1,6 +1,8 @@
 //! Branch-specific selection with the same random draws as an ordered scan.
 
+#[cfg(test)]
 use super::copies::Genes;
+use super::copies::Population;
 use rand::Rng;
 
 pub(super) struct BranchIndex<'a> {
@@ -32,21 +34,21 @@ impl<'a> BranchIndex<'a> {
         }
     }
 
-    pub fn draw(&self, genes: &[Genes], rng: &mut impl Rng) -> Option<(usize, usize)> {
+    pub fn draw(&self, genes: &[impl Population], rng: &mut impl Rng) -> Option<(usize, usize)> {
         if self.total_rate <= 0.0 {
             return None;
         }
         self.choose(genes, rng.gen::<f64>() * self.total_rate)
     }
 
-    fn choose(&self, genes: &[Genes], threshold: f64) -> Option<(usize, usize)> {
+    fn choose(&self, genes: &[impl Population], threshold: f64) -> Option<(usize, usize)> {
         if let Some((sp, rest, error)) = self
             .weights
             .as_ref()
             .and_then(|tree| tree.locate(threshold))
         {
             // The interval must also lie entirely within one gene slot.
-            let last = genes[sp].len() - 1;
+            let last = genes[sp].size() - 1;
             let rate = self.rates[sp];
             let lo = (((rest - error) / rate) as usize).min(last);
             let hi = (((rest + error) / rate) as usize).min(last);
@@ -58,7 +60,7 @@ impl<'a> BranchIndex<'a> {
     }
 
     /// Small trees and draws too close to a floating-point boundary.
-    fn scan(&self, genes: &[Genes], mut threshold: f64) -> Option<(usize, usize)> {
+    fn scan(&self, genes: &[impl Population], mut threshold: f64) -> Option<(usize, usize)> {
         let mut last = None;
         for (i, &word) in self.occupied.iter().enumerate() {
             let mut bits = word;
@@ -69,7 +71,7 @@ impl<'a> BranchIndex<'a> {
                 if rate <= 0.0 {
                     continue;
                 }
-                let n = genes[species].len();
+                let n = genes[species].size();
                 let weight = rate * n as f64;
                 if threshold < weight {
                     return Some((species, ((threshold / rate) as usize).min(n - 1)));
