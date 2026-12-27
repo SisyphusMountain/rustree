@@ -68,11 +68,11 @@ impl Timeline {
     /// Per-species branch rates are added in species order to preserve exact
     /// floating-point sums. Uniform rates and the per-gene model skip this.
     pub fn interval_rates(&self, rates: &[f64]) -> Vec<f64> {
-        let mut cursor = self.cursor();
         // Equal totals are common even when event proportions vary by
         // branch. Sum each prefix once, in exactly the same order as the
         // general path. Multiplication by the count would round differently.
         if let Some(&rate) = rates.first().filter(|&&r| rates.iter().all(|&x| x == r)) {
+            let mut cursor = self.cursor();
             let mut prefix = vec![0.0];
             return self
                 .depths
@@ -86,13 +86,57 @@ impl Timeline {
                 })
                 .collect();
         }
-        self.depths
-            .iter()
-            .map(|&time| {
-                cursor.advance(time);
-                cursor.species().map(|sp| rates[sp]).sum()
-            })
-            .collect()
+        // A lane is one time interval. Most species are either present
+        // or absent for the entire block. Visit each species just once per
+        // block while retaining the scalar addition order in every lane.
+        const LANES: usize = u32::BITS as usize;
+        let mut masks = vec![0_u32; rates.len()];
+        let mut occupied = vec![0_u64; self.words];
+        let mut rates_by_interval = Vec::with_capacity(self.depths.len());
+        for start in (0..self.depths.len()).step_by(LANES) {
+            let end = (start + LANES).min(self.depths.len());
+            // At depth i the boundary at i - 1 has just been crossed.
+            for i in start.max(1)..end {
+                for &sp in &self.changes[self.offsets[i - 1]..self.offsets[i]] {
+                    masks[sp] ^= u32::MAX << (i - start);
+                    occupied[sp / 64] |= 1 << (sp % 64);
+                }
+            }
+            // Match the identity used by Iterator::sum for f64.
+            let mut sums = [-0.0; LANES];
+            for (word, &active) in occupied.iter().enumerate() {
+                let mut bits = active;
+                while bits != 0 {
+                    let sp = word * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let mask = masks[sp];
+                    let rate = rates[sp];
+                    if mask == u32::MAX {
+                        for sum in &mut sums {
+                            *sum += rate;
+                        }
+                    } else {
+                        for (lane, sum) in sums.iter_mut().enumerate() {
+                            if mask & (1 << lane) != 0 {
+                                *sum += rate;
+                            }
+                        }
+                    }
+                }
+            }
+            rates_by_interval.extend_from_slice(&sums[..end - start]);
+            // Carry the last lane into the next block. Only changed
+            // species need updating. Multiple toggles are harmless here.
+            for &sp in &self.changes[self.offsets[start.saturating_sub(1)]..self.offsets[end - 1]] {
+                if masks[sp] & (1 << (LANES - 1)) == 0 {
+                    masks[sp] = 0;
+                    occupied[sp / 64] &= !(1 << (sp % 64));
+                } else {
+                    masks[sp] = u32::MAX;
+                }
+            }
+        }
+        rates_by_interval
     }
 }
 
@@ -271,18 +315,27 @@ impl Clades {
         }
     }
 
-    /// Ascend from the donor, assigning a weight to every newly covered
-    /// part of its ancestors' clades. Each entry is written exactly once.
-    fn fill(&self, donor: usize, weight: impl Fn(usize) -> f64, weights: &mut [f64]) {
+    /// Ascend from the donor, assigning a weight index to each newly
+    /// covered part of its ancestors' clades. Write each position once.
+    fn fill(
+        &self,
+        donor: usize,
+        weight: impl Fn(usize) -> f64,
+        positions: &mut [u8],
+        levels: &mut [f64],
+    ) {
         let mut node = donor;
         let mut covered = &self.branches[donor].range;
-        weights[covered.clone()].fill(weight(donor));
+        let mut slot = self.branches[donor].level + 1;
+        levels[slot] = weight(donor);
+        positions[covered.clone()].fill(slot as u8);
         while self.branches[node].parent != node {
             node = self.branches[node].parent;
             let range = &self.branches[node].range;
-            let w = weight(node);
-            weights[range.start..covered.start].fill(w);
-            weights[covered.end..range.end].fill(w);
+            slot -= 1;
+            levels[slot] = weight(node);
+            positions[range.start..covered.start].fill(slot as u8);
+            positions[covered.end..range.end].fill(slot as u8);
             covered = range;
         }
     }
@@ -291,7 +344,8 @@ impl Clades {
 /// Scratch space for distance-weighted transfers.
 #[derive(Default)]
 pub(super) struct TransferWeights {
-    by_position: Vec<f64>,
+    by_position: Vec<u8>,
+    levels: Option<Box<[f64; 256]>>,
     interval: usize,
     candidates: Vec<(usize, f64)>,
 }
@@ -350,7 +404,8 @@ impl TransferWeights {
         // For very sparse calendars or long paths on unbalanced trees,
         // visit only live recipients. Both paths accumulate by species ID.
         let mut total = 0.0;
-        if source.level > 2 * alive.count.max(16)
+        if source.level >= u8::MAX as usize
+            || source.level > 2 * alive.count.max(16)
             || (tree.nodes.len() >= 4096 && alive.count < tree.nodes.len() / 64)
         {
             let lca = clades.sparse.get_or_init(|| LcaTable::new(tree));
@@ -361,11 +416,14 @@ impl TransferWeights {
                 *mass = total;
             }
         } else {
-            self.by_position.resize(tree.nodes.len(), 0.0);
-            clades.fill(donor, weight, &mut self.by_position);
-            self.by_position[donor_pos] = 0.0;
+            // Only ancestors of this donor can be LCAs. Store their
+            // indices in a byte per position. Slot zero excludes the donor.
+            let levels = self.levels.get_or_insert_with(|| Box::new([0.0; 256]));
+            self.by_position.resize(tree.nodes.len(), 0);
+            clades.fill(donor, weight, &mut self.by_position, &mut levels[..]);
+            self.by_position[donor_pos] = 0;
             for (pos, mass) in &mut self.candidates {
-                total += self.by_position[*pos];
+                total += levels[self.by_position[*pos] as usize];
                 *mass = total;
             }
         }
@@ -626,6 +684,32 @@ mod tests {
     }
 
     #[test]
+    fn interval_blocks_match_ordered_sums_bit_for_bit() {
+        let mut rng = StdRng::seed_from_u64(818);
+        for n in [2, 8, 63, 615, 1700] {
+            let tree = simulate_bd_tree(n, 1., 0.3, &mut rng).unwrap();
+            let depths = tree.make_subdivision();
+            let timeline = Timeline::new(&tree, depths);
+            let rates: Vec<_> = (0..tree.nodes.len())
+                .map(|i| match i % 11 {
+                    1 => 0.,
+                    2 => 1.0e-12,
+                    3 => 1.0e12,
+                    _ => rng.gen::<f64>(),
+                })
+                .collect();
+            let actual = timeline.interval_rates(&rates);
+            assert_eq!(actual.len(), timeline.depths.len());
+            let mut cursor = timeline.cursor();
+            for (&time, sum) in timeline.depths.iter().zip(actual) {
+                cursor.advance(time);
+                let expected: f64 = cursor.species().map(|sp| rates[sp]).sum();
+                assert_eq!(sum.to_bits(), expected.to_bits(), "size {n}, time {time}");
+            }
+        }
+    }
+
+    #[test]
     fn equal_branch_totals_use_the_same_rounding_as_individual_additions() {
         let mut rng = StdRng::seed_from_u64(117);
         let tree = simulate_bd_tree(155, 1., 0.3, &mut rng).unwrap();
@@ -672,6 +756,28 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(17);
         let tree = simulate_bd_tree(55, 1., 0.3, &mut rng).unwrap();
         check_weighted_draws(&tree, false);
+    }
+
+    #[test]
+    fn deep_donors_with_many_live_recipients_use_the_sparse_index() {
+        // A ladder with 261 simultaneous tips. The deepest donor has
+        // enough candidates for the dense path but too many ancestors.
+        let mut rng = StdRng::seed_from_u64(558);
+        let mut tree = simulate_bd_tree(261, 1., 0., &mut rng).unwrap();
+        assert_eq!(tree.nodes.len(), 521);
+        tree.root = 0;
+        for (i, node) in tree.nodes.iter_mut().enumerate() {
+            node.parent = if i <= 260 {
+                i.checked_sub(1)
+            } else {
+                Some(i - 261)
+            };
+            node.left_child = (i < 260).then_some(i + 1);
+            node.right_child = (i < 260).then_some(i + 261);
+            node.length = if i <= 260 { 1.0 } else { (521 - i) as f64 };
+        }
+        tree.assign_depths();
+        check_weighted_draws(&tree, true);
     }
 
     #[test]
